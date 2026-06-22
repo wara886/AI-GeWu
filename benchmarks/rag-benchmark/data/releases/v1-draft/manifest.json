@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "release": "v1-draft",
+  "created_at": "2026-06-22T09:52:05.994502+00:00",
+  "pipeline_commit": "unversioned",
+  "validation": {
+    "documents": 1500,
+    "chunks": 18307,
+    "documents_sha256": "81eb4945d393a39c26a31f49a5eb9fa724ec4b8da486529c3cd655eaa96afbe8",
+    "chunks_sha256": "03308dfe202e5ef8e69b3ac405163fe7d28e5ae21b693a78787d27d1bc432865",
+    "reviewed_queries": 0
+  },
+  "inputs": {
+    "data/sources.yaml": "49cae3ed9f2ca70938ba82c22677cb0441b864bc9baf9dff3f4857c2e5c3a343",
+    "data/sources.lock.yaml": "01bf4227fa33b940cfb1dff4c55b5436489288193c8a2a242e77d1450a9190b1",
+    "config/settings.yaml": "1967a8d49a1e97b4a6624c66baee74df6e79b2b60af81a27746a4064d4304ae6",
+    "data/corpus/documents.jsonl": "81eb4945d393a39c26a31f49a5eb9fa724ec4b8da486529c3cd655eaa96afbe8",
+    "data/chunks/chunks.jsonl": "03308dfe202e5ef8e69b3ac405163fe7d28e5ae21b693a78787d27d1bc432865"
+  },
+  "artifacts": {
+    "data/indexes/bge.faiss": "4cd06740c802a56b61aa26d5acc4063c07085aad34c9cd409d4369ab8b4e3269",
+    "data/indexes/bge.faiss.manifest.json": "affd7fabca3fc24f48d669e9440c9c7bd9b3b957fbbfff19b8deee60f9bfcb59",
+    "data/indexes/bm25.pkl": "2d590cd75ab6e560b73ffd4574ea360f211757afc3d8cff24931f5513442ed6e",
+    "data/indexes/bm25.pkl.manifest.json": "0256d9bd95d8118a5e10e3b7d60311ffa3b227a3a918bd9bc5fbccb362eee3dd"
+  }
+}

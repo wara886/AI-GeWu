@@ -1,0 +1,145 @@
+schema_version: 1
+sources:
+  - id: kubernetes
+    repo_url: https://github.com/kubernetes/website.git
+    web_url: https://github.com/kubernetes/website
+    license_spdx: CC-BY-4.0
+    domain: kubernetes
+    language: zh-CN
+    quota: 170
+    sparse_paths: [content/zh-cn/docs]
+    include: [content/zh-cn/docs/**/*.md]
+    exclude: ["**/_index.md", "**/README.md"]
+    attribution: Kubernetes website contributors
+
+  - id: milvus
+    repo_url: https://github.com/milvus-io/milvus-docs.git
+    web_url: https://github.com/milvus-io/milvus-docs
+    license_spdx: Apache-2.0
+    domain: vector-database
+    language: en
+    quota: 170
+    sparse_paths: [site/en]
+    include: [site/en/**/*.md]
+    exclude: ["**/milvus_adopters.md", "**/roadmap.md"]
+    attribution: The Linux Foundation and Milvus contributors
+
+  - id: opensearch
+    repo_url: https://github.com/opensearch-project/documentation-website.git
+    web_url: https://github.com/opensearch-project/documentation-website
+    license_spdx: Apache-2.0
+    domain: search
+    language: en
+    quota: 150
+    sparse_paths: [_vector-search, _search-plugins, _query-dsl, _aggregations, _mappings]
+    include: ["_vector-search/**/*.md", "_search-plugins/**/*.md", "_query-dsl/**/*.md", "_aggregations/**/*.md", "_mappings/**/*.md"]
+    exclude: ["**/index.md"]
+    attribution: OpenSearch Project contributors
+
+  - id: llamaindex
+    repo_url: https://github.com/run-llama/llama_index.git
+    web_url: https://github.com/run-llama/llama_index
+    license_spdx: MIT
+    domain: rag-agent
+    language: en
+    quota: 150
+    sparse_paths: [docs/src/content/docs/framework]
+    include: [docs/src/content/docs/framework/**/*.md]
+    exclude: ["**/CHANGELOG.md", "**/CONTRIBUTING.md"]
+    attribution: LlamaIndex contributors
+
+  - id: go
+    repo_url: https://github.com/golang/go.git
+    web_url: https://github.com/golang/go
+    license_spdx: BSD-3-Clause
+    domain: go
+    language: en
+    quota: 130
+    sparse_paths: [doc]
+    include: ["doc/**/*.md", "doc/**/*.html"]
+    exclude: [doc/README.md]
+    attribution: The Go Authors
+
+  - id: python
+    repo_url: https://github.com/python/cpython.git
+    web_url: https://github.com/python/cpython
+    license_spdx: PSF-2.0
+    domain: python
+    language: en
+    quota: 130
+    sparse_paths: [Doc/tutorial, Doc/howto, Doc/library]
+    include: ["Doc/tutorial/**/*.rst", "Doc/howto/**/*.rst", "Doc/library/**/*.rst"]
+    exclude: ["**/index.rst", "**/all.rst"]
+    attribution: Python Software Foundation and Python contributors
+
+  - id: kafka
+    repo_url: https://github.com/apache/kafka.git
+    web_url: https://github.com/apache/kafka
+    license_spdx: Apache-2.0
+    domain: event-streaming
+    language: en
+    quota: 130
+    sparse_paths: [docs]
+    include: [docs/**/*.md]
+    exclude: ["**/_index.md", "**/legacy-redirect.md"]
+    attribution: Apache Kafka contributors
+
+  - id: docker
+    repo_url: https://github.com/docker/docs.git
+    web_url: https://github.com/docker/docs
+    license_spdx: Apache-2.0
+    domain: container
+    language: en
+    quota: 115
+    sparse_paths: [content/manuals]
+    include: [content/manuals/**/*.md]
+    exclude: ["**/_index.md"]
+    attribution: Docker documentation contributors
+
+  - id: mcp
+    repo_url: https://github.com/modelcontextprotocol/modelcontextprotocol.git
+    web_url: https://github.com/modelcontextprotocol/modelcontextprotocol
+    license_spdx: MIT
+    domain: agent-protocol
+    language: en
+    quota: 95
+    sparse_paths: [docs/docs, docs/specification, docs/extensions]
+    include: ["docs/docs/**/*.mdx", "docs/specification/**/*.mdx", "docs/extensions/**/*.mdx"]
+    exclude: ["**/changelog.mdx"]
+    attribution: Model Context Protocol contributors
+
+  - id: postgresql
+    repo_url: https://github.com/postgres/postgres.git
+    web_url: https://github.com/postgres/postgres
+    license_spdx: PostgreSQL
+    domain: database
+    language: en
+    quota: 95
+    sparse_paths: [doc/src/sgml]
+    include: [doc/src/sgml/**/*.sgml]
+    exclude: ["**/appendix-obsolete*.sgml", "**/release*.sgml"]
+    attribution: PostgreSQL Global Development Group
+
+  - id: fastapi
+    repo_url: https://github.com/fastapi/fastapi.git
+    web_url: https://github.com/fastapi/fastapi
+    license_spdx: MIT
+    domain: python-api
+    language: zh-CN
+    quota: 95
+    sparse_paths: [docs/zh/docs]
+    include: [docs/zh/docs/**/*.md]
+    exclude: ["**/index.md", "**/_llm-test.md"]
+    attribution: FastAPI contributors
+
+  - id: opencypher
+    repo_url: https://github.com/opencypher/openCypher.git
+    web_url: https://github.com/opencypher/openCypher
+    license_spdx: Apache-2.0
+    domain: knowledge-graph
+    language: en
+    quota: 70
+    sparse_paths: [cip, grammar]
+    include: ["cip/**/*.adoc", "grammar/**/*.adoc"]
+    exclude: ["**/README.adoc"]
+    attribution: openCypher Implementers Group

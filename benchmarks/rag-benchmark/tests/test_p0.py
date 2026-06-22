@@ -1,0 +1,398 @@
+import importlib.util
+import os
+import pickle
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from benchmark_data import (
+    DataValidationError,
+    DocumentRecord,
+    load_documents,
+    load_chunks,
+    load_golden_queries,
+    sha256_text,
+    stable_doc_id,
+    validate_query_references,
+    write_jsonl,
+)
+from benchmark_artifacts import artifact_is_current, write_artifact_manifest
+from corpus.pipeline import _matches, simhash64, simhash_similarity, validate_release
+from generation.ragas_eval import build_ragas_dataset_payload
+from retrieval.bm25_tokenizer import mixed_tokenize
+from retrieval.chunker import chunk_all_documents
+from retrieval.embedders import BGEEmbedder
+from retrieval.eval.metrics import evaluate_doc_level_retrieval, mean_metrics
+from retrieval.hybrid import HybridRetriever
+from scripts.support.chat_model import resolve_chat_model_config
+
+
+class _FakeRetriever:
+    def __init__(self, name, results):
+        self.name = name
+        self.embedder_name = name
+        self._results = results
+
+    def search(self, query, top_k=10):
+        return self._results[:top_k]
+
+
+class _FakeBM25:
+    def __init__(self, corpus):
+        self.corpus = corpus
+
+    def get_scores(self, query):
+        return [float(len(set(query) & set(tokens))) for tokens in self.corpus]
+
+
+class P0BenchmarkTests(unittest.TestCase):
+    def _formal_document(self):
+        text = "A" * 600
+        return {
+            "doc_id": stable_doc_id(
+                "https://github.com/example/docs.git",
+                "a" * 40,
+                "docs/guide.md",
+            ),
+            "title": "Guide",
+            "text": text,
+            "source": "example",
+            "source_url": "https://github.com/example/docs/blob/" + "a" * 40 + "/docs/guide.md",
+            "repo_url": "https://github.com/example/docs.git",
+            "source_path": "docs/guide.md",
+            "commit_sha": "a" * 40,
+            "license_spdx": "Apache-2.0",
+            "language": "en",
+            "domain": "test",
+            "content_sha256": sha256_text(text),
+            "collected_at": "2026-06-15T00:00:00+00:00",
+            "corpus_type": "official",
+        }
+
+    def test_legacy_records_normalize_to_canonical_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks_path = os.path.join(tmp, "chunks.jsonl")
+            queries_path = os.path.join(tmp, "queries.jsonl")
+            write_jsonl(
+                chunks_path,
+                [{
+                    "chunk_id": "c1",
+                    "document_id": "d1",
+                    "content": "Kafka partition ordering",
+                    "metadata": {"source": "synthetic"},
+                }],
+            )
+            write_jsonl(
+                queries_path,
+                [{
+                    "query_id": "q1",
+                    "query": "How is Kafka ordering preserved?",
+                    "expected_chunk_ids": ["c1"],
+                }],
+            )
+            chunks = load_chunks(chunks_path)
+            queries = load_golden_queries(queries_path)
+            validate_query_references(chunks, queries)
+
+        self.assertEqual(chunks[0]["doc_id"], "d1")
+        self.assertEqual(chunks[0]["text"], "Kafka partition ordering")
+        self.assertEqual(queries[0]["qid"], "q1")
+        self.assertEqual(queries[0]["relevant_chunks"], {"c1": 1})
+
+    def test_unknown_golden_reference_is_rejected(self):
+        with self.assertRaises(DataValidationError):
+            validate_query_references(
+                [{"chunk_id": "c1"}],
+                [{"qid": "q1", "relevant_chunks": {"missing": 2}}],
+            )
+
+    def test_formal_document_requires_valid_provenance_and_hash(self):
+        document = self._formal_document()
+        parsed = DocumentRecord.from_dict(document, formal=True)
+        self.assertEqual(parsed.doc_id, document["doc_id"])
+        document["source"] = "synthetic"
+        with self.assertRaises(DataValidationError):
+            DocumentRecord.from_dict(document, formal=True)
+
+    def test_chunk_inherits_formal_provenance(self):
+        document = self._formal_document()
+        chunks = chunk_all_documents([document], chunk_size=200, chunk_overlap=50)
+        self.assertGreater(len(chunks), 1)
+        self.assertEqual(chunks[0]["commit_sha"], "a" * 40)
+        self.assertEqual(chunks[0]["license_spdx"], "Apache-2.0")
+        self.assertEqual(chunks[0]["content_sha256"], document["content_sha256"])
+
+    def test_repository_glob_matches_direct_and_nested_files(self):
+        patterns = ["Doc/tutorial/**/*.rst"]
+        self.assertTrue(_matches("Doc/tutorial/classes.rst", patterns))
+        self.assertTrue(_matches("Doc/tutorial/deep/topic.rst", patterns))
+
+    def test_simhash_detects_near_duplicates(self):
+        left = simhash64("hybrid retrieval combines dense and bm25 with rrf")
+        right = simhash64("hybrid retrieval combines dense and bm25 with rrf fusion")
+        self.assertGreaterEqual(simhash_similarity(left, right), 0.90)
+
+    def test_artifact_manifest_rejects_stale_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = os.path.join(tmp, "index.bin")
+            chunks = os.path.join(tmp, "chunks.jsonl")
+            with open(artifact, "wb") as handle:
+                handle.write(b"index")
+            write_jsonl(chunks, [{"chunk_id": "c1"}])
+            write_artifact_manifest(
+                artifact, chunks, artifact_type="test"
+            )
+            self.assertTrue(artifact_is_current(artifact, chunks))
+            write_jsonl(chunks, [{"chunk_id": "c2"}])
+            self.assertFalse(artifact_is_current(artifact, chunks))
+
+    def test_rrf_uses_one_based_rank(self):
+        dense = _FakeRetriever(
+            "dense",
+            [{"chunk_id": "c1", "doc_id": "d1", "text": "a", "score": 0.9}],
+        )
+        bm25 = _FakeRetriever(
+            "bm25",
+            [{"chunk_id": "c1", "doc_id": "d1", "text": "a", "score": 3.0}],
+        )
+        result = HybridRetriever(dense, bm25, rrf_constant_k=60).search("q", 1)[0]
+        self.assertAlmostEqual(result["rrf_score"], 2 / 61)
+        self.assertEqual(result["rank"], 1)
+        self.assertEqual(result["score"], result["rrf_score"])
+
+    def test_weighted_rrf_can_downweight_bm25(self):
+        dense = _FakeRetriever(
+            "dense",
+            [{"chunk_id": "dense_only", "doc_id": "d1", "text": "a", "score": 0.9}],
+        )
+        bm25 = _FakeRetriever(
+            "bm25",
+            [{"chunk_id": "bm25_only", "doc_id": "d2", "text": "b", "score": 3.0}],
+        )
+
+        results = HybridRetriever(
+            dense,
+            bm25,
+            rrf_constant_k=60,
+            dense_weight=1.0,
+            bm25_weight=0.0,
+        ).search("q", 2)
+
+        self.assertEqual([r["chunk_id"] for r in results], ["dense_only", "bm25_only"])
+        self.assertAlmostEqual(results[0]["rrf_score"], 1 / 61)
+        self.assertAlmostEqual(results[1]["rrf_score"], 0.0)
+
+    def test_mixed_tokenizer_preserves_technical_terms_and_removes_noise(self):
+        tokens = mixed_tokenize(
+            "在 Python 中使用 unittest.mock.patch 配置 TaskAssignor、archive_command 和 ServiceAccount。"
+        )
+
+        self.assertIn("python", tokens)
+        self.assertIn("unittest.mock.patch", tokens)
+        self.assertIn("taskassignor", tokens)
+        self.assertIn("archive_command", tokens)
+        self.assertIn("serviceaccount", tokens)
+        self.assertNotIn("在", tokens)
+        self.assertNotIn("中", tokens)
+        self.assertNotIn("。", tokens)
+
+    def test_metric_aggregation_ignores_query_ids(self):
+        aggregate = mean_metrics([
+            {"qid": "q1", "mrr": 1.0},
+            {"qid": "q2", "mrr": 0.5},
+        ])
+        self.assertEqual(aggregate, {"mrr": 0.75})
+
+    def test_doc_level_metric_counts_same_document(self):
+        metrics = evaluate_doc_level_retrieval(
+            results=[
+                {"chunk_id": "neighbor", "doc_id": "doc_a"},
+                {"chunk_id": "other", "doc_id": "doc_b"},
+            ],
+            relevant_doc_ids={"doc_a"},
+            recall_ks=[1, 10],
+            hit_rate_ks=[1, 10],
+        )
+
+        self.assertEqual(metrics["doc_recall@1"], 1.0)
+        self.assertEqual(metrics["doc_hit_rate@1"], 1.0)
+
+    def test_bge_embedder_name_reflects_configured_model(self):
+        self.assertEqual(BGEEmbedder().name, "bge-m3")
+
+        embedder = BGEEmbedder(model_name="BAAI/bge-m3")
+
+        self.assertEqual(embedder.name, "bge-m3")
+
+    def test_bm25_index_round_trip_and_stale_rebuild(self):
+        fake_jieba = types.ModuleType("jieba")
+        fake_jieba.cut = lambda text: text.split()
+
+        fake_rank_bm25 = types.ModuleType("rank_bm25")
+        fake_rank_bm25.BM25Okapi = _FakeBM25
+
+        with patch.dict(
+            sys.modules,
+            {"jieba": fake_jieba, "rank_bm25": fake_rank_bm25},
+        ):
+            sys.modules.pop("retrieval.bm25", None)
+            from retrieval.bm25 import BM25Retriever
+
+            initial = [
+                {"chunk_id": "c1", "doc_id": "d1", "text": "Kafka partition", "source": "test"},
+            ]
+            replacement = [
+                {"chunk_id": "c2", "doc_id": "d2", "text": "Redis cache", "source": "test"},
+            ]
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "bm25.pkl")
+                BM25Retriever(initial, {"c1": 0}).save(path)
+                loaded = BM25Retriever.load(path, replacement, {"c2": 0})
+                self.assertEqual(loaded.search("Redis", 1)[0]["chunk_id"], "c2")
+                with open(path, "rb") as handle:
+                    payload = pickle.load(handle)
+                self.assertEqual(payload["chunks"][0]["chunk_id"], "c2")
+
+    def test_release_validation_accepts_1500_document_formal_corpus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "project")
+            documents_path = os.path.join(root, "data/corpus/documents.jsonl")
+            chunks_path = os.path.join(root, "data/chunks/chunks.jsonl")
+            documents = []
+            chunks = []
+            for index in range(1500):
+                text = f"Official technical document {index} " + ("A" * 80)
+                source_path = f"docs/guide-{index}.md"
+                doc_id = stable_doc_id(
+                    "https://github.com/example/docs.git",
+                    "a" * 40,
+                    source_path,
+                )
+                document = {
+                    "doc_id": doc_id,
+                    "title": f"Guide {index}",
+                    "text": text,
+                    "source": "example",
+                    "source_url": "https://github.com/example/docs/blob/"
+                    + "a" * 40 + f"/{source_path}",
+                    "repo_url": "https://github.com/example/docs.git",
+                    "source_path": source_path,
+                    "commit_sha": "a" * 40,
+                    "license_spdx": "Apache-2.0",
+                    "language": "en",
+                    "domain": "test",
+                    "content_sha256": sha256_text(text),
+                    "collected_at": "2026-06-15T00:00:00+00:00",
+                    "corpus_type": "official",
+                }
+                documents.append(document)
+                for chunk_index in range(8):
+                    chunk = dict(document)
+                    chunk.update({
+                        "chunk_id": f"{doc_id}_chunk_{chunk_index:03d}",
+                        "doc_id": doc_id,
+                        "text": f"{text} chunk {chunk_index}",
+                        "metadata": {"chunk_index": chunk_index},
+                    })
+                    chunks.append(chunk)
+
+            write_jsonl(documents_path, documents)
+            write_jsonl(chunks_path, chunks)
+            validation = validate_release(root, require_queries=False)
+            self.assertEqual(validation["documents"], 1500)
+            self.assertEqual(validation["chunks"], 12000)
+
+    def test_chat_model_config_resolves_mimo_without_ark_key(self):
+        raw = {
+            "mimo_flash": {
+                "endpoint_id": "mimo-v2.5",
+                "api_base": "https://api.xiaomimimo.com/v1",
+                "api_key": "${MIMO_API_KEY}",
+                "api_key_env": "MIMO_API_KEY",
+                "trust_env": False,
+                "enabled": True,
+            }
+        }
+        with patch.dict(os.environ, {"MIMO_API_KEY": "sk-test"}, clear=True):
+            cfg = resolve_chat_model_config(raw, "mimo_flash")
+
+        self.assertEqual(cfg.name, "mimo_flash")
+        self.assertEqual(cfg.model, "mimo-v2.5")
+        self.assertEqual(cfg.api_base, "https://api.xiaomimimo.com/v1")
+        self.assertEqual(cfg.api_key, "sk-test")
+        self.assertEqual(cfg.api_key_env, "MIMO_API_KEY")
+        self.assertFalse(cfg.trust_env)
+
+    def test_chat_model_config_reports_selected_missing_key_env(self):
+        raw = {
+            "mimo_flash": {
+                "endpoint_id": "mimo-v2.5",
+                "api_base": "https://api.xiaomimimo.com/v1",
+                "api_key": "${MIMO_API_KEY}",
+                "api_key_env": "MIMO_API_KEY",
+                "enabled": True,
+            }
+        }
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(SystemExit, "MIMO_API_KEY"):
+                resolve_chat_model_config(raw, "mimo_flash")
+
+    def test_ragas_payload_includes_ground_truth(self):
+        payload = build_ragas_dataset_payload([
+            {
+                "query": "How does RRF combine ranks?",
+                "answer": "RRF adds reciprocal rank scores.",
+                "contexts": ["RRF uses 1 / (k + rank)."],
+                "ground_truth": "RRF fuses ranked lists by summing reciprocal rank scores.",
+            }
+        ])
+
+        self.assertEqual(payload["question"], ["How does RRF combine ranks?"])
+        self.assertEqual(payload["ground_truth"], ["RRF fuses ranked lists by summing reciprocal rank scores."])
+
+    def test_candidate_union_can_limit_llm_judging_pool(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "04_gen_queries.py"
+        spec = importlib.util.spec_from_file_location("gen_queries_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        chunks = [{"chunk_id": f"c{i}", "text": f"text {i}"} for i in range(20)]
+        bm25 = _FakeRetriever("bm25", [{"chunk_id": f"c{i}"} for i in range(10)])
+        dense = _FakeRetriever("dense", [{"chunk_id": f"c{i}"} for i in range(5, 15)])
+
+        candidates = module._candidate_union(
+            "query",
+            chunks,
+            bm25,
+            dense,
+            seed=7,
+            bm25_top_k=3,
+            dense_top_k=4,
+            hard_negatives=2,
+        )
+
+        self.assertLessEqual(len(candidates), 9)
+
+    def test_judge_score_parser_ignores_non_object_items(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "04_gen_queries.py"
+        spec = importlib.util.spec_from_file_location("gen_queries_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        scores = module._parse_judge_scores({
+            "scores": [
+                {"chunk_id": "c1", "score": 2},
+                "not-an-object",
+                {"chunk_id": "c2", "score": "bad"},
+                {"chunk_id": "c3", "score": 0},
+            ]
+        })
+
+        self.assertEqual(scores, {"c1": 2, "c3": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()
