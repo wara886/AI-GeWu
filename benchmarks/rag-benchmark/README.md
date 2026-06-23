@@ -10,6 +10,8 @@
 - 18,307 个固定窗口 Chunk，全部继承来源、commit、license、语言和领域。
 - BM25 索引与 BGE-M3 multilingual FAISS 索引，均绑定语料 SHA256。
 - 50 条 LLM-assisted Golden Queries 已生成，10 条分层抽检已导入。
+- Golden Queries v2 框架已支持并行路径：150 条 query、至少 30 条人工复核、
+  多相关 chunk 标签和独立 `results/v2/` 输出；v2 指标必须生成并复核后才报告。
 - 正式检索评测已完成：BM25(mixed) NDCG@10=0.1936，BGE-M3 Dense
   NDCG@10=0.4045，等权 Hybrid RRF NDCG@10=0.3407；Weighted Hybrid
   最佳 NDCG@10=0.4019，仍低于 Dense。
@@ -26,11 +28,17 @@ RAGAS `answer_relevancy` 所需的 `n` 参数，因此本轮未写入
 
 ## 数据真实性
 
-正式语料只读取：
+正式 v1 语料只读取：
 
 - `data/corpus/documents.jsonl`
 - `data/chunks/chunks.jsonl`
 - `data/golden_queries/queries.jsonl`
+
+正式 v2 query 路径为：
+
+- `data/golden_queries/v2/queries.jsonl`
+- `results/v2/`
+- `data/releases/v2/manifest.json`
 
 正式记录缺失 `source_url/repo_url/source_path/commit_sha/license/language/domain`
 任一字段，或来源为 `unknown/synthetic/generated` 时，数据加载立即失败。
@@ -71,23 +79,44 @@ bash scripts/setup_python312.sh
 OMP_NUM_THREADS=1 .venv/bin/python scripts/03_index.py --model bge
 .venv/bin/python scripts/smoke_dense.py
 
-# 4. 需要 MIMO_API_KEY：生成 50 条未人工复核的候选
+# 4a. v1：需要 MIMO_API_KEY，生成 50 条未人工复核的候选
 .venv/bin/python scripts/04_gen_queries.py --dense-model bge --chat-model mimo_flash
 
-# 5. 导出抽检表；填写 accept/change、reviewer 后导入
+# 4b. v2：生成 150 条候选，默认 BM25/Dense 各取 30，并加入同文档相邻 chunk
+.venv/bin/python scripts/04_gen_queries.py \
+  --benchmark-version v2 \
+  --dense-model bge \
+  --chat-model mimo_flash \
+  --judge-batch-size 20
+
+# 5a. v1：导出抽检表；填写 accept/change、reviewer 后导入
 .venv/bin/python scripts/04_review_queries.py --export
 .venv/bin/python scripts/04_review_queries.py --import
 
-# 6. 评测和发布
+# 5b. v2：至少人工复核 30 条后导入
+.venv/bin/python scripts/04_review_queries.py --benchmark-version v2 --export
+.venv/bin/python scripts/04_review_queries.py --benchmark-version v2 --import
+
+# 6a. v1：评测和发布
 .venv/bin/python scripts/05_retrieval_eval.py
 .venv/bin/python scripts/08_retrieval_error_analysis.py --model bge
 .venv/bin/python scripts/06_generation_eval.py --chat-model mimo_flash --retriever-mode auto
 .venv/bin/python scripts/07_release.py
+
+# 6b. v2：独立输出到 results/v2，不覆盖 v1
+.venv/bin/python scripts/05_retrieval_eval.py --benchmark-version v2
+.venv/bin/python scripts/08_retrieval_error_analysis.py --benchmark-version v2 --model bge
+.venv/bin/python scripts/06_generation_eval.py --benchmark-version v2 --chat-model mimo_flash --retriever-mode auto
+.venv/bin/python scripts/07_release.py --benchmark-version v2
 ```
 
 查询类型固定为事实型 20、操作型 15、比较型 10、故障排查型 5；
 来源固定为文档派生 25、真实场景 25。场景题也绑定真实官方文档 chunk，
 避免生成离题 query 污染指标。
+
+v2 查询类型固定为事实型 40、操作型 45、比较型 30、故障排查型 35；
+来源固定为文档派生 75、真实场景 75。v2 要求平均每题相关 chunk 数至少
+2.0，用于降低“检到同文档相邻 chunk 但 exact chunk 未命中”的低估问题。
 
 ## 可复现约束
 
@@ -95,7 +124,7 @@ OMP_NUM_THREADS=1 .venv/bin/python scripts/03_index.py --model bge
 - `data/sources.lock.yaml` 固定 12 个仓库的完整 commit SHA。
 - 索引和结果旁的 `*.manifest.json` 保存语料哈希。
 - 语料变化后，旧索引和结果会被判定为 stale 并拒绝正式评测。
-- `data/releases/v1/manifest.json` 只有通过文档、Chunk、Query、复核比例和
+- `data/releases/v1/manifest.json` 或 `data/releases/v2/manifest.json` 只有通过文档、Chunk、Query、复核比例和
   引用完整性检查后才可发布。
 
 ## 简历边界

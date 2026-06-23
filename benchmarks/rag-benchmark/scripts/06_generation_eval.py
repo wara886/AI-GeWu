@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -26,6 +27,7 @@ from tqdm import tqdm
 from config import load_config
 from benchmark_data import load_chunks, load_golden_queries, validate_query_references
 from benchmark_artifacts import assert_artifact_current
+from benchmark_policy import get_policy, resolve_project_path
 from corpus.pipeline import validate_release
 from scripts.support.chat_model import (
     build_openai_client,
@@ -159,14 +161,17 @@ def get_best_available_retriever(
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--benchmark-version", choices=["v1", "v2"], default="v1")
+    parser.add_argument("--queries")
+    parser.add_argument("--results-dir")
     parser.add_argument("--chat-model", default=os.environ.get("RAG_BENCHMARK_CHAT_MODEL", ""))
     parser.add_argument("--ragas-embedding-model", default="bge")
     parser.add_argument("--ragas-only", action="store_true")
-    parser.add_argument("--raw-input", default="results/generation_raw.json")
+    parser.add_argument("--raw-input")
     parser.add_argument("--ragas-max-workers", type=int, default=2)
     parser.add_argument(
         "--retriever-mode",
-        choices=["auto", "dense", "hybrid", "bm25"],
+        choices=["auto", "dense", "hybrid", "weighted_hybrid", "bm25"],
         default="auto",
     )
     parser.add_argument(
@@ -177,16 +182,23 @@ def main():
 
     config = load_config()
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root_path = Path(project_root)
+    policy = get_policy(args.benchmark_version)
     chunks_path = os.path.join(project_root, "data", "chunks", "chunks.jsonl")
-    queries_path = os.path.join(project_root, "data", "golden_queries", "queries.jsonl")
+    queries_path = str(resolve_project_path(root_path, args.queries or policy.default_queries))
     index_dir = os.path.join(project_root, "data", "indexes")
-    results_dir = os.path.join(project_root, "results")
+    results_dir = str(resolve_project_path(root_path, args.results_dir or policy.default_results_dir))
     os.makedirs(results_dir, exist_ok=True)
 
     print("=" * 60)
     print("Step 6: Generation Evaluation (RAGAS)")
     print("=" * 60)
-    validate_release(project_root, require_queries=True)
+    validate_release(
+        project_root,
+        require_queries=True,
+        benchmark_version=policy.version,
+        queries_path=queries_path,
+    )
 
     # Validate
     if not os.path.exists(queries_path):
@@ -198,8 +210,6 @@ def main():
     chunks = load_chunks(chunks_path, formal=True)
     validate_query_references(chunks, queries)
     print(f"Loaded {len(queries)} queries, {len(chunks)} chunks")
-    if len(queries) != 50:
-        raise SystemExit(f"Formal generation evaluation requires 50 queries; found {len(queries)}")
 
     from generation.ragas_eval import build_ragas_embeddings, run_ragas_evaluation
 
@@ -215,7 +225,11 @@ def main():
 
     raw_path = os.path.join(results_dir, "generation_raw.json")
     if args.ragas_only:
-        raw_path = os.path.join(project_root, args.raw_input)
+        raw_path = (
+            str(resolve_project_path(root_path, args.raw_input))
+            if args.raw_input
+            else os.path.join(results_dir, "generation_raw.json")
+        )
         if not os.path.exists(raw_path):
             raise SystemExit(f"Raw generation file not found: {raw_path}")
         with open(raw_path, "r", encoding="utf-8") as f:

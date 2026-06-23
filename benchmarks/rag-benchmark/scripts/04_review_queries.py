@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from benchmark_policy import get_policy, resolve_project_path
 from benchmark_data import load_golden_queries, write_jsonl
 
 
@@ -110,14 +111,52 @@ def main() -> None:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--export", action="store_true")
     action.add_argument("--import", dest="import_", action="store_true")
-    parser.add_argument("--queries", default="data/golden_queries/queries.jsonl")
-    parser.add_argument("--csv", default="data/golden_queries/review.csv")
+    parser.add_argument("--benchmark-version", choices=["v1", "v2"], default="v1")
+    parser.add_argument("--queries")
+    parser.add_argument("--csv")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
+    policy = get_policy(args.benchmark_version)
+    queries_path = resolve_project_path(root, args.queries or policy.default_queries)
+    csv_path = resolve_project_path(root, args.csv or policy.default_review_csv)
     if args.export:
-        export_review(root / args.queries, root / args.csv)
+        queries = load_golden_queries(queries_path)
+        selected = _review_selection(queries, minimum=policy.min_reviewed)
+        fields = [
+            "qid",
+            "query_type",
+            "query",
+            "reference_answer",
+            "relevant_chunks_json",
+            "decision",
+            "reviewer",
+            "notes",
+        ]
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        with csv_path.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields)
+            writer.writeheader()
+            for query in queries:
+                if query["qid"] not in selected:
+                    continue
+                writer.writerow(
+                    {
+                        "qid": query["qid"],
+                        "query_type": query["query_type"],
+                        "query": query["query"],
+                        "reference_answer": query["reference_answer"],
+                        "relevant_chunks_json": json.dumps(
+                            query["relevant_chunks"], ensure_ascii=False
+                        ),
+                        "decision": "",
+                        "reviewer": "",
+                        "notes": "",
+                    }
+                )
+        print(f"Exported {len(selected)} queries to {csv_path}")
+        print("Set decision to accept or change; edit answer/labels for change rows.")
     else:
-        import_review(root / args.queries, root / args.csv)
+        import_review(queries_path, csv_path)
 
 
 if __name__ == "__main__":

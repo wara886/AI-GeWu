@@ -29,6 +29,7 @@ from benchmark_data import (
     validate_query_references,
     write_jsonl,
 )
+from benchmark_policy import get_policy, resolve_project_path
 
 
 TEXT_SUFFIXES = {".md", ".mdx", ".markdown", ".rst", ".html", ".sgml", ".adoc"}
@@ -506,15 +507,22 @@ def validate_release(
     project_root: str | Path,
     *,
     require_queries: bool = True,
+    benchmark_version: str = "v1",
+    queries_path: str | Path | None = None,
     min_documents: int = 1400,
     max_documents: int = 1600,
     min_chunks: int = 10000,
     max_chunks: int = 25000,
 ) -> Dict[str, Any]:
     root = Path(project_root)
+    policy = get_policy(benchmark_version)
     documents_path = root / "data/corpus/documents.jsonl"
     chunks_path = root / "data/chunks/chunks.jsonl"
-    queries_path = root / "data/golden_queries/queries.jsonl"
+    query_file = (
+        resolve_project_path(root, queries_path)
+        if queries_path is not None
+        else root / policy.default_queries
+    )
 
     documents = load_documents(documents_path, formal=True)
     chunks = load_chunks(chunks_path, formal=True)
@@ -531,6 +539,7 @@ def validate_release(
         raise ValueError(f"chunks reference unknown documents: {missing_docs[:5]}")
 
     result: Dict[str, Any] = {
+        "benchmark_version": policy.version,
         "documents": len(documents),
         "chunks": len(chunks),
         "documents_sha256": file_sha256(documents_path),
@@ -538,20 +547,20 @@ def validate_release(
         "reviewed_queries": 0,
     }
     if require_queries:
-        if not queries_path.exists():
+        if not query_file.exists():
             raise ValueError(
-                f"golden queries not found: {queries_path}; "
+                f"golden queries not found: {query_file}; "
                 "run generation and human review before formal release"
             )
-        queries = load_golden_queries(queries_path)
+        queries = load_golden_queries(query_file)
         validate_query_references(chunks, queries)
-        if len(queries) != 50:
-            raise ValueError(f"expected 50 golden queries, found {len(queries)}")
+        if len(queries) != policy.query_count:
+            raise ValueError(
+                f"expected {policy.query_count} golden queries, found {len(queries)}"
+            )
         expected_types = {
-            "factual": 20,
-            "procedural": 15,
-            "comparative": 10,
-            "troubleshooting": 5,
+            query_type: sum(origins.values())
+            for query_type, origins in policy.query_plan.items()
         }
         actual_types = Counter(query["query_type"] for query in queries)
         if dict(actual_types) != expected_types:
@@ -559,17 +568,30 @@ def validate_release(
                 f"golden query type distribution must be {expected_types}, "
                 f"found {dict(actual_types)}"
             )
+        expected_origins = Counter()
+        for origins in policy.query_plan.values():
+            expected_origins.update(origins)
         origins = Counter(
             query.get("metadata", {}).get("query_origin") for query in queries
         )
-        if origins != Counter({"document": 25, "scenario": 25}):
+        if origins != expected_origins:
             raise ValueError(
-                "golden queries must contain 25 document and 25 scenario origins; "
+                f"golden query origins must be {dict(expected_origins)}; "
                 f"found {dict(origins)}"
             )
         reviewed = sum(1 for query in queries if query["reviewed"])
-        if reviewed < 10:
-            raise ValueError(f"expected at least 10 reviewed queries, found {reviewed}")
+        if reviewed < policy.min_reviewed:
+            raise ValueError(
+                f"expected at least {policy.min_reviewed} reviewed queries, found {reviewed}"
+            )
+        avg_relevant_chunks = sum(
+            len(query.get("relevant_chunks", {})) for query in queries
+        ) / len(queries)
+        if avg_relevant_chunks < policy.min_avg_relevant_chunks:
+            raise ValueError(
+                "average relevant chunks per query is "
+                f"{avg_relevant_chunks:.2f}; expected at least {policy.min_avg_relevant_chunks:.2f}"
+            )
         ambiguous_unreviewed = [
             query["qid"]
             for query in queries
@@ -620,7 +642,8 @@ def validate_release(
                 "queries": len(queries),
                 "reviewed_queries": reviewed,
                 "human_label_agreement": agreement_rate,
-                "queries_sha256": file_sha256(queries_path),
+                "avg_relevant_chunks_per_query": avg_relevant_chunks,
+                "queries_sha256": file_sha256(query_file),
             }
         )
     return result

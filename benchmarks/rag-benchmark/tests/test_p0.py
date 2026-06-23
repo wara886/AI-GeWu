@@ -72,6 +72,119 @@ class P0BenchmarkTests(unittest.TestCase):
             "corpus_type": "official",
         }
 
+    def _write_formal_release_fixture(self, root, *, query_version="v1", query_count=None, reviewed_count=None):
+        documents_path = os.path.join(root, "data/corpus/documents.jsonl")
+        chunks_path = os.path.join(root, "data/chunks/chunks.jsonl")
+        queries_path = (
+            os.path.join(root, "data/golden_queries/v2/queries.jsonl")
+            if query_version == "v2"
+            else os.path.join(root, "data/golden_queries/queries.jsonl")
+        )
+        documents = []
+        chunks = []
+        for index in range(1500):
+            text = f"Official technical document {index} " + ("A" * 80)
+            source_path = f"docs/guide-{index}.md"
+            doc_id = stable_doc_id(
+                "https://github.com/example/docs.git",
+                "a" * 40,
+                source_path,
+            )
+            document = {
+                "doc_id": doc_id,
+                "title": f"Guide {index}",
+                "text": text,
+                "source": "example",
+                "source_url": "https://github.com/example/docs/blob/"
+                + "a" * 40 + f"/{source_path}",
+                "repo_url": "https://github.com/example/docs.git",
+                "source_path": source_path,
+                "commit_sha": "a" * 40,
+                "license_spdx": "Apache-2.0",
+                "language": "en",
+                "domain": "test",
+                "content_sha256": sha256_text(text),
+                "collected_at": "2026-06-15T00:00:00+00:00",
+                "corpus_type": "official",
+            }
+            documents.append(document)
+            for chunk_index in range(8):
+                chunk = dict(document)
+                chunk.update({
+                    "chunk_id": f"{doc_id}_chunk_{chunk_index:03d}",
+                    "doc_id": doc_id,
+                    "text": f"{text} chunk {chunk_index}",
+                    "metadata": {"chunk_index": chunk_index, "chunk_start": chunk_index * 150},
+                })
+                chunks.append(chunk)
+
+        if query_version == "v2":
+            plan = {
+                "factual": {"document": 20, "scenario": 20},
+                "procedural": {"document": 22, "scenario": 23},
+                "comparative": {"document": 15, "scenario": 15},
+                "troubleshooting": {"document": 18, "scenario": 17},
+            }
+            prefix = "qv2_"
+            expected_count = 150
+            min_reviewed = 30
+            relevant_per_query = 2
+            prompt_version = "golden-v2.0"
+        else:
+            plan = {
+                "factual": {"document": 10, "scenario": 10},
+                "procedural": {"document": 8, "scenario": 7},
+                "comparative": {"document": 5, "scenario": 5},
+                "troubleshooting": {"document": 2, "scenario": 3},
+            }
+            prefix = "q_"
+            expected_count = 50
+            min_reviewed = 10
+            relevant_per_query = 1
+            prompt_version = "golden-v1.0"
+
+        target_count = expected_count if query_count is None else query_count
+        target_reviewed = min_reviewed if reviewed_count is None else reviewed_count
+        slots = []
+        for query_type, origins in plan.items():
+            for origin, count in origins.items():
+                slots.extend((query_type, origin) for _ in range(count))
+        slots = slots[:target_count]
+        queries = []
+        for index, (query_type, origin) in enumerate(slots, start=1):
+            base = (index - 1) * 8
+            relevant = {
+                chunks[base]["chunk_id"]: 2,
+            }
+            if relevant_per_query == 2:
+                relevant[chunks[base + 1]["chunk_id"]] = 1
+            source_urls = sorted({chunks[base]["source_url"], chunks[base + 1]["source_url"]})
+            reviewed = index <= target_reviewed
+            queries.append({
+                "qid": f"{prefix}{index:03d}",
+                "query": f"How does feature {index} work?",
+                "relevant_chunks": relevant,
+                "reference_answer": f"Feature {index} is described in the official docs.",
+                "reference_sources": source_urls,
+                "query_type": query_type,
+                "source": "llm_assisted",
+                "reviewed": reviewed,
+                "metadata": {
+                    "query_origin": origin,
+                    "source_chunk": chunks[base]["chunk_id"],
+                    "labeler": "llm",
+                    "judge_model": "mimo-v2.5",
+                    "prompt_version": prompt_version,
+                    "generated_at": "2026-06-23T00:00:00+00:00",
+                    "human_label_agreement": 1.0 if reviewed else None,
+                },
+            })
+
+        write_jsonl(documents_path, documents)
+        write_jsonl(chunks_path, chunks)
+        write_jsonl(queries_path, queries)
+        return queries_path
+
     def test_legacy_records_normalize_to_canonical_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
             chunks_path = os.path.join(tmp, "chunks.jsonl")
@@ -305,6 +418,67 @@ class P0BenchmarkTests(unittest.TestCase):
             self.assertEqual(validation["documents"], 1500)
             self.assertEqual(validation["chunks"], 12000)
 
+    def test_release_validation_accepts_v1_50_query_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "project")
+            queries_path = self._write_formal_release_fixture(root, query_version="v1")
+            validation = validate_release(
+                root,
+                require_queries=True,
+                benchmark_version="v1",
+                queries_path=queries_path,
+            )
+            self.assertEqual(validation["queries"], 50)
+            self.assertEqual(validation["reviewed_queries"], 10)
+            self.assertEqual(validation["avg_relevant_chunks_per_query"], 1.0)
+
+    def test_release_validation_accepts_v2_150_query_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "project")
+            queries_path = self._write_formal_release_fixture(root, query_version="v2")
+            validation = validate_release(
+                root,
+                require_queries=True,
+                benchmark_version="v2",
+                queries_path=queries_path,
+            )
+            self.assertEqual(validation["queries"], 150)
+            self.assertEqual(validation["reviewed_queries"], 30)
+            self.assertEqual(validation["avg_relevant_chunks_per_query"], 2.0)
+
+    def test_release_validation_rejects_v2_wrong_query_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "project")
+            queries_path = self._write_formal_release_fixture(
+                root,
+                query_version="v2",
+                query_count=149,
+                reviewed_count=30,
+            )
+            with self.assertRaisesRegex(ValueError, "expected 150 golden queries"):
+                validate_release(
+                    root,
+                    require_queries=True,
+                    benchmark_version="v2",
+                    queries_path=queries_path,
+                )
+
+    def test_release_validation_rejects_v2_under_reviewed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "project")
+            queries_path = self._write_formal_release_fixture(
+                root,
+                query_version="v2",
+                reviewed_count=29,
+            )
+            with self.assertRaisesRegex(ValueError, "expected at least 30 reviewed queries"):
+                validate_release(
+                    root,
+                    require_queries=True,
+                    benchmark_version="v2",
+                    queries_path=queries_path,
+                )
+
     def test_chat_model_config_resolves_mimo_without_ark_key(self):
         raw = {
             "mimo_flash": {
@@ -375,6 +549,40 @@ class P0BenchmarkTests(unittest.TestCase):
         )
 
         self.assertLessEqual(len(candidates), 9)
+
+    def test_candidate_union_includes_same_doc_neighbors(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "04_gen_queries.py"
+        spec = importlib.util.spec_from_file_location("gen_queries_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        chunks = [
+            {
+                "chunk_id": f"c{i}",
+                "doc_id": "doc-a" if i < 6 else f"doc-{i}",
+                "text": f"text {i}",
+                "metadata": {"chunk_start": i * 100},
+            }
+            for i in range(12)
+        ]
+        bm25 = _FakeRetriever("bm25", [{"chunk_id": "c8"}])
+        dense = _FakeRetriever("dense", [{"chunk_id": "c9"}])
+
+        candidates = module._candidate_union(
+            "query",
+            chunks,
+            bm25,
+            dense,
+            seed=7,
+            source_chunk=chunks[2],
+            neighbor_window=2,
+            bm25_top_k=1,
+            dense_top_k=1,
+            hard_negatives=1,
+        )
+
+        candidate_ids = {item["chunk_id"] for item in candidates}
+        self.assertTrue({"c0", "c1", "c2", "c3", "c4", "c8", "c9"}.issubset(candidate_ids))
 
     def test_judge_score_parser_ignores_non_object_items(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "04_gen_queries.py"

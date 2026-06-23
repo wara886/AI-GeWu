@@ -18,6 +18,21 @@
 | Equal Hybrid RRF | 0.3407 | BM25 noise can push Dense hits out of top10. |
 | Weighted Hybrid RRF best | 0.4019 | Best params: dense_weight=1.0, bm25_weight=0.1, rrf_k=20, fetch_multiplier=5. |
 
+## Golden Queries v2
+
+v2 is implemented as a parallel benchmark path and does not overwrite v1.
+
+| Item | v1 | v2 |
+|---|---:|---:|
+| Query count | 50 | 150 |
+| Required reviewed rows | 10 | 30 |
+| Relevant chunks per query | 1.0 avg in current data | must be >= 2.0 avg |
+| Query file | `data/golden_queries/queries.jsonl` | `data/golden_queries/v2/queries.jsonl` |
+| Results directory | `results/` | `results/v2/` |
+| Release manifest | `data/releases/v1/manifest.json` | `data/releases/v2/manifest.json` |
+
+v2 metrics are not reported until the 150-query set has been generated, at least 30 rows have been reviewed, and retrieval/generation evaluation has been rerun. Until then, v1 remains the only formal result.
+
 ## Generation Results
 
 Generation is evaluated with the selected Dense retriever:
@@ -37,4 +52,3 @@ The current strict exact-chunk metric should not be presented as `NDCG@10=0.86`.
 The main reason Hybrid does not beat Dense is the cross-language setup: most official documents are English, while the Golden Queries are Chinese. BM25 is based on lexical overlap and cannot bridge languages as effectively as BGE-M3. Weighted RRF nearly matches Dense after downweighting BM25, but it does not surpass Dense yet.
 
 Next optimization paths include multilingual reranking, query translation/keyword expansion, parent-child retrieval, and Golden Query v2 with multiple supporting chunks per query.
-

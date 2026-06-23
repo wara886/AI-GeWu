@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from benchmark_data import load_chunks, load_documents, load_golden_queries
 from benchmark_artifacts import assert_artifact_current
+from benchmark_policy import get_policy, resolve_project_path
 from config import load_config
 from retrieval.eval.metrics import evaluate_doc_level_retrieval, evaluate_retrieval
 
@@ -49,16 +50,19 @@ def _hit_count(per_query: Iterable[Dict], key: str) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--benchmark-version", choices=["v1", "v2"], default="v1")
+    parser.add_argument("--queries")
     parser.add_argument("--model", default="bge")
     parser.add_argument("--top-k", type=int, default=10)
-    parser.add_argument("--output", default="results/retrieval_error_analysis.json")
+    parser.add_argument("--output")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
     config = load_config()
+    policy = get_policy(args.benchmark_version)
     chunks_path = root / "data/chunks/chunks.jsonl"
     docs_path = root / "data/corpus/documents.jsonl"
-    queries_path = root / "data/golden_queries/queries.jsonl"
+    queries_path = resolve_project_path(root, args.queries or policy.default_queries)
     index_dir = root / "data/indexes"
 
     chunks = load_chunks(chunks_path, formal=True)
@@ -191,6 +195,7 @@ def main() -> None:
 
     payload = {
         "schema_version": 1,
+        "benchmark_version": policy.version,
         "corpus": {
             "documents": len(documents),
             "chunks": len(chunks),
@@ -207,7 +212,10 @@ def main() -> None:
         "per_query": per_query,
     }
 
-    output = root / args.output
+    output = resolve_project_path(
+        root,
+        args.output or f"{policy.default_results_dir}/retrieval_error_analysis.json",
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"Retrieval error analysis saved to {output}")

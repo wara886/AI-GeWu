@@ -8,7 +8,7 @@ import json
 import os
 import random
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List
@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from benchmark_artifacts import assert_artifact_current
 from benchmark_data import GoldenQuery, load_chunks, read_jsonl, write_jsonl
+from benchmark_policy import get_policy, query_slots, resolve_project_path
 from config import load_config
 from scripts.support.chat_model import (
     build_openai_client,
@@ -25,17 +26,10 @@ from scripts.support.chat_model import (
 )
 
 
-PROMPT_VERSION = "golden-v1.0"
 DEFAULT_BM25_CANDIDATES = 12
 DEFAULT_DENSE_CANDIDATES = 12
 DEFAULT_HARD_NEGATIVES = 4
 DEFAULT_JUDGE_BATCH_SIZE = 6
-QUERY_PLAN = {
-    "factual": {"document": 10, "scenario": 10},
-    "procedural": {"document": 8, "scenario": 7},
-    "comparative": {"document": 5, "scenario": 5},
-    "troubleshooting": {"document": 2, "scenario": 3},
-}
 
 
 def _chat_json(client, model: str, prompt: str, max_tokens: int = 1200) -> dict:
@@ -55,20 +49,8 @@ def _chat_json(client, model: str, prompt: str, max_tokens: int = 1200) -> dict:
             print(f"  ⚠ _chat_json retry {attempt+1}/3: {e}")
 
 
-def _query_slots() -> List[dict]:
-    slots = []
-    for query_type, origins in QUERY_PLAN.items():
-        for origin, count in origins.items():
-            slots.extend({"query_type": query_type, "origin": origin} for _ in range(count))
-    document = [slot for slot in slots if slot["origin"] == "document"]
-    scenario = [slot for slot in slots if slot["origin"] == "scenario"]
-    interleaved = []
-    for index in range(max(len(document), len(scenario))):
-        if index < len(document):
-            interleaved.append(document[index])
-        if index < len(scenario):
-            interleaved.append(scenario[index])
-    return interleaved
+def _query_slots(policy=None) -> List[dict]:
+    return query_slots(policy or get_policy("v1"))
 
 
 def _build_retrievers(config, chunks, chunks_path: Path, index_dir: Path, dense_model: str):
@@ -116,6 +98,88 @@ def _build_retrievers(config, chunks, chunks_path: Path, index_dir: Path, dense_
     return bm25, dense
 
 
+def _chunk_start(chunk: dict) -> int:
+    metadata = chunk.get("metadata") or {}
+    try:
+        return int(metadata.get("chunk_start", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _same_doc_neighbors(
+    chunks: List[dict],
+    source_chunk: dict | None,
+    *,
+    neighbor_window: int,
+) -> List[dict]:
+    if source_chunk is None or neighbor_window <= 0:
+        return []
+    doc_id = source_chunk.get("doc_id")
+    if not doc_id:
+        return []
+    same_doc = [
+        chunk
+        for chunk in chunks
+        if chunk.get("doc_id") == doc_id
+    ]
+    same_doc.sort(key=lambda chunk: (_chunk_start(chunk), chunk.get("chunk_id", "")))
+    source_id = source_chunk.get("chunk_id")
+    source_index = next(
+        (index for index, chunk in enumerate(same_doc) if chunk.get("chunk_id") == source_id),
+        -1,
+    )
+    if source_index < 0:
+        return []
+    start = max(0, source_index - neighbor_window)
+    end = min(len(same_doc), source_index + neighbor_window + 1)
+    return same_doc[start:end]
+
+
+def _select_stratified_source_chunks(
+    chunks: List[dict],
+    slots: List[dict],
+    *,
+    seed: int,
+) -> List[dict]:
+    rng = random.Random(seed)
+    groups: Dict[tuple, List[dict]] = defaultdict(list)
+    for chunk in chunks:
+        groups[(chunk.get("domain", ""), chunk.get("language", ""))].append(chunk)
+    for group in groups.values():
+        rng.shuffle(group)
+    keys = sorted(groups)
+    if not keys:
+        raise RuntimeError("cannot sample source chunks from an empty corpus")
+
+    cursors = {key: 0 for key in keys}
+    used_doc_ids = set()
+    selected = []
+    for index, slot in enumerate(slots):
+        salt = f"{slot['query_type']}:{slot['origin']}"
+        start = (sum(ord(char) for char in salt) + index) % len(keys)
+        chosen = None
+        for offset in range(len(keys)):
+            key = keys[(start + offset) % len(keys)]
+            group = groups[key]
+            cursor = cursors[key]
+            for inner_offset in range(len(group)):
+                candidate = group[(cursor + inner_offset) % len(group)]
+                if candidate.get("doc_id") not in used_doc_ids:
+                    cursors[key] = (cursor + inner_offset + 1) % len(group)
+                    chosen = candidate
+                    break
+            if chosen is not None:
+                break
+        if chosen is None:
+            key = keys[start]
+            group = groups[key]
+            chosen = group[cursors[key] % len(group)]
+            cursors[key] = (cursors[key] + 1) % len(group)
+        used_doc_ids.add(chosen.get("doc_id"))
+        selected.append(chosen)
+    return selected
+
+
 def _candidate_union(
     query: str,
     chunks: List[dict],
@@ -127,6 +191,7 @@ def _candidate_union(
     bm25_top_k: int = DEFAULT_BM25_CANDIDATES,
     dense_top_k: int = DEFAULT_DENSE_CANDIDATES,
     hard_negatives: int = DEFAULT_HARD_NEGATIVES,
+    neighbor_window: int = 0,
 ) -> List[dict]:
     by_id: Dict[str, dict] = {}
     chunks_by_id = {chunk["chunk_id"]: chunk for chunk in chunks}
@@ -137,6 +202,8 @@ def _candidate_union(
             by_id[result["chunk_id"]] = chunks_by_id[result["chunk_id"]]
     if source_chunk is not None:
         by_id[source_chunk["chunk_id"]] = source_chunk
+    for chunk in _same_doc_neighbors(chunks, source_chunk, neighbor_window=neighbor_window):
+        by_id[chunk["chunk_id"]] = chunk
 
     rng = random.Random(seed)
     remaining = [chunk for chunk in chunks if chunk["chunk_id"] not in by_id]
@@ -261,20 +328,55 @@ def _ground_answer(client, model: str, query: str, relevant: List[dict]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--benchmark-version", choices=["v1", "v2"], default="v1")
     parser.add_argument("--dense-model", default="bge")
     parser.add_argument("--chat-model", default=os.environ.get("RAG_BENCHMARK_CHAT_MODEL", ""))
     parser.add_argument("--allow-bm25-only", action="store_true")
-    parser.add_argument("--bm25-candidates", type=int, default=DEFAULT_BM25_CANDIDATES)
-    parser.add_argument("--dense-candidates", type=int, default=DEFAULT_DENSE_CANDIDATES)
-    parser.add_argument("--hard-negatives", type=int, default=DEFAULT_HARD_NEGATIVES)
+    parser.add_argument("--bm25-candidates", type=int)
+    parser.add_argument("--dense-candidates", type=int)
+    parser.add_argument("--hard-negatives", type=int)
+    parser.add_argument("--neighbor-window", type=int)
     parser.add_argument("--judge-batch-size", type=int, default=DEFAULT_JUDGE_BATCH_SIZE)
     parser.add_argument("--judge-document-candidates", action="store_true")
     parser.add_argument("--no-resume", action="store_true")
-    parser.add_argument("--output", default="data/golden_queries/queries.jsonl")
+    parser.add_argument("--target-count", type=int)
+    parser.add_argument("--output")
     args = parser.parse_args()
 
     config = load_config()
     root = Path(__file__).resolve().parent.parent
+    policy = get_policy(args.benchmark_version)
+    slots = _query_slots(policy)
+    target_count = args.target_count or policy.query_count
+    if target_count != len(slots):
+        if args.benchmark_version == "v2":
+            raise SystemExit(f"v2 requires {len(slots)} query slots; got --target-count {target_count}")
+        slots = slots[:target_count]
+    output = resolve_project_path(root, args.output or policy.default_queries)
+    bm25_candidates = (
+        args.bm25_candidates
+        if args.bm25_candidates is not None
+        else policy.default_bm25_candidates
+    )
+    dense_candidates = (
+        args.dense_candidates
+        if args.dense_candidates is not None
+        else policy.default_dense_candidates
+    )
+    hard_negatives = (
+        args.hard_negatives
+        if args.hard_negatives is not None
+        else policy.default_hard_negatives
+    )
+    neighbor_window = (
+        args.neighbor_window
+        if args.neighbor_window is not None
+        else policy.default_neighbor_window
+    )
+    judge_document_candidates = (
+        args.judge_document_candidates
+        or policy.default_judge_document_candidates
+    )
     chunks_path = root / "data/chunks/chunks.jsonl"
     index_dir = root / "data/indexes"
     chunks = load_chunks(chunks_path, formal=True)
@@ -293,11 +395,12 @@ def main() -> None:
     client = build_openai_client(chat_cfg)
     print(f"Chat model: {chat_cfg.name} ({model}) @ {chat_cfg.api_base}")
     rng = random.Random(42)
-    sampled = rng.sample(chunks, 25)
-    scenario_sampled = rng.sample(chunks, 25)
-    domains = sorted({chunk["domain"] for chunk in chunks})
+    if args.benchmark_version == "v1":
+        document_sources = rng.sample(chunks, sum(slot["origin"] == "document" for slot in slots))
+        scenario_sources = rng.sample(chunks, sum(slot["origin"] == "scenario" for slot in slots))
+    else:
+        selected_sources = _select_stratified_source_chunks(chunks, slots, seed=42)
     by_id = {chunk["chunk_id"]: chunk for chunk in chunks}
-    output = root / args.output
     generated = []
     done_qids = set()
     if output.exists() and not args.no_resume:
@@ -307,19 +410,22 @@ def main() -> None:
     document_index = 0
     scenario_index = 0
 
-    for index, slot in enumerate(_query_slots(), start=1):
-        qid = f"q_{index:03d}"
+    for index, slot in enumerate(slots, start=1):
+        qid = f"{policy.qid_prefix}{index:03d}"
         source_chunk = None
         domain = ""
-        if slot["origin"] == "document":
-            source_chunk = sampled[document_index]
+        if args.benchmark_version == "v2":
+            source_chunk = selected_sources[index - 1]
+            domain = source_chunk["domain"]
+        elif slot["origin"] == "document":
+            source_chunk = document_sources[document_index]
             document_index += 1
         else:
-            source_chunk = scenario_sampled[scenario_index]
+            source_chunk = scenario_sources[scenario_index]
             domain = source_chunk["domain"]
             scenario_index += 1
         if qid in done_qids:
-            print(f"[{index:02d}/50] skip existing {qid}")
+            print(f"[{index:03d}/{len(slots)}] skip existing {qid}")
             continue
 
         # ── 生成问题 ────────────────────────────────────────────────
@@ -346,7 +452,7 @@ def main() -> None:
             continue
 
         # ── 检索候选 + LLM 判断相关性 ──────────────────────────────
-        if source_chunk is not None and not args.judge_document_candidates:
+        if source_chunk is not None and not judge_document_candidates:
             candidates = [source_chunk]
             relevant = {source_chunk["chunk_id"]: 2}
         else:
@@ -355,9 +461,10 @@ def main() -> None:
                     question, chunks, bm25, dense,
                     seed=1000 + index + judge_attempt,
                     source_chunk=source_chunk,
-                    bm25_top_k=args.bm25_candidates,
-                    dense_top_k=args.dense_candidates,
-                    hard_negatives=args.hard_negatives,
+                    bm25_top_k=bm25_candidates,
+                    dense_top_k=dense_candidates,
+                    hard_negatives=hard_negatives,
+                    neighbor_window=neighbor_window,
                 )
                 labels = _judge_candidates(
                     client,
@@ -402,10 +509,12 @@ def main() -> None:
                     "source_chunk": source_chunk["chunk_id"] if source_chunk else "",
                     "labeler": "llm",
                     "judge_model": model,
-                    "prompt_version": PROMPT_VERSION,
+                    "prompt_version": policy.prompt_version,
+                    "benchmark_version": policy.version,
                     "generated_at": datetime.now(timezone.utc).isoformat(),
                     "candidate_sources": ["bm25", "hard_negative"]
-                    + (["dense"] if dense is not None else []),
+                    + (["dense"] if dense is not None else [])
+                    + (["same_doc_neighbor"] if neighbor_window > 0 else []),
                     "candidate_count": len(candidates),
                     "llm_relevant_chunks": relevant,
                     "ambiguous": ambiguous,
@@ -413,7 +522,7 @@ def main() -> None:
             ).to_dict()
         )
         write_jsonl(output, generated)
-        print(f"[{index:02d}/50] {slot['origin']} {slot['query_type']}: {question}")
+        print(f"[{index:03d}/{len(slots)}] {slot['origin']} {slot['query_type']}: {question}")
 
     write_jsonl(output, generated)
     print(f"Saved {len(generated)} unreviewed candidates to {output}")

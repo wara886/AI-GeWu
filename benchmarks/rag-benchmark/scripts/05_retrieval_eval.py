@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import json
 import os
+import argparse
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -21,6 +23,7 @@ from benchmark_data import (
     load_golden_queries,
     validate_query_references,
 )
+from benchmark_policy import get_policy, resolve_project_path
 from config import load_config
 from corpus.pipeline import validate_release
 
@@ -55,20 +58,30 @@ def _embedder(name: str, cfg: dict):
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--benchmark-version", choices=["v1", "v2"], default="v1")
+    parser.add_argument("--queries")
+    parser.add_argument("--results-dir")
+    args = parser.parse_args()
+
     config = load_config()
     root = Path(__file__).resolve().parent.parent
+    policy = get_policy(args.benchmark_version)
     chunks_path = root / "data/chunks/chunks.jsonl"
-    queries_path = root / "data/golden_queries/queries.jsonl"
+    queries_path = resolve_project_path(root, args.queries or policy.default_queries)
     index_dir = root / "data/indexes"
-    results_dir = root / "results"
+    results_dir = resolve_project_path(root, args.results_dir or policy.default_results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    validate_release(root, require_queries=True)
+    validate_release(
+        root,
+        require_queries=True,
+        benchmark_version=policy.version,
+        queries_path=queries_path,
+    )
     chunks = load_chunks(chunks_path, formal=True)
     queries = load_golden_queries(queries_path)
     validate_query_references(chunks, queries)
-    if len(queries) != 50:
-        raise SystemExit(f"Formal evaluation requires 50 queries; found {len(queries)}")
 
     from retrieval.bm25 import BM25Retriever
     from retrieval.eval.run_retrieval_eval import (
@@ -100,7 +113,11 @@ def main() -> None:
         bm25_output,
         chunks_path,
         artifact_type="retrieval-results",
-        metadata={"queries_sha256": file_sha256(queries_path), "methods": ["bm25"]},
+        metadata={
+            "benchmark_version": policy.version,
+            "queries_sha256": file_sha256(queries_path),
+            "methods": ["bm25"],
+        },
     )
     all_results["bm25"] = bm25_result["summary"]["bm25"]
 
@@ -133,6 +150,7 @@ def main() -> None:
             chunks_path,
             artifact_type="retrieval-results",
             metadata={
+                "benchmark_version": policy.version,
                 "queries_sha256": file_sha256(queries_path),
                 "model": name,
                 "methods": ["dense", "bm25", "hybrid"],
@@ -156,6 +174,7 @@ def main() -> None:
             chunks_path,
             artifact_type="retrieval-weighted-rrf-grid",
             metadata={
+                "benchmark_version": policy.version,
                 "queries_sha256": file_sha256(queries_path),
                 "model": name,
                 "method": "weighted_rrf_grid",
@@ -187,8 +206,24 @@ def main() -> None:
 
     combined = {
         "schema_version": 1,
+        "benchmark_version": policy.version,
         "chunks_sha256": file_sha256(chunks_path),
         "queries_sha256": file_sha256(queries_path),
+        "query_set": {
+            "queries": len(queries),
+            "reviewed_queries": sum(1 for query in queries if query.get("reviewed")),
+            "avg_relevant_chunks_per_query": sum(
+                len(query.get("relevant_chunks", {})) for query in queries
+            )
+            / len(queries),
+            "query_types": dict(Counter(query.get("query_type", "") for query in queries)),
+            "query_origins": dict(
+                Counter(
+                    query.get("metadata", {}).get("query_origin", "")
+                    for query in queries
+                )
+            ),
+        },
         "best_overall": best[0],
         "best_ndcg10": best[1],
         "per_model": all_results,
@@ -202,7 +237,10 @@ def main() -> None:
         combined_path,
         chunks_path,
         artifact_type="retrieval-summary",
-        metadata={"queries_sha256": file_sha256(queries_path)},
+        metadata={
+            "benchmark_version": policy.version,
+            "queries_sha256": file_sha256(queries_path),
+        },
     )
     print("Model/method NDCG@10:")
     for model, method, ndcg in rows:
