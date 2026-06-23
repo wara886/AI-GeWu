@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "artifact_type": "retrieval-results",
+  "created_at": "2026-06-23T16:03:15.046498+00:00",
+  "artifact_path": "results/experiments/v2-3-candidate-acquisition/retrieval_bm25.json",
+  "artifact_sha256": "2b1d3adc163a596d030653d47de41c915f09b146160493fea2f2f3e7062bf470",
+  "chunks_path": "data/chunks/chunks.jsonl",
+  "chunks_sha256": "03308dfe202e5ef8e69b3ac405163fe7d28e5ae21b693a78787d27d1bc432865",
+  "benchmark_version": "v2",
+  "queries_sha256": "0c3bf29cda6a4eab56e40abcdae825e3111d79bfe0016b2b51de67c02b21df4e",
+  "methods": [
+    "bm25"
+  ]
+}

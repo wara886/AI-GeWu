@@ -11,7 +11,7 @@ from typing import Dict, List, Set
 
 from tqdm import tqdm
 
-from .metrics import evaluate_doc_level_retrieval, evaluate_retrieval, mean_metrics
+from .metrics import evaluate_doc_level_retrieval, evaluate_retrieval, mean_metrics, ndcg_at_k
 from ..dense import DenseRetriever
 from ..bm25 import BM25Retriever
 from ..hybrid import HybridRetriever
@@ -123,6 +123,7 @@ def run_retrieval_evaluation(
     candidate_context_mode: str = "topk",
     candidate_neighbor_window: int = 1,
     candidate_max_n: int = 100,
+    rerank_input_mode: str = "raw",
 ):
     """
     Run all 3 retrieval methods for a given (embedding model / BM25) pair.
@@ -215,6 +216,8 @@ def run_retrieval_evaluation(
                 candidate_top_k=rerank_top_n,
                 score_cache_path=rerank_score_cache,
                 cache_readonly=rerank_cache_readonly,
+                input_mode=rerank_input_mode,
+                chunks=bm25_retriever._chunks,
             )
             results["weighted_hybrid_rerank"] = evaluate_method(
                 reranked.name,
@@ -241,6 +244,8 @@ def run_retrieval_evaluation(
                     candidate_top_k=rerank_top_n,
                     score_cache_path=rerank_score_cache,
                     cache_readonly=rerank_cache_readonly,
+                    input_mode=rerank_input_mode,
+                    chunks=bm25_retriever._chunks,
                 )
                 results["weighted_hybrid_doc_window_rerank"] = evaluate_method(
                     windowed_reranked.name,
@@ -278,6 +283,8 @@ def run_retrieval_evaluation(
                     candidate_top_k=rerank_top_n,
                     score_cache_path=rerank_score_cache,
                     cache_readonly=rerank_cache_readonly,
+                    input_mode=rerank_input_mode,
+                    chunks=bm25_retriever._chunks,
                 )
                 results["weighted_hybrid_rewrite_rerank"] = evaluate_method(
                     rewrite_reranked.name,
@@ -326,6 +333,154 @@ def run_retrieval_evaluation(
     print("=" * 80)
 
     return output
+
+
+def _candidate_ceiling(
+    *,
+    results: List[Dict],
+    relevant_chunks: Set[str],
+    graded_relevant: Dict[str, int],
+    relevant_docs: Set[str],
+    candidate_k: int,
+    oracle_k: int = 10,
+) -> Dict:
+    pool = results[:candidate_k]
+    candidate_ids = {item.get("chunk_id") for item in pool}
+    candidate_docs = {item.get("doc_id") for item in pool}
+    oracle_ranked = sorted(
+        pool,
+        key=lambda item: graded_relevant.get(item.get("chunk_id"), 0),
+        reverse=True,
+    )
+    return {
+        f"candidate_recall@{candidate_k}": (
+            len(relevant_chunks & candidate_ids) / len(relevant_chunks)
+            if relevant_chunks
+            else 0.0
+        ),
+        f"candidate_hit@{candidate_k}": 1.0 if relevant_chunks & candidate_ids else 0.0,
+        f"candidate_doc_hit@{candidate_k}": 1.0 if relevant_docs & candidate_docs else 0.0,
+        f"oracle_ndcg@{oracle_k}": ndcg_at_k(graded_relevant, oracle_ranked, oracle_k),
+    }
+
+
+def _mean_numeric(rows: List[Dict]) -> Dict:
+    if not rows:
+        return {}
+    keys = sorted({key for row in rows for key in row})
+    return {
+        key: sum(float(row.get(key, 0.0)) for row in rows) / len(rows)
+        for key in keys
+    }
+
+
+def run_candidate_grid(
+    *,
+    dense_retriever,
+    bm25_retriever,
+    queries: List[Dict],
+    config,
+    weighted_hybrid_params: Dict,
+    reranker,
+    neighbor_windows: List[int],
+    candidate_max_ns: List[int],
+    rerank_top_ns: List[int],
+    rerank_score_cache: str | None = None,
+    rerank_cache_readonly: bool = False,
+    rerank_input_mode: str = "raw",
+) -> Dict:
+    """Evaluate doc-window candidate acquisition grid with reranking."""
+    recall_ks = config.recall_k_list
+    ndcg_ks = config.ndcg_k_list
+    hit_rate_ks = config.hit_rate_k_list
+    chunks_by_id = {chunk["chunk_id"]: chunk for chunk in bm25_retriever._chunks}
+
+    rows = []
+    best = None
+    for neighbor_window in neighbor_windows:
+        for candidate_max_n in candidate_max_ns:
+            for rerank_top_n in rerank_top_ns:
+                weighted_hybrid = HybridRetriever(
+                    dense_retriever,
+                    bm25_retriever,
+                    rrf_constant_k=int(weighted_hybrid_params.get("rrf_k", config.rrf_constant_k)),
+                    top_k_fetch_multiplier=int(
+                        weighted_hybrid_params.get("fetch_multiplier", config.rrf_fetch_multiplier)
+                    ),
+                    dense_weight=float(weighted_hybrid_params.get("dense_weight", config.rrf_dense_weight)),
+                    bm25_weight=float(weighted_hybrid_params.get("bm25_weight", config.rrf_bm25_weight)),
+                )
+                windowed = CandidateWindowRetriever(
+                    weighted_hybrid,
+                    bm25_retriever._chunks,
+                    mode="doc_window",
+                    neighbor_window=int(neighbor_window),
+                    candidate_max_n=int(candidate_max_n),
+                )
+                reranked = RerankRetriever(
+                    windowed,
+                    reranker,
+                    candidate_top_k=int(rerank_top_n),
+                    score_cache_path=rerank_score_cache,
+                    cache_readonly=rerank_cache_readonly,
+                    input_mode=rerank_input_mode,
+                    chunks=bm25_retriever._chunks,
+                )
+                result = evaluate_method(
+                    reranked.name,
+                    reranked,
+                    queries,
+                    recall_ks,
+                    ndcg_ks,
+                    hit_rate_ks,
+                    chunks_by_id=chunks_by_id,
+                )
+
+                ceiling_rows = []
+                for query in queries:
+                    relevant_chunks = {
+                        chunk_id
+                        for chunk_id, score in query.get("relevant_chunks", {}).items()
+                        if score > 0
+                    }
+                    graded_relevant = dict(query.get("relevant_chunks", {}))
+                    relevant_docs = {
+                        chunks_by_id[chunk_id]["doc_id"]
+                        for chunk_id in relevant_chunks
+                        if chunk_id in chunks_by_id and chunks_by_id[chunk_id].get("doc_id")
+                    }
+                    candidates = windowed.search(query["query"], top_k=int(rerank_top_n))
+                    ceiling_rows.append(_candidate_ceiling(
+                        results=candidates,
+                        relevant_chunks=relevant_chunks,
+                        graded_relevant=graded_relevant,
+                        relevant_docs=relevant_docs,
+                        candidate_k=100,
+                        oracle_k=10,
+                    ))
+
+                row = {
+                    "params": {
+                        "neighbor_window": int(neighbor_window),
+                        "candidate_max_n": int(candidate_max_n),
+                        "rerank_top_n": int(rerank_top_n),
+                        "rerank_input_mode": rerank_input_mode,
+                    },
+                    "summary": result["aggregate"],
+                    "candidate_ceiling": _mean_numeric(ceiling_rows),
+                    "runtime": {
+                        "cache": reranked.cache_stats,
+                    },
+                }
+                rows.append(row)
+                if best is None or row["summary"].get("ndcg@10", 0.0) > best["summary"].get("ndcg@10", 0.0):
+                    best = row
+
+    return {
+        "schema_version": 1,
+        "rows": rows,
+        "best": best,
+    }
 
 
 def run_weighted_rrf_grid(

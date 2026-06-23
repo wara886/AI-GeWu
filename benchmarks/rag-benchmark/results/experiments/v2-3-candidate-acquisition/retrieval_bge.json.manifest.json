@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "artifact_type": "retrieval-results",
+  "created_at": "2026-06-23T16:07:41.209121+00:00",
+  "artifact_path": "results/experiments/v2-3-candidate-acquisition/retrieval_bge.json",
+  "artifact_sha256": "6722d49bba86f3a37e1167cd174141e80299497d30bba87fecb0925d35a9d8bb",
+  "chunks_path": "data/chunks/chunks.jsonl",
+  "chunks_sha256": "03308dfe202e5ef8e69b3ac405163fe7d28e5ae21b693a78787d27d1bc432865",
+  "benchmark_version": "v2",
+  "queries_sha256": "0c3bf29cda6a4eab56e40abcdae825e3111d79bfe0016b2b51de67c02b21df4e",
+  "model": "bge",
+  "methods": [
+    "bm25",
+    "dense",
+    "hybrid",
+    "weighted_hybrid",
+    "weighted_hybrid_rerank"
+  ],
+  "reranker": "bge-reranker-v2-m3",
+  "rerank_top_n": 50,
+  "rerank_input_mode": "raw",
+  "rerank_score_cache": "data/rerank_cache/v2/bge_reranker_v2_m3.jsonl",
+  "rerank_cache_readonly": false,
+  "query_rewrite_enabled": false,
+  "query_rewrite_cache": null,
+  "candidate_context_mode": "topk",
+  "candidate_neighbor_window": 1,
+  "candidate_max_n": 100
+}

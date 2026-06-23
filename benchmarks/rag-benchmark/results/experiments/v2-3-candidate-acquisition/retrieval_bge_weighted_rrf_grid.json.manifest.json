@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "artifact_type": "retrieval-weighted-rrf-grid",
+  "created_at": "2026-06-23T16:07:12.653243+00:00",
+  "artifact_path": "results/experiments/v2-3-candidate-acquisition/retrieval_bge_weighted_rrf_grid.json",
+  "artifact_sha256": "be7df37160f2754980da32674a926a0061b2a8d95cad46837f790445434cf952",
+  "chunks_path": "data/chunks/chunks.jsonl",
+  "chunks_sha256": "03308dfe202e5ef8e69b3ac405163fe7d28e5ae21b693a78787d27d1bc432865",
+  "benchmark_version": "v2",
+  "queries_sha256": "0c3bf29cda6a4eab56e40abcdae825e3111d79bfe0016b2b51de67c02b21df4e",
+  "model": "bge",
+  "method": "weighted_rrf_grid"
+}

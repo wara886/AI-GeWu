@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import sys
@@ -126,6 +127,79 @@ def _language_bucket(languages: Counter) -> str:
     return "mixed"
 
 
+def _chunk_brief(chunk: Dict | None) -> Dict:
+    chunk = chunk or {}
+    return {
+        "chunk_id": chunk.get("chunk_id", ""),
+        "doc_id": chunk.get("doc_id", ""),
+        "title": chunk.get("title", ""),
+        "source_path": chunk.get("source_path", ""),
+    }
+
+
+def _build_low_ceiling_rows(rows: List[Dict], chunk_by_id: Dict[str, Dict], *, limit: int = 30) -> List[Dict]:
+    ranked = sorted(
+        rows,
+        key=lambda row: (
+            float(row.get("metrics", {}).get("candidate_recall@100", 0.0)),
+            float(row.get("metrics", {}).get("oracle_ndcg@10", 0.0)),
+            str(row.get("qid", "")),
+        ),
+    )
+    output = []
+    for row in ranked[:limit]:
+        candidates = row.get("candidates", [])
+        candidate_ids = {item.get("chunk_id") for item in candidates}
+        relevant_chunks = list(row.get("relevant_chunks", []))
+        missing = [
+            _chunk_brief(chunk_by_id.get(chunk_id))
+            for chunk_id in relevant_chunks
+            if chunk_id not in candidate_ids
+        ]
+        top20 = [
+            {
+                **_chunk_brief(chunk_by_id.get(item.get("chunk_id"))),
+                "rank": item.get("rank"),
+                "score": item.get("score", 0.0),
+            }
+            for item in candidates[:20]
+        ]
+        output.append({
+            "qid": row.get("qid", ""),
+            "query": row.get("query", ""),
+            "query_type": row.get("query_type", ""),
+            "query_origin": row.get("query_origin", ""),
+            "relevant_language_bucket": row.get("relevant_language_bucket", ""),
+            "relevant_count": row.get("relevant_count", 0),
+            "candidate_recall@100": row.get("metrics", {}).get("candidate_recall@100", 0.0),
+            "oracle_ndcg@10": row.get("metrics", {}).get("oracle_ndcg@10", 0.0),
+            "missing_relevant_chunks": json.dumps(missing, ensure_ascii=False),
+            "top20_candidates": json.dumps(top20, ensure_ascii=False),
+        })
+    return output
+
+
+def _write_low_ceiling_csv(path: Path, rows: List[Dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "qid",
+        "query",
+        "query_type",
+        "query_origin",
+        "relevant_language_bucket",
+        "relevant_count",
+        "candidate_recall@100",
+        "oracle_ndcg@10",
+        "missing_relevant_chunks",
+        "top20_candidates",
+    ]
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
+
+
 def _load_weighted_params(results_dir: Path, model: str, config) -> Dict:
     metrics_path = results_dir / "retrieval_metrics.json"
     if metrics_path.exists():
@@ -152,6 +226,7 @@ def main() -> None:
     parser.add_argument("--output")
     parser.add_argument("--candidate-neighbor-window", type=int, default=1)
     parser.add_argument("--candidate-max-n", type=int, default=100)
+    parser.add_argument("--low-ceiling-output")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -243,6 +318,7 @@ def main() -> None:
     per_query = []
     ceiling_rows = []
     doc_window_ceiling_rows = []
+    low_ceiling_candidates = []
     for query in queries:
         relevant_chunks = set(query.get("relevant_chunks", {}))
         graded_relevant = query.get("relevant_chunks", {})
@@ -330,6 +406,17 @@ def main() -> None:
                 "relevant_count_bucket": _relevant_count_bucket(len(relevant_chunks)),
                 "relevant_language_bucket": _language_bucket(relevant_languages),
                 "metrics": metrics,
+            })
+            low_ceiling_candidates.append({
+                "qid": query["qid"],
+                "query": query["query"],
+                "query_type": query.get("query_type", ""),
+                "query_origin": query.get("metadata", {}).get("query_origin", ""),
+                "relevant_count": len(relevant_chunks),
+                "relevant_language_bucket": _language_bucket(relevant_languages),
+                "relevant_chunks": sorted(relevant_chunks),
+                "metrics": metrics,
+                "candidates": _summarize_results(candidates, relevant_chunks, relevant_docs),
             })
         per_query.append(row)
 
@@ -428,6 +515,11 @@ def main() -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"Retrieval error analysis saved to {output}")
+    if args.low_ceiling_output:
+        low_ceiling_path = resolve_project_path(root, args.low_ceiling_output)
+        rows = _build_low_ceiling_rows(low_ceiling_candidates, chunk_by_id, limit=30)
+        _write_low_ceiling_csv(low_ceiling_path, rows)
+        print(f"Low-ceiling review CSV saved to {low_ceiling_path}")
 
 
 if __name__ == "__main__":

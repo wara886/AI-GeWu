@@ -8,6 +8,7 @@ import json
 import multiprocessing
 import traceback
 from pathlib import Path
+from collections import defaultdict
 from typing import Dict, List, Optional, Protocol, Sequence
 
 
@@ -26,20 +27,26 @@ def rerank_results(
     reranker: Reranker,
     *,
     top_k: Optional[int] = None,
+    scoring_results: Optional[Sequence[Dict]] = None,
 ) -> List[Dict]:
     """Rerank candidate results with a cross-encoder style scorer."""
     if not results:
         return []
 
-    scores = reranker.score(query, results)
+    scoring_pairs = scoring_results if scoring_results is not None else results
+    scores = reranker.score(query, scoring_pairs)
     if len(scores) != len(results):
         raise ValueError(
             f"reranker returned {len(scores)} scores for {len(results)} results"
         )
 
     reranked = []
-    for item, rerank_score in zip(results, scores):
+    for index, (item, rerank_score) in enumerate(zip(results, scores)):
         row = dict(item)
+        scoring_item = scoring_pairs[index]
+        for key in ("rerank_input_mode", "rerank_input_sha256"):
+            if key in scoring_item:
+                row[key] = scoring_item[key]
         original_score = float(item.get("score", 0.0))
         row["pre_rerank_score"] = original_score
         row["rerank_score"] = float(rerank_score)
@@ -69,13 +76,17 @@ def _display_path(path: Path) -> str:
     return path.as_posix()
 
 
+def _text_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 class RerankScoreCache:
     """Small JSONL score cache keyed by query, chunk, model, and max length."""
 
     def __init__(self, path: str | Path, *, readonly: bool = False):
         self.path = Path(path)
         self.readonly = bool(readonly)
-        self._scores: Dict[tuple[str, str, str, int], float] = {}
+        self._scores: Dict[tuple[str, str, str, int, str], float] = {}
         self.hits = 0
         self.misses = 0
         self.writes = 0
@@ -94,15 +105,30 @@ class RerankScoreCache:
                     str(row.get("chunk_id") or ""),
                     str(row.get("model") or ""),
                     int(row.get("max_length") or 0),
+                    str(row.get("input_sha256") or ""),
                 )
                 if key[0] and key[1] and key[2]:
                     self._scores[key] = float(row["score"])
 
-    def _key(self, query: str, chunk_id: str, model: str, max_length: int) -> tuple[str, str, str, int]:
-        return (_query_sha256(query), chunk_id, model, int(max_length))
+    def _key(
+        self,
+        query: str,
+        chunk_id: str,
+        model: str,
+        max_length: int,
+        input_sha256: str = "",
+    ) -> tuple[str, str, str, int, str]:
+        return (_query_sha256(query), chunk_id, model, int(max_length), input_sha256)
 
-    def get(self, query: str, chunk_id: str, model: str, max_length: int) -> Optional[float]:
-        key = self._key(query, chunk_id, model, max_length)
+    def get(
+        self,
+        query: str,
+        chunk_id: str,
+        model: str,
+        max_length: int,
+        input_sha256: str = "",
+    ) -> Optional[float]:
+        key = self._key(query, chunk_id, model, max_length, input_sha256)
         if key in self._scores:
             self.hits += 1
             return self._scores[key]
@@ -116,10 +142,11 @@ class RerankScoreCache:
         model: str,
         max_length: int,
         score: float,
+        input_sha256: str = "",
     ) -> None:
         if self.readonly:
             return
-        key = self._key(query, chunk_id, model, max_length)
+        key = self._key(query, chunk_id, model, max_length, input_sha256)
         value = float(score)
         self._scores[key] = value
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,6 +157,7 @@ class RerankScoreCache:
                 "chunk_id": chunk_id,
                 "model": model,
                 "max_length": int(max_length),
+                "input_sha256": input_sha256,
                 "score": value,
             }, ensure_ascii=False) + "\n")
         self.writes += 1
@@ -181,7 +209,14 @@ class CachedReranker:
                 missing_pairs.append(item)
                 missing_indices.append(index)
                 continue
-            cached = self._cache.get(query, chunk_id, self.model_name, self.max_length)
+            input_sha256 = str(item.get("rerank_input_sha256") or "")
+            cached = self._cache.get(
+                query,
+                chunk_id,
+                self.model_name,
+                self.max_length,
+                input_sha256,
+            )
             if cached is None:
                 missing_pairs.append(item)
                 missing_indices.append(index)
@@ -200,12 +235,14 @@ class CachedReranker:
                 scores[index] = value
                 chunk_id = str(item.get("chunk_id") or "")
                 if chunk_id:
+                    input_sha256 = str(item.get("rerank_input_sha256") or "")
                     self._cache.put(
                         query,
                         chunk_id,
                         self.model_name,
                         self.max_length,
                         value,
+                        input_sha256,
                     )
 
         return [float(score) for score in scores]
@@ -317,7 +354,12 @@ class RerankRetriever:
         candidate_top_k: int = 50,
         score_cache_path: str | Path | None = None,
         cache_readonly: bool = False,
+        input_mode: str = "raw",
+        chunks: Optional[Sequence[Dict]] = None,
+        input_neighbor_window: int = 1,
     ):
+        if input_mode not in {"raw", "metadata_context"}:
+            raise ValueError(f"unsupported rerank input mode: {input_mode}")
         self._base = base_retriever
         self._reranker = (
             CachedReranker(reranker, score_cache_path, readonly=cache_readonly)
@@ -325,6 +367,16 @@ class RerankRetriever:
             else reranker
         )
         self._candidate_top_k = int(candidate_top_k)
+        self._input_mode = input_mode
+        self._input_neighbor_window = max(0, int(input_neighbor_window))
+        self._chunks_by_id = {str(chunk.get("chunk_id")): chunk for chunk in (chunks or [])}
+        self._chunks_by_doc: Dict[str, List[Dict]] = defaultdict(list)
+        for chunk in chunks or []:
+            doc_id = str(chunk.get("doc_id") or "")
+            if doc_id:
+                self._chunks_by_doc[doc_id].append(chunk)
+        for doc_chunks in self._chunks_by_doc.values():
+            doc_chunks.sort(key=_chunk_sort_key)
 
     @property
     def name(self) -> str:
@@ -341,7 +393,82 @@ class RerankRetriever:
     def search(self, query: str, top_k: int = 10) -> List[Dict]:
         candidate_k = max(top_k, self._candidate_top_k)
         candidates = self._base.search(query, top_k=candidate_k)
-        return rerank_results(query, candidates, self._reranker, top_k=top_k)
+        scoring_candidates = self._format_candidates_for_scoring(candidates)
+        return rerank_results(
+            query,
+            candidates,
+            self._reranker,
+            top_k=top_k,
+            scoring_results=scoring_candidates,
+        )
+
+    def _format_candidates_for_scoring(self, candidates: Sequence[Dict]) -> List[Dict]:
+        if self._input_mode == "raw":
+            return list(candidates)
+        formatted = []
+        for candidate in candidates:
+            text = _metadata_context_text(
+                candidate,
+                self._chunks_by_id,
+                self._chunks_by_doc,
+                neighbor_window=self._input_neighbor_window,
+            )
+            row = dict(candidate)
+            row["text"] = text
+            row["rerank_input_mode"] = self._input_mode
+            row["rerank_input_sha256"] = _text_sha256(text)
+            formatted.append(row)
+        return formatted
+
+
+def _chunk_sort_key(chunk: Dict) -> tuple[int, str]:
+    metadata = chunk.get("metadata") or {}
+    try:
+        start = int(metadata.get("chunk_start", metadata.get("chunk_index", 0)) or 0)
+    except (TypeError, ValueError):
+        start = 0
+    return start, str(chunk.get("chunk_id") or "")
+
+
+def _metadata_context_text(
+    candidate: Dict,
+    chunks_by_id: Dict[str, Dict],
+    chunks_by_doc: Dict[str, List[Dict]],
+    *,
+    neighbor_window: int = 1,
+    neighbor_chars: int = 240,
+) -> str:
+    chunk_id = str(candidate.get("chunk_id") or "")
+    chunk = chunks_by_id.get(chunk_id, candidate)
+    doc_id = str(chunk.get("doc_id") or candidate.get("doc_id") or "")
+    lines = [
+        f"Title: {chunk.get('title') or candidate.get('title') or ''}",
+        f"Source path: {chunk.get('source_path') or candidate.get('source_path') or ''}",
+        f"Language: {chunk.get('language') or candidate.get('language') or ''}",
+        f"Domain: {chunk.get('domain') or candidate.get('domain') or ''}",
+    ]
+    lines = [line for line in lines if not line.endswith(": ")]
+
+    doc_chunks = chunks_by_doc.get(doc_id) or []
+    center_index = None
+    for index, item in enumerate(doc_chunks):
+        if item.get("chunk_id") == chunk_id:
+            center_index = index
+            break
+    if center_index is not None:
+        left = max(0, center_index - int(neighbor_window))
+        right = min(len(doc_chunks), center_index + int(neighbor_window) + 1)
+        for index in range(left, right):
+            if index == center_index:
+                continue
+            offset = index - center_index
+            neighbor_text = str(doc_chunks[index].get("text") or "")[:neighbor_chars]
+            if neighbor_text:
+                lines.append(f"Neighbor {offset}: {neighbor_text}")
+
+    main_text = str(chunk.get("text") or candidate.get("text") or "")
+    lines.append(f"Chunk: {main_text}")
+    return "\n".join(lines)
 
 
 def _reranker_worker(connection, config: Dict) -> None:

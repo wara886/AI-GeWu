@@ -692,6 +692,75 @@ class P0BenchmarkTests(unittest.TestCase):
 
         self.assertEqual([item["chunk_id"] for item in results], ["c2", "c1"])
 
+    def test_metadata_context_rerank_input_preserves_output_chunk(self):
+        from retrieval.reranker import RerankRetriever
+
+        class CapturingReranker:
+            name = "fake"
+
+            def __init__(self):
+                self.pairs = []
+
+            def score(self, query, pairs):
+                self.pairs = list(pairs)
+                return [1.0]
+
+        chunks = [
+            {
+                "chunk_id": "c0",
+                "doc_id": "doc-a",
+                "title": "Kafka Streams Guide",
+                "source_path": "docs/streams.md",
+                "language": "en",
+                "domain": "event-streaming",
+                "text": "previous context",
+                "metadata": {"chunk_start": 0},
+            },
+            {
+                "chunk_id": "c1",
+                "doc_id": "doc-a",
+                "title": "Kafka Streams Guide",
+                "source_path": "docs/streams.md",
+                "language": "en",
+                "domain": "event-streaming",
+                "text": "target chunk",
+                "metadata": {"chunk_start": 100},
+            },
+            {
+                "chunk_id": "c2",
+                "doc_id": "doc-a",
+                "title": "Kafka Streams Guide",
+                "source_path": "docs/streams.md",
+                "language": "en",
+                "domain": "event-streaming",
+                "text": "next context",
+                "metadata": {"chunk_start": 200},
+            },
+        ]
+        base = _FakeRetriever(
+            "base",
+            [{"chunk_id": "c1", "doc_id": "doc-a", "text": "target chunk", "score": 0.5}],
+        )
+        reranker = CapturingReranker()
+        wrapped = RerankRetriever(
+            base,
+            reranker,
+            candidate_top_k=1,
+            input_mode="metadata_context",
+            chunks=chunks,
+        )
+
+        results = wrapped.search("query", top_k=1)
+
+        scored_text = reranker.pairs[0]["text"]
+        self.assertIn("Kafka Streams Guide", scored_text)
+        self.assertIn("docs/streams.md", scored_text)
+        self.assertIn("previous context", scored_text)
+        self.assertIn("next context", scored_text)
+        self.assertEqual(results[0]["text"], "target chunk")
+        self.assertEqual(results[0]["chunk_id"], "c1")
+        self.assertEqual(results[0]["rerank_input_mode"], "metadata_context")
+
     def test_query_rewrite_cache_hit_does_not_require_client(self):
         from scripts.support.query_rewrite import get_query_rewrites
 
@@ -882,6 +951,35 @@ class P0BenchmarkTests(unittest.TestCase):
 
         self.assertEqual(rewrite_map, {})
 
+    def test_retrieval_eval_limits_rewrite_queries(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        queries = [{"qid": f"q{i}", "query": f"query {i}"} for i in range(20)]
+
+        self.assertEqual(len(module._limit_rewrite_queries(queries, 10)), 10)
+        self.assertEqual(len(module._limit_rewrite_queries(queries, 0)), 20)
+
+    def test_retrieval_eval_rewrite_only_summary_marks_smoke_threshold(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        summary = module._rewrite_only_summary(
+            queries_total=150,
+            queries_attempted=10,
+            rewrites_by_query={f"q{i}": ["rewrite"] for i in range(9)},
+            cache_summary={"non_empty": 9},
+            limit=10,
+        )
+
+        self.assertTrue(summary["smoke_passed"])
+        self.assertEqual(summary["queries_attempted"], 10)
+        self.assertEqual(summary["queries_with_rewrites"], 9)
+
     def test_retrieval_eval_can_include_reranked_weighted_hybrid(self):
         from retrieval.eval.run_retrieval_eval import run_retrieval_evaluation
 
@@ -944,6 +1042,57 @@ class P0BenchmarkTests(unittest.TestCase):
 
         reranked = output["details"]["weighted_hybrid_rerank"]["per_query"][0]
         self.assertEqual(reranked["hit_rate@1"], 1.0)
+
+    def test_candidate_grid_reports_best_doc_window_rerank(self):
+        from retrieval.eval.run_retrieval_eval import run_candidate_grid
+
+        class FakeReranker:
+            name = "fake"
+
+            def score(self, query, pairs):
+                return [1.0 if item["chunk_id"] == "c2" else 0.1 for item in pairs]
+
+        chunks = [
+            {"chunk_id": "c1", "doc_id": "d1", "text": "weak", "metadata": {"chunk_start": 0}},
+            {"chunk_id": "c2", "doc_id": "d1", "text": "strong", "metadata": {"chunk_start": 100}},
+        ]
+        dense = _FakeRetriever(
+            "dense",
+            [{"chunk_id": "c1", "doc_id": "d1", "text": "weak", "score": 1.0}],
+        )
+        bm25 = _FakeRetriever("bm25", [])
+        bm25._chunks = chunks
+        config = types.SimpleNamespace(
+            recall_k_list=[10],
+            ndcg_k_list=[10],
+            hit_rate_k_list=[1, 10],
+            rrf_constant_k=60,
+            rrf_fetch_multiplier=1,
+            rrf_dense_weight=1.0,
+            rrf_bm25_weight=0.0,
+        )
+        queries = [{"qid": "q1", "query": "strong", "relevant_chunks": {"c2": 2}}]
+
+        result = run_candidate_grid(
+            dense_retriever=dense,
+            bm25_retriever=bm25,
+            queries=queries,
+            config=config,
+            weighted_hybrid_params={
+                "dense_weight": 1.0,
+                "bm25_weight": 0.0,
+                "rrf_k": 60,
+                "fetch_multiplier": 1,
+            },
+            reranker=FakeReranker(),
+            neighbor_windows=[1],
+            candidate_max_ns=[10],
+            rerank_top_ns=[2],
+        )
+
+        self.assertEqual(result["best"]["summary"]["hit_rate@1"], 1.0)
+        self.assertEqual(result["best"]["params"]["neighbor_window"], 1)
+        self.assertIn("candidate_recall@100", result["best"]["candidate_ceiling"])
 
     def test_retrieval_eval_can_include_weighted_hybrid_query_rewrites(self):
         from retrieval.eval.run_retrieval_eval import run_retrieval_evaluation
@@ -1181,6 +1330,34 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertEqual(metrics["candidate_recall@3"], 1.0)
         self.assertEqual(metrics["candidate_doc_hit@3"], 1.0)
         self.assertEqual(metrics["oracle_ndcg@10"], 1.0)
+
+    def test_low_ceiling_rows_report_missing_chunks_and_top_candidates(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "08_retrieval_error_analysis.py"
+        spec = importlib.util.spec_from_file_location("error_analysis_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        chunk_by_id = {
+            "r1": {"chunk_id": "r1", "doc_id": "d1", "title": "Relevant", "source_path": "docs/r.md"},
+            "c1": {"chunk_id": "c1", "doc_id": "d2", "title": "Candidate", "source_path": "docs/c.md"},
+        }
+        rows = module._build_low_ceiling_rows([
+            {
+                "qid": "q1",
+                "query": "query",
+                "query_type": "procedural",
+                "query_origin": "document",
+                "relevant_language_bucket": "en",
+                "relevant_count": 1,
+                "relevant_chunks": ["r1"],
+                "metrics": {"candidate_recall@100": 0.0, "oracle_ndcg@10": 0.0},
+                "candidates": [{"chunk_id": "c1", "doc_id": "d2", "rank": 1}],
+            }
+        ], chunk_by_id, limit=30)
+
+        self.assertEqual(rows[0]["qid"], "q1")
+        self.assertIn("r1", rows[0]["missing_relevant_chunks"])
+        self.assertIn("c1", rows[0]["top20_candidates"])
 
     def test_candidate_union_can_limit_llm_judging_pool(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "04_gen_queries.py"
