@@ -61,9 +61,9 @@ class Config:
     def weighted_rrf_grid(self) -> Dict[str, list]:
         return self._raw.get("weighted_rrf_grid", {
             "dense_weight": [1.0],
-            "bm25_weight": [0.1, 0.2, 0.3, 0.5],
-            "rrf_k": [20, 60, 100],
-            "fetch_multiplier": [2, 5],
+            "bm25_weight": [0.0, 0.05, 0.1, 0.2, 0.3],
+            "rrf_k": [10, 20, 60],
+            "fetch_multiplier": [5, 10],
         })
 
     @property

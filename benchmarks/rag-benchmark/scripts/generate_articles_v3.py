@@ -3,9 +3,10 @@
 These records must never enter the formal corpus or benchmark metrics.
 """
 import os, random
+from pathlib import Path
 random.seed(42)
 
-RAW_DIR = "/Users/yuan_dian/AI_project/AGI-saber-rag-benchmark/data/fixtures/smoke/raw_generated"
+RAW_DIR = str(Path(__file__).resolve().parents[1] / "data/fixtures/smoke/raw_generated")
 
 def article(title, sections, code=None):
     """sections: [(section_title, [para1, para2, ...])]"""

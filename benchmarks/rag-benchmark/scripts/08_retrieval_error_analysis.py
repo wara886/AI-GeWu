@@ -7,7 +7,7 @@ import argparse
 import json
 import os
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, Iterable, List, Set
 
@@ -17,7 +17,7 @@ from benchmark_data import load_chunks, load_documents, load_golden_queries
 from benchmark_artifacts import assert_artifact_current
 from benchmark_policy import get_policy, resolve_project_path
 from config import load_config
-from retrieval.eval.metrics import evaluate_doc_level_retrieval, evaluate_retrieval
+from retrieval.eval.metrics import evaluate_doc_level_retrieval, evaluate_retrieval, ndcg_at_k
 
 
 def _round_metrics(metrics: Dict) -> Dict:
@@ -38,6 +38,7 @@ def _summarize_results(results: List[Dict], relevant_chunks: Set[str], relevant_
             "score": item.get("score", 0.0),
             "dense_score": item.get("dense_score", 0.0),
             "bm25_score": item.get("bm25_score", 0.0),
+            "rerank_score": item.get("rerank_score", 0.0),
             "exact_relevant": item.get("chunk_id") in relevant_chunks,
             "same_doc": item.get("doc_id") in relevant_docs,
         })
@@ -48,12 +49,106 @@ def _hit_count(per_query: Iterable[Dict], key: str) -> int:
     return sum(1 for row in per_query if row["metrics"][key] > 0)
 
 
+def _candidate_ceiling(
+    *,
+    results: List[Dict],
+    relevant_chunks: Set[str],
+    graded_relevant: Dict[str, int],
+    relevant_docs: Set[str],
+    candidate_k: int,
+    oracle_k: int = 10,
+) -> Dict:
+    pool = results[:candidate_k]
+    candidate_ids = {item.get("chunk_id") for item in pool}
+    candidate_docs = {item.get("doc_id") for item in pool}
+    oracle_ranked = sorted(
+        pool,
+        key=lambda item: graded_relevant.get(item.get("chunk_id"), 0),
+        reverse=True,
+    )
+    return {
+        f"candidate_recall@{candidate_k}": (
+            len(relevant_chunks & candidate_ids) / len(relevant_chunks)
+            if relevant_chunks
+            else 0.0
+        ),
+        f"candidate_hit@{candidate_k}": 1.0 if relevant_chunks & candidate_ids else 0.0,
+        f"candidate_doc_hit@{candidate_k}": 1.0 if relevant_docs & candidate_docs else 0.0,
+        f"oracle_ndcg@{oracle_k}": ndcg_at_k(graded_relevant, oracle_ranked, oracle_k),
+    }
+
+
+def _mean_metric_rows(rows: Iterable[Dict]) -> Dict:
+    rows = list(rows)
+    if not rows:
+        return {}
+    keys = sorted({key for row in rows for key in row.get("metrics", {})})
+    return {
+        key: round(
+            sum(float(row["metrics"].get(key, 0.0)) for row in rows) / len(rows),
+            6,
+        )
+        for key in keys
+    }
+
+
+def _group_metric_rows(rows: List[Dict], field: str) -> Dict:
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[str(row.get(field, ""))].append(row)
+    return {
+        key: {
+            "queries": len(group_rows),
+            "metrics": _mean_metric_rows(group_rows),
+        }
+        for key, group_rows in sorted(grouped.items())
+    }
+
+
+def _relevant_count_bucket(count: int) -> str:
+    if count <= 1:
+        return "1"
+    if count <= 3:
+        return "2-3"
+    if count <= 8:
+        return "4-8"
+    return "9+"
+
+
+def _language_bucket(languages: Counter) -> str:
+    keys = {key for key, count in languages.items() if key and count > 0}
+    if not keys:
+        return "unknown"
+    if keys == {"en"}:
+        return "en"
+    if keys <= {"zh", "zh-CN", "zh-Hans"}:
+        return "zh"
+    return "mixed"
+
+
+def _load_weighted_params(results_dir: Path, model: str, config) -> Dict:
+    metrics_path = results_dir / "retrieval_metrics.json"
+    if metrics_path.exists():
+        metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+        best = metrics.get("weighted_rrf_grid", {}).get(model, {}).get("best", {})
+        params = best.get("params")
+        if params:
+            return params
+    return {
+        "dense_weight": config.rrf_dense_weight,
+        "bm25_weight": config.rrf_bm25_weight,
+        "rrf_k": config.rrf_constant_k,
+        "fetch_multiplier": config.rrf_fetch_multiplier,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--benchmark-version", choices=["v1", "v2"], default="v1")
     parser.add_argument("--queries")
     parser.add_argument("--model", default="bge")
     parser.add_argument("--top-k", type=int, default=10)
+    parser.add_argument("--results-dir")
     parser.add_argument("--output")
     args = parser.parse_args()
 
@@ -64,6 +159,7 @@ def main() -> None:
     docs_path = root / "data/corpus/documents.jsonl"
     queries_path = resolve_project_path(root, args.queries or policy.default_queries)
     index_dir = root / "data/indexes"
+    results_dir = resolve_project_path(root, args.results_dir or policy.default_results_dir)
 
     chunks = load_chunks(chunks_path, formal=True)
     documents = load_documents(docs_path, formal=True)
@@ -107,6 +203,7 @@ def main() -> None:
     from retrieval.hybrid import HybridRetriever
 
     retrievers = {"bm25": bm25}
+    weighted_hybrid = None
     if dense is not None:
         retrievers["dense"] = dense
         retrievers["hybrid"] = HybridRetriever(
@@ -117,21 +214,43 @@ def main() -> None:
             dense_weight=config.rrf_dense_weight,
             bm25_weight=config.rrf_bm25_weight,
         )
+        weighted_params = _load_weighted_params(results_dir, args.model, config)
+        weighted_hybrid = HybridRetriever(
+            dense,
+            bm25,
+            rrf_constant_k=int(weighted_params.get("rrf_k", config.rrf_constant_k)),
+            top_k_fetch_multiplier=int(
+                weighted_params.get("fetch_multiplier", config.rrf_fetch_multiplier)
+            ),
+            dense_weight=float(weighted_params.get("dense_weight", config.rrf_dense_weight)),
+            bm25_weight=float(weighted_params.get("bm25_weight", config.rrf_bm25_weight)),
+        )
+        retrievers["weighted_hybrid"] = weighted_hybrid
 
     per_method = {name: [] for name in retrievers}
     per_query = []
+    ceiling_rows = []
     for query in queries:
         relevant_chunks = set(query.get("relevant_chunks", {}))
+        graded_relevant = query.get("relevant_chunks", {})
         relevant_docs = {
             chunk_by_id[chunk_id]["doc_id"]
             for chunk_id in relevant_chunks
             if chunk_id in chunk_by_id
         }
+        relevant_languages = Counter(
+            chunk_by_id[chunk_id].get("language", "")
+            for chunk_id in relevant_chunks
+            if chunk_id in chunk_by_id
+        )
         row = {
             "qid": query["qid"],
             "query": query["query"],
             "query_type": query.get("query_type", ""),
             "query_origin": query.get("metadata", {}).get("query_origin", ""),
+            "relevant_count": len(relevant_chunks),
+            "relevant_count_bucket": _relevant_count_bucket(len(relevant_chunks)),
+            "relevant_language_bucket": _language_bucket(relevant_languages),
             "relevant_chunks": sorted(relevant_chunks),
             "relevant_docs": sorted(relevant_docs),
             "methods": {},
@@ -141,7 +260,7 @@ def main() -> None:
             exact = evaluate_retrieval(
                 results=results,
                 relevant=relevant_chunks,
-                graded_relevant=query.get("relevant_chunks", {}),
+                graded_relevant=graded_relevant,
                 recall_ks=[1, 3, 5, 10],
                 ndcg_ks=[3, 5, 10],
                 hit_rate_ks=[1, 3, 5, 10],
@@ -159,6 +278,26 @@ def main() -> None:
             }
             row["methods"][name] = method_row
             per_method[name].append({"qid": query["qid"], "metrics": metrics})
+        if weighted_hybrid is not None:
+            candidates = weighted_hybrid.search(query["query"], top_k=100)
+            metrics = {}
+            for candidate_k in (50, 100):
+                metrics.update(_candidate_ceiling(
+                    results=candidates,
+                    relevant_chunks=relevant_chunks,
+                    graded_relevant=graded_relevant,
+                    relevant_docs=relevant_docs,
+                    candidate_k=candidate_k,
+                    oracle_k=10,
+                ))
+            ceiling_rows.append({
+                "qid": query["qid"],
+                "query_type": query.get("query_type", ""),
+                "query_origin": query.get("metadata", {}).get("query_origin", ""),
+                "relevant_count_bucket": _relevant_count_bucket(len(relevant_chunks)),
+                "relevant_language_bucket": _language_bucket(relevant_languages),
+                "metrics": metrics,
+            })
         per_query.append(row)
 
     summary = {}
@@ -192,6 +331,24 @@ def main() -> None:
             "hybrid_better_than_dense": hybrid_better,
             "hybrid_lost_dense_exact_hit": hybrid_lost_dense_hit,
         }
+    if "dense" in per_method and "weighted_hybrid" in per_method:
+        dense_by_qid = {row["qid"]: row["metrics"] for row in per_method["dense"]}
+        weighted_by_qid = {row["qid"]: row["metrics"] for row in per_method["weighted_hybrid"]}
+        comparisons["weighted_hybrid_vs_dense"] = {
+            "dense_better": [
+                q["qid"] for q in queries
+                if dense_by_qid[q["qid"]]["ndcg@10"] > weighted_by_qid[q["qid"]]["ndcg@10"]
+            ],
+            "weighted_better": [
+                q["qid"] for q in queries
+                if weighted_by_qid[q["qid"]]["ndcg@10"] > dense_by_qid[q["qid"]]["ndcg@10"]
+            ],
+            "weighted_lost_dense_exact_hit": [
+                q["qid"] for q in queries
+                if dense_by_qid[q["qid"]]["hit_rate@10"] > 0
+                and weighted_by_qid[q["qid"]]["hit_rate@10"] == 0
+            ],
+        }
 
     payload = {
         "schema_version": 1,
@@ -209,12 +366,19 @@ def main() -> None:
         },
         "summary": summary,
         "comparisons": comparisons,
+        "candidate_pool_ceiling": {
+            "summary": _mean_metric_rows(ceiling_rows),
+            "by_query_type": _group_metric_rows(ceiling_rows, "query_type"),
+            "by_query_origin": _group_metric_rows(ceiling_rows, "query_origin"),
+            "by_relevant_count": _group_metric_rows(ceiling_rows, "relevant_count_bucket"),
+            "by_relevant_language": _group_metric_rows(ceiling_rows, "relevant_language_bucket"),
+        },
         "per_query": per_query,
     }
 
     output = resolve_project_path(
         root,
-        args.output or f"{policy.default_results_dir}/retrieval_error_analysis.json",
+        args.output or f"{results_dir.as_posix()}/retrieval_error_analysis.json",
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

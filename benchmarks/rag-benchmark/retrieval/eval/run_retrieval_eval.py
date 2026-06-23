@@ -15,6 +15,8 @@ from .metrics import evaluate_doc_level_retrieval, evaluate_retrieval, mean_metr
 from ..dense import DenseRetriever
 from ..bm25 import BM25Retriever
 from ..hybrid import HybridRetriever
+from ..query_rewrite import QueryRewriteRetriever
+from ..reranker import RerankRetriever
 
 
 def evaluate_method(
@@ -111,6 +113,10 @@ def run_retrieval_evaluation(
     queries: List[Dict],
     config,
     output_path: str,
+    weighted_hybrid_params: Dict = None,
+    reranker=None,
+    rerank_top_n: int = 50,
+    query_rewrites: Dict[str, List[str]] = None,
 ):
     """
     Run all 3 retrieval methods for a given (embedding model / BM25) pair.
@@ -170,6 +176,77 @@ def run_retrieval_evaluation(
             hit_rate_ks,
             chunks_by_id=chunks_by_id,
         )
+
+    if dense_retriever is not None and weighted_hybrid_params:
+        weighted_hybrid = HybridRetriever(
+            dense_retriever,
+            bm25_retriever,
+            rrf_constant_k=int(weighted_hybrid_params.get("rrf_k", config.rrf_constant_k)),
+            top_k_fetch_multiplier=int(
+                weighted_hybrid_params.get("fetch_multiplier", config.rrf_fetch_multiplier)
+            ),
+            dense_weight=float(
+                weighted_hybrid_params.get("dense_weight", config.rrf_dense_weight)
+            ),
+            bm25_weight=float(
+                weighted_hybrid_params.get("bm25_weight", config.rrf_bm25_weight)
+            ),
+        )
+        results["weighted_hybrid"] = evaluate_method(
+            weighted_hybrid.name,
+            weighted_hybrid,
+            queries,
+            recall_ks,
+            ndcg_ks,
+            hit_rate_ks,
+            chunks_by_id=chunks_by_id,
+        )
+        if reranker is not None:
+            reranked = RerankRetriever(
+                weighted_hybrid,
+                reranker,
+                candidate_top_k=rerank_top_n,
+            )
+            results["weighted_hybrid_rerank"] = evaluate_method(
+                reranked.name,
+                reranked,
+                queries,
+                recall_ks,
+                ndcg_ks,
+                hit_rate_ks,
+                chunks_by_id=chunks_by_id,
+            )
+        if query_rewrites:
+            rewrite_retriever = QueryRewriteRetriever(
+                weighted_hybrid,
+                query_rewrites,
+                rrf_k=int(weighted_hybrid_params.get("rrf_k", config.rrf_constant_k)),
+                fetch_multiplier=1,
+            )
+            results["weighted_hybrid_rewrite"] = evaluate_method(
+                rewrite_retriever.name,
+                rewrite_retriever,
+                queries,
+                recall_ks,
+                ndcg_ks,
+                hit_rate_ks,
+                chunks_by_id=chunks_by_id,
+            )
+            if reranker is not None:
+                rewrite_reranked = RerankRetriever(
+                    rewrite_retriever,
+                    reranker,
+                    candidate_top_k=rerank_top_n,
+                )
+                results["weighted_hybrid_rewrite_rerank"] = evaluate_method(
+                    rewrite_reranked.name,
+                    rewrite_reranked,
+                    queries,
+                    recall_ks,
+                    ndcg_ks,
+                    hit_rate_ks,
+                    chunks_by_id=chunks_by_id,
+                )
 
     # Summary
     os.makedirs(os.path.dirname(output_path), exist_ok=True)

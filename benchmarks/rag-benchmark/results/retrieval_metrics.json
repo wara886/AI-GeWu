@@ -102,7 +102,7 @@
   },
   "weighted_rrf_grid": {
     "bge": {
-      "artifact": "/Users/yuan_dian/AI_project/AGI-saber-rag-benchmark/results/retrieval_bge_weighted_rrf_grid.json",
+      "artifact": "results/retrieval_bge_weighted_rrf_grid.json",
       "best": {
         "params": {
           "dense_weight": 1.0,

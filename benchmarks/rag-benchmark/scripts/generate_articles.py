@@ -4,10 +4,11 @@
 """
 import os
 import random
+from pathlib import Path
 
 random.seed(42)
 
-RAW_DIR = "/Users/yuan_dian/AI_project/AGI-saber-rag-benchmark/data/fixtures/smoke/raw_generated"
+RAW_DIR = str(Path(__file__).resolve().parents[1] / "data/fixtures/smoke/raw_generated")
 
 # ── 文章模板分类 ──────────────────────────────────────────────────────
 # 每个分类包含多个 (标题, 内容模板函数) 对

@@ -1,0 +1,150 @@
+{"qid": "qv2_001", "query": "Docker扩展可以包含哪些可选组成部分？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_002", "query": "在Kafka Streams中，如何创建一个用于存储带时间戳的窗口聚合结果的持久化窗口存储？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_003", "query": "在 Kafka Connect 中，要使消费者只读取已提交的事务消息，可以设置哪个 worker 属性？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_004", "query": "在构建可复现的技术知识库检索评测集时，如何描述处理系统提供的具体过程实现的签名表示法？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_005", "query": "在知识图谱的解析中，如何表示一个具体的年份和季度组合日期，比如2015年第二季度？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_006", "query": "在Python中，如何编写一个程序来循环读取多个文件的内容？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_007", "query": "在Python的logging模块配置中，当使用字典配置方法时，如果格式化器的id是'custom'，其对应的配置子字典中未指定具体类名，那么实际创建的格式化器对象类型是什么？", "model": "mimo-v2.5", "rewrites": ["Python logging module dictionary configuration formatter ID 'custom' default class", "logging.config.dictConfig formatter class when ID specified without class parameter"]}
+{"qid": "qv2_008", "query": "在 LlamaIndex 中如何构造一个基于 DeepLake 的向量存储？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_009", "query": "在 rag-agent 领域中，当需要进行更复杂的定制时，官方推荐如何扩展基础检索器？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_010", "query": "在Milvus中，如何通过Python SDK向集合中插入包含自定义字段的数据？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_011", "query": "Milvus在构建倒排索引时，会将每个词元映射到哪些信息？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_012", "query": "在容器镜像拉取的隐私数据中，如果显示‘包括唯一IP地址计数’，这代表什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_013", "query": "在容器技术中，如果向一个已有数据的卷导入内容，原有的数据会发生什么变化？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_014", "query": "在事件流处理系统中，从3.x升级到4.0时，关于消息时间戳检查的配置有什么变化？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_015", "query": "在event-streaming中，如果为了低延迟而进行调优，可能会导致什么浪费情况？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_016", "query": "在处理复杂数据模型时，为什么比较操作符、相等性判断和分组等操作之间的关系会变得不清晰？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_017", "query": "在知识图谱查询中，RETURN子句中的常量表达式需要满足什么条件？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_018", "query": "在Python的turtle模块中，如何获取海龟当前的y坐标？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_019", "query": "在Python的argparse模块中，add_argument()方法的action参数定义了什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_020", "query": "LlamaIndex内部处理复杂查询时对LLM性能有什么具体要求？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_021", "query": "在使用 SentenceEmbeddingOptimizer 进行后处理时，如何设置 percentile_cutoff 和 threshold_cutoff 参数？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_022", "query": "如何使用Milvus客户端查询名为'thriller'类型的电影？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_023", "query": "在定义RAG流水线时，`_prepare_milvus`方法的默认集合名称参数值是什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_024", "query": "在Docker的哪个API版本中，Windows平台开始支持ContainerD运行时？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_025", "query": "在Dockerfile的syntax=docker/dockerfile:1-labs指令中，挂载路径为/usr/lib/x86_64-linux-gnu/libcudadebugger.so.570.133.20的文件时，可以使用哪些选项？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_026", "query": "部署Kafka集群时，元数据日志目录推荐的磁盘空间和内存配置分别是多少？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_027", "query": "在Apache Kafka Streams中，如何从指定的Kafka主题创建一个持续生成记录的KStream对象？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_028", "query": "如何在 Java 8 时间 API 中计算两个 Instant 之间的天数差值和秒数差值？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_029", "query": "在知识图谱查询中，如果使用 `WITH b-a AS x, b*c AS sumBC_1` 和 `WITH x AS x, SUM(sumBC_1) AS sumBC_1` 这两个 `WITH` 子句，最终返回的 `sumBC` 列的值是如何计算的？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_030", "query": "在Python中，datetime对象比较大小时，比如 datetime1 >= datetime2，返回值是什么类型？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_031", "query": "在Python中，使用ChainMap时，如何从当前上下文中删除键'x'？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_032", "query": "如何在使用 LlamaIndex 构建文档搜索应用时，为应用添加 instrumentation（埋点/追踪）？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_033", "query": "在构建可复现的技术知识库检索评测集时，若项目使用了维基百科上关于纽约市的页面文本，应如何操作才能插入提取的术语？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_034", "query": "在Milvus中构建RAG检索管道时，如何将文本数据插入到集合中？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_035", "query": "在 Milvus Metrics Dashboard 中，用于监控接收请求延迟的指标名称是什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_036", "query": "Docker Community Edition 17.09.0-ce-mac32版本中，针对VPNKit做了哪些改进？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_037", "query": "如何通过CSV文件为Docker组织邀请多名成员？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_038", "query": "在测试 Kafka Streams 应用时，如何获取并验证一个名为 'store-name' 的 KeyValueStore 的内容？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_039", "query": "在Kafka等事件流系统中，当所有领导者副本都失效后，如何在可用性和一致性之间做出权衡来选择新的领导者？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_040", "query": "在Cypher中，如何执行一个匹配所有节点并创建新节点的查询？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_041", "query": "如何在 Kubernetes 环境中部署 Apache ZooKeeper 以确保高可用性？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_042", "query": "在FastAPI中，如何实现一个接口在收到请求后立即返回202状态码，同时将耗时的数据处理任务放到后台执行？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_043", "query": "在FastAPI中，如何将一个文件上传参数设置为可选，使其不是必须的？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_044", "query": "如何配置线程池大小以并行构建集群，从而缩短索引构建时间？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_045", "query": "如何优化向量搜索的性能，特别是针对磁盘搜索场景？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_046", "query": "在agent协议中，如何为代理选择工具发现策略？如果希望模型能处理同义词和语义匹配，应该优先考虑哪种策略？", "model": "mimo-v2.5", "rewrites": ["agent protocol tool discovery strategy", "semantic tool matching synonyms"]}
+{"qid": "qv2_047", "query": "在构建 MCP 客户端时，为了确保在客户端崩溃或重启后能够恢复轮询，应该如何处理任务 ID？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_048", "query": "在PostgreSQL开发中，如何正确处理来自pg_ctl的启动和关闭信号，避免在套接字操作时出现竞态条件？", "model": "mimo-v2.5", "rewrites": ["PostgreSQL pg_ctl signal handling race condition socket operations", "Handling pg_ctl start stop signals in PostgreSQL socket race conditions"]}
+{"qid": "qv2_049", "query": "如何查看 PostgreSQL 中所有发布及其关联表的详细信息？", "model": "mimo-v2.5", "rewrites": ["PostgreSQL list publications associated tables details"]}
+{"qid": "qv2_050", "query": "在Go语言中，如何安全地进行类型断言，以便在断言失败时不会导致程序panic？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_051", "query": "在Go语言中，goroutine之间同步的主要方法是什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_052", "query": "如何为DRA节点驱动状态更新器配置RBAC权限？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_053", "query": "如何在default命名空间中创建一个名为my-new-cron-object的CronTab定制对象？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_054", "query": "在 FastAPI 中使用 Jinja2 模板时，如何传递和访问 request 对象以在模板中获取客户端请求信息？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_055", "query": "在 FastAPI 中，如果要异步流式返回一个 Pydantic 模型序列，应该如何声明函数的返回类型？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_056", "query": "在配置稀疏向量编码时，如何通过调整参数来平衡索引大小和信息保留？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_057", "query": "在搜索技术中，如果需要对文档的某个字段值进行数学变换，有哪些内置的变换函数可以使用？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_058", "query": "在配置 agent protocol 的服务器路径时遇到问题，相对路径无效，应该怎么处理？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_059", "query": "如何编写一个 Kotlin 协程函数来初始化一个需要命令行参数和 Anthropic API 密钥的执行过程？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_060", "query": "在 PostgreSQL 中，如何通过 .pgpass 文件来配置数据库连接密码，以便在服务文件的连接定义中使用？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_061", "query": "在PostgreSQL中创建表时，表名不能与同一模式下已有的哪种对象同名？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_062", "query": "在Go语言中，多个goroutine同时读写一个channel，是否需要额外的同步机制？channel在并发环境下是如何保证线程安全的？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_063", "query": "在 Go 汇编语言中，如何通过伪寄存器引用函数参数？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_064", "query": "在编写 Kubernetes 官方文档或博客时，如何正确处理“cloud native”和“open source”这两个术语的大小写？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_065", "query": "在 Kubernetes 中，如何配置请求认证，使得匿名请求在未通过其他认证方式时被自动拒绝？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_066", "query": "在FastAPI路径操作函数中，如何正确地抛出HTTPException以中断请求处理并返回错误响应？", "model": "mimo-v2.5", "rewrites": ["```json", "{"]}
+{"qid": "qv2_067", "query": "在使用 FastAPI 开发 API 应用时，如果部署环境无法通过命令行参数指定根路径，应该如何在代码中设置应用的根路径？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_068", "query": "在 Elasticsearch 中，`bounds` 参数和 `geo_bounding_box` 过滤器一起使用时，它们之间有什么关系？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_069", "query": "如何使用前缀查询来搜索所有版本号以 '2.' 开头的 issue？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_070", "query": "在Go语言中如何启动一个MCP服务器并指定使用标准输入输出作为传输层？", "model": "mimo-v2.5", "rewrites": ["Go MCP server start stdin stdout transport"]}
+{"qid": "qv2_071", "query": "在使用 agent-protocol 时，客户端如何发现授权服务器的元数据信息？请描述具体的发现流程和优先顺序。", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_072", "query": "在PostgreSQL中，我正在编写一个自定义的外部数据包装器(FDW)，需要实现更新操作。请问用于执行外部表更新操作的核心函数是什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_073", "query": "在数据库中，如何使序列（sequence）的下一个值恢复为创建时或上次设置的起始值，并确保该操作是事务性的？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_074", "query": "在Go语言中，如果我想基于一个已有的表达式（比如一个常量或变量）创建一个新的同类型变量并初始化其值，应该使用哪个内置函数？它具体是如何工作的？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_075", "query": "在Go语言中，当一个接口类型的变量值为nil时，对该变量调用方法会发生什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_076", "query": "在 Kubernetes 中，当我对某个 Deployment 执行了 rollout restart 操作后，如何确保相关的 CoreDNS Pod 也进行了重新平衡？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_077", "query": "在 Kubernetes 环境中，如果我想禁用 HTTP2 服务，应该使用哪个启动参数，并且它的默认值是什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_078", "query": "当启动一个Python Web应用时，日志显示'Started server process [PID]'和'Application startup complete'信息，这通常意味着什么？如何确认应用确实已成功启动并正在监听端口？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_079", "query": "在FastAPI中，为什么通常建议使用Uvicorn作为ASGI服务器，而不是直接在其中编写应用程序代码？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_080", "query": "在 Elasticsearch 中使用 bucket script 聚合时，如果遇到缺失数据的情况，有哪些可用的策略来处理这些数据间隙？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_081", "query": "在搜索服务中手动创建模型时，需要获取什么标识符才能进行后续步骤？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_082", "query": "在实现MCP协议时，如果客户端订阅的资源发生了变化，服务端应该如何发送通知？通知的params字段应该如何设置？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_083", "query": "在agent-protocol协议中，为了确保与旧版服务器的向后兼容性，即使在initialize阶段之后，仍然推荐发送哪个阶段的请求？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_084", "query": "在配置PostgreSQL使用SSPI身份验证时，如何设置kerberos realm映射以确保principal名称能正确转换为数据库用户？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_085", "query": "在 agent-protocol 中，InputResponseRequestParams 接口定义了哪些公共参数？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_086", "query": "在Go 1.21中，如何正确使用内置的min函数，并且它对参数类型有什么要求？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_087", "query": "在配置数据库全文检索的自动更新触发器时，如果第二个参数指定了另一张表的某个列，该列必须具备什么数据类型才能实现按行选择配置？", "model": "mimo-v2.5", "rewrites": ["```json", "{"]}
+{"qid": "qv2_088", "query": "Go语言中，如何确保某个初始化函数在并发环境下只执行一次？有哪些方式可以实现？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_089", "query": "在Go语言中，对于同步原语（如互斥锁、读写锁等），官方文档通常会提供哪些方面的保证信息？", "model": "mimo-v2.5", "rewrites": ["Go synchronization primitives mutex read-write lock official documentation guarantees"]}
+{"qid": "qv2_090", "query": "在 Kubernetes 中配置 Service 时，ServicePort 的 port 和 targetPort 字段有什么区别？它们分别用于什么场景？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_091", "query": "在 Kubernetes 中，当将 ConfigMap 以卷的形式挂载到 Pod 时，如果指定了一个键（例如 `log_level`）对应的 `path`，最终文件的挂载路径是如何确定的？请以挂载到 `/etc/config` 目录下为例说明。", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_092", "query": "使用 fastapi dev 命令时，直接指定文件路径（如 fastapi dev main.py）和在项目中推荐的配置方式（例如在 pyproject.toml 中配置）在便利性和工具兼容性上有什么区别？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_093", "query": "在 FastAPI 中配置静态文件服务时，mount 路径、目录参数和 name 参数分别起什么作用？它们是否必须都设置为 'static'？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_094", "query": "在OpenSearch中，如何为搜索请求指定一个已创建的搜索管道？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_095", "query": "在搜索领域中，xy shape字段类型与哪种数据结构相关联，以提供高精度的空间分辨率？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_096", "query": "在实现基于MCP的协议时，resource参数在授权请求和令牌请求中分别需要满足哪些强制性要求？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_097", "query": "在MCP协议中，客户端如何告知服务器其支持的订阅能力，特别是关于资源订阅的配置方式是什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_098", "query": "在PostgreSQL中执行MERGE操作后，如何知道总共影响了多少行数据？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_099", "query": "在创建数据库时，如果未指定TABLESPACE子句，表空间的使用有何默认行为？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_100", "query": "在Go语言中，使用make函数创建slice、map和channel时，如何控制它们的初始容量或缓冲大小？请分别说明这三种数据结构的make调用方式。", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_101", "query": "在Go语言中，一个结构体可以同时包含具名字段和嵌入字段吗？嵌入字段和普通字段在语法上有什么区别？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_102", "query": "Kubernetes 内置边车容器特性在哪些版本上可以启用，不同版本间有什么关键区别需要注意？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_103", "query": "在 Kubernetes 的 ABAC 鉴权中，策略对象需要包含哪些用于版本控制的属性，它们的合法值分别是什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_104", "query": "在FastAPI项目中使用SQLModel设计模型时，如何处理前端传入的ID字段覆盖后端生成的ID，以及敏感字段（如secret_name）在响应中泄露的问题？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_105", "query": "在 Pydantic 模型中使用 Field() 时，除了声明示例外，还可以声明哪些额外的参数？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_106", "query": "在使用ML Tasks API注册模型任务后，如何获取并利用返回的model_id和tokenizer信息？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_107", "query": "在进行向量搜索时，如果需要同时过滤嵌套字段中的多个条件，应如何构造查询语句？请举例说明。", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_108", "query": "在初始化客户端-服务器会话时，服务器端需要响应什么内容？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_109", "query": "在配置agent-protocol服务器路径时，为了确保路径被正确解析，应该使用哪种斜杠符号？同时，服务器文件必须满足什么条件才能被正确识别？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_110", "query": "在数据库查询中，如何区分时间范围语法中的整数上界和小数上界，以避免解析歧义？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_111", "query": "在数据库操作中，如果要移除表中的某些行，应该使用哪个SQL语句？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_112", "query": "在 Go 语言中，对于复合字面量（如数组/切片和映射）的初始化，元素或键值对的求值顺序是确定的吗？例如，当初始化时涉及函数调用时，是否有保证的执行顺序？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_113", "query": "在Go语言中，将常量值转换为类型参数时，结果值的类型和常量性会如何变化？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_114", "query": "在Kubernetes中，如何使用ConfigMap来配置Nginx服务的安全设置，并验证其是否成功创建？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_115", "query": "在向量数据库索引构建过程中，如何调整图的中间度（intermediate_graph_degree）参数以优化召回率和构建时间？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_116", "query": "在FastAPI中，除了使用默认的JSON响应外，如果需要直接返回HTML内容，应该使用哪个类？这个类可以从哪个模块导入？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_117", "query": "在Docker容器中，为什么不能直接使用 --tmpfs 标志为Swarm服务挂载临时文件系统，而必须改用 --mount 命令？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_118", "query": "Kafka 升级到 4.0.0 后，KRaft 控制器在处理副本选举时的行为有什么新变化？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_119", "query": "在使用Kafka进行日志压缩时，如果消费者从日志起始位置开始读取，它是否能保证看到每条消息？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_120", "query": "在知识图谱的运算符树中，当对操作数进行嵌套表达式时，操作数通常对值的类型有什么要求？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_121", "query": "在Neo4j的知识图谱查询中，为什么比较两个NULL值时，使用表达式 expr1 = expr2 会返回null，而使用对象比较 {a: expr1} = {a: expr2} 却返回true？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_122", "query": "在使用Python Tkinter的Treeview组件时，我尝试为item设置image参数来显示图标，但图标没有正确显示或导致界面异常，我应该如何正确配置Treeview item的image属性？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_123", "query": "在使用Python的argparse库时，如何将一组相关的参数在帮助信息中显示为一个独立的分组？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_124", "query": "在RAG系统中，如果我需要将检索到的信息格式化为聊天消息列表，应该如何构建提示模板？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_125", "query": "在使用文档树索引时，如果调用 delete_ref_doc 方法删除文档，但系统提示该索引目前不支持删除操作，此时删除操作会如何执行？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_126", "query": "在 Milvus 集群上切换消息队列类型前，应该如何确认集群当前状态是正常的？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_127", "query": "在向量数据库的图索引搜索中，有一个参数仅用于控制搜索过程，并且只作用于图的最底层，用来指定访问和评估为潜在最近邻的节点数量。这个参数的数据类型是什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_128", "query": "在 Docker 环境中，如果我想让多个容器化工具（如 CLI、IDE 插件或自动化脚本）共享同一套服务器配置，应该如何统一设置？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_129", "query": "在配置多平台容器镜像构建时，如何将脚本中指定的远程构建器设置为默认构建器？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_130", "query": "Kafka Streams 的 state store 指标中，如何监控 get 操作的最大延迟时间？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_131", "query": "在编写一个流处理应用进行单词计数时，为什么在将文本流拆分为单词后，需要使用 groupBy 操作，并且在调用 count 方法时要指定一个状态存储名称？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_132", "query": "在Cypher查询中使用WITH和RETURN子句进行分组和聚合时，出现Invalid orderings错误，这通常是什么原因导致的？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_133", "query": "在知识图谱中使用Neo4j时，如果我想给节点同时设置多个属性，但使用 += 操作符时发现某些已有属性被意外删除了，这可能是什么原因？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_134", "query": "在Python中，我想获取一个函数里所有变量名及其当前值的映射关系，有什么推荐的方法吗？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_135", "query": "在Python中使用math.atan计算(-1, -1)对应的弧度时，为什么得到的结果与atan2(-1, -1)不同？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_136", "query": "如何开始构建一个能处理复杂研究任务并支持多模态报告生成的数据搜索助手？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_137", "query": "在使用Docker Compose部署RAG代理应用时，如果遇到容器无法正常启动的问题，应该如何排查和解决？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_138", "query": "在使用Milvus和OpenAI构建语义搜索时，启动前需要确保什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_139", "query": "在向量数据库中，如果我想查看某个集合的加载状态和加载进度，但不确定具体该使用哪个API函数，有哪些函数可以同时获取这些信息？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_140", "query": "在Docker容器中，通过链接方式访问另一个服务时，如何获取其IP地址和端口号？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_141", "query": "在Docker中，使用旧版的`ENV name value`语法时会收到什么警告，推荐使用哪种格式？", "model": "mimo-v2.5", "rewrites": ["```json", "{"]}
+{"qid": "qv2_142", "query": "在Kafka测试环境中，为了加速本地日志段文件的删除，应该如何配置？请给出具体的配置项和示例值。", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_143", "query": "在使用Kafka Connect时，开发者在处理连接器开发中容易出错的部分时有什么简化？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_144", "query": "在Cypher查询中，为什么简单的重写语义不能处理聚合函数作为子表达式的情况？", "model": "mimo-v2.5", "rewrites": ["Cypher query rewriting semantics aggregate subexpressions", "Cypher aggregate functions subexpressions rewriting limitation"]}
+{"qid": "qv2_145", "query": "在知识图谱查询中，当使用多个二元运算符进行逻辑或（OR）操作时，例如 `(true OR false) OR true` 和 `true OR (false OR true)`，它们的计算结果是否总是相同？为什么？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_146", "query": "Python中使用http.server模块创建HTTP服务器时，如果需要处理多个持续连接的请求，应该重写哪个方法？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_147", "query": "在 Python 中，为什么通过生成器方法调用后直接遍历生成器对象时，有时无法按预期迭代？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_148", "query": "在构建RAG系统的评测流程时，如何使用`LabelledEvaluatorDataset`来系统性地评估评估器（evaluator）本身？具体来说，如果我想评估一个基于LLM的正确性评估器（CorrectnessEvaluator）在特定数据集上的表现，应该如何操作？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_149", "query": "为什么我构建的RAG应用在使用大语言模型时效果不稳定，有时准确率很高，有时却答非所问？", "model": "mimo-v2.5", "rewrites": []}
+{"qid": "qv2_150", "query": "在连接到Azure上的向量数据库集群时，如何查看资源组和设置订阅凭据？", "model": "mimo-v2.5", "rewrites": []}

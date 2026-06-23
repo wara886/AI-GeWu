@@ -51,6 +51,8 @@ def get_best_available_retriever(
     index_dir,
     results_dir,
     retriever_mode: str = "auto",
+    reranker_name: str = "none",
+    rerank_top_n: int = 50,
 ):
     """Try embedding models in priority order, fall back to BM25-only."""
     from rank_bm25 import BM25Okapi
@@ -114,6 +116,8 @@ def get_best_available_retriever(
             if selected_mode == "auto":
                 if best_overall.endswith("-dense"):
                     selected_mode = "dense"
+                elif best_overall.endswith("-weighted_hybrid_rerank"):
+                    selected_mode = "weighted_hybrid_rerank"
                 elif best_overall.endswith("-weighted_hybrid"):
                     selected_mode = "weighted_hybrid"
                 elif best_overall.endswith("-hybrid"):
@@ -138,6 +142,32 @@ def get_best_available_retriever(
                     top_k_fetch_multiplier=int(params.get("fetch_multiplier", config.rrf_fetch_multiplier)),
                     dense_weight=float(params.get("dense_weight", config.rrf_dense_weight)),
                     bm25_weight=float(params.get("bm25_weight", config.rrf_bm25_weight)),
+                )
+            if selected_mode == "weighted_hybrid_rerank":
+                from retrieval.reranker import IsolatedReranker, RerankRetriever
+
+                best_grid = retrieval_metrics.get("weighted_rrf_grid", {}).get(name, {}).get("best", {})
+                params = best_grid.get("params", {})
+                base = HybridRetriever(
+                    dense,
+                    bm25_retriever,
+                    rrf_constant_k=int(params.get("rrf_k", config.rrf_constant_k)),
+                    top_k_fetch_multiplier=int(params.get("fetch_multiplier", config.rrf_fetch_multiplier)),
+                    dense_weight=float(params.get("dense_weight", config.rrf_dense_weight)),
+                    bm25_weight=float(params.get("bm25_weight", config.rrf_bm25_weight)),
+                )
+                model_name = {
+                    "none": "BAAI/bge-reranker-v2-m3",
+                    "bge-reranker-v2-m3": "BAAI/bge-reranker-v2-m3",
+                }.get(reranker_name, reranker_name)
+                print(
+                    "Retrieval metrics select reranked weighted Hybrid for generation: "
+                    f"{params}, reranker={model_name}"
+                )
+                return RerankRetriever(
+                    base,
+                    IsolatedReranker(model_name=model_name),
+                    candidate_top_k=rerank_top_n,
                 )
             return HybridRetriever(
                 dense,
@@ -169,9 +199,23 @@ def main():
     parser.add_argument("--ragas-only", action="store_true")
     parser.add_argument("--raw-input")
     parser.add_argument("--ragas-max-workers", type=int, default=2)
+    parser.add_argument("--rag-top-k", type=int, default=3)
+    parser.add_argument(
+        "--context-mode",
+        choices=["topk", "doc_window"],
+        default="topk",
+    )
+    parser.add_argument("--context-neighbor-window", type=int, default=1)
+    parser.add_argument("--max-context-chars", type=int, default=12000)
+    parser.add_argument(
+        "--reranker",
+        choices=["none", "bge-reranker-v2-m3"],
+        default="none",
+    )
+    parser.add_argument("--rerank-top-n", type=int, default=50)
     parser.add_argument(
         "--retriever-mode",
-        choices=["auto", "dense", "hybrid", "weighted_hybrid", "bm25"],
+        choices=["auto", "dense", "hybrid", "weighted_hybrid", "weighted_hybrid_rerank", "bm25"],
         default="auto",
     )
     parser.add_argument(
@@ -246,6 +290,8 @@ def main():
             index_dir,
             results_dir,
             retriever_mode=args.retriever_mode,
+            reranker_name=args.reranker,
+            rerank_top_n=args.rerank_top_n,
         )
         print(f"Retriever: {retriever.name}")
 
@@ -255,7 +301,11 @@ def main():
             llm_client=llm_client,
             model=chat_cfg.model,
             api_base=chat_cfg.api_base,
-            top_k=3,
+            top_k=args.rag_top_k,
+            chunks=chunks,
+            context_mode=args.context_mode,
+            neighbor_window=args.context_neighbor_window,
+            max_context_chars=args.max_context_chars,
         )
 
         # Generate answers

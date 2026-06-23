@@ -298,6 +298,27 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertAlmostEqual(results[0]["rrf_score"], 1 / 61)
         self.assertAlmostEqual(results[1]["rrf_score"], 0.0)
 
+    def test_mock_reranker_reorders_candidates_by_cross_encoder_score(self):
+        from retrieval.reranker import rerank_results
+
+        class FakeReranker:
+            name = "fake-reranker"
+
+            def score(self, query, pairs):
+                return [0.2 if item["chunk_id"] == "low" else 0.9 for item in pairs]
+
+        results = [
+            {"chunk_id": "low", "doc_id": "d1", "text": "weak", "score": 10.0, "rank": 1},
+            {"chunk_id": "high", "doc_id": "d2", "text": "strong", "score": 1.0, "rank": 2},
+        ]
+
+        reranked = rerank_results("query", results, FakeReranker(), top_k=2)
+
+        self.assertEqual([item["chunk_id"] for item in reranked], ["high", "low"])
+        self.assertEqual([item["rank"] for item in reranked], [1, 2])
+        self.assertEqual(reranked[0]["scores"]["reranker"], 0.9)
+        self.assertEqual(reranked[0]["scores"]["pre_rerank"], 1.0)
+
     def test_mixed_tokenizer_preserves_technical_terms_and_removes_noise(self):
         tokens = mixed_tokenize(
             "在 Python 中使用 unittest.mock.patch 配置 TaskAssignor、archive_command 和 ServiceAccount。"
@@ -550,6 +571,333 @@ class P0BenchmarkTests(unittest.TestCase):
 
         self.assertEqual(payload["question"], ["How does RRF combine ranks?"])
         self.assertEqual(payload["ground_truth"], ["RRF fuses ranked lists by summing reciprocal rank scores."])
+
+    def test_doc_window_context_adds_neighbors_dedupes_and_caps_chars(self):
+        from generation.context import build_contexts
+
+        chunks = [
+            {
+                "chunk_id": f"c{i}",
+                "doc_id": "doc-a",
+                "text": f"text-{i}" + ("x" * 10),
+                "metadata": {"chunk_start": i * 100},
+            }
+            for i in range(5)
+        ]
+        hits = [
+            {"chunk_id": "c2", "doc_id": "doc-a", "text": chunks[2]["text"], "score": 0.9},
+            {"chunk_id": "c3", "doc_id": "doc-a", "text": chunks[3]["text"], "score": 0.8},
+        ]
+
+        contexts, metadata = build_contexts(
+            hits,
+            chunks,
+            mode="doc_window",
+            neighbor_window=1,
+            max_context_chars=10_000,
+        )
+
+        self.assertEqual([item["chunk_id"] for item in metadata], ["c1", "c2", "c3", "c4"])
+        self.assertEqual(len(contexts), 4)
+
+        capped_contexts, capped_metadata = build_contexts(
+            hits,
+            chunks,
+            mode="doc_window",
+            neighbor_window=1,
+            max_context_chars=len(chunks[1]["text"]) + 1,
+        )
+
+        self.assertEqual([item["chunk_id"] for item in capped_metadata], ["c1"])
+        self.assertEqual(capped_contexts, [chunks[1]["text"]])
+
+    def test_query_rewrite_cache_hit_does_not_require_client(self):
+        from scripts.support.query_rewrite import get_query_rewrites
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "rewrites.jsonl"
+            write_jsonl(cache, [{
+                "qid": "q1",
+                "query": "如何监控 Kafka get 延迟？",
+                "rewrites": ["Kafka Streams get-latency-max metric"],
+            }])
+
+            rewrites = get_query_rewrites(
+                "q1",
+                "如何监控 Kafka get 延迟？",
+                cache,
+                client=None,
+                model="mimo-v2.5",
+            )
+
+        self.assertEqual(rewrites, ["Kafka Streams get-latency-max metric"])
+
+    def test_query_rewrite_cache_miss_requires_client(self):
+        from scripts.support.query_rewrite import get_query_rewrites
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "rewrites.jsonl"
+            with self.assertRaisesRegex(RuntimeError, "MIMO_API_KEY"):
+                get_query_rewrites(
+                    "q2",
+                    "如何配置 Milvus collection?",
+                    cache,
+                    client=None,
+                    model="mimo-v2.5",
+                )
+
+    def test_query_rewrite_retriever_fuses_original_and_rewrite_results(self):
+        from retrieval.query_rewrite import QueryRewriteRetriever
+
+        class FakeBase:
+            name = "base"
+
+            def search(self, query, top_k=10):
+                if query == "english rewrite":
+                    return [{"chunk_id": "rewrite-hit", "doc_id": "d2", "text": "b", "score": 2.0}]
+                return [{"chunk_id": "original-hit", "doc_id": "d1", "text": "a", "score": 1.0}]
+
+        retriever = QueryRewriteRetriever(
+            FakeBase(),
+            rewrites_by_query={"中文问题": ["english rewrite"]},
+            rrf_k=60,
+            fetch_multiplier=1,
+        )
+
+        results = retriever.search("中文问题", top_k=2)
+
+        self.assertEqual(
+            {item["chunk_id"] for item in results},
+            {"original-hit", "rewrite-hit"},
+        )
+        self.assertEqual([item["rank"] for item in results], [1, 2])
+
+    def test_retrieval_eval_script_builds_query_rewrite_map_from_cache(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "rewrites.jsonl"
+            write_jsonl(cache, [{
+                "qid": "q1",
+                "query": "中文问题",
+                "rewrites": ["english rewrite"],
+            }])
+            rewrite_map = module._build_query_rewrite_map(
+                queries=[{"qid": "q1", "query": "中文问题"}],
+                cache_path=cache,
+                config=types.SimpleNamespace(chat_models={}),
+                chat_model_name="mimo_flash",
+                max_rewrites=2,
+            )
+
+        self.assertEqual(rewrite_map, {"中文问题": ["english rewrite"]})
+
+    def test_retrieval_eval_can_include_reranked_weighted_hybrid(self):
+        from retrieval.eval.run_retrieval_eval import run_retrieval_evaluation
+
+        class FakeReranker:
+            name = "fake"
+
+            def score(self, query, pairs):
+                return [1.0 if item["chunk_id"] == "c2" else 0.1 for item in pairs]
+
+        chunks = [
+            {"chunk_id": "c1", "doc_id": "d1", "text": "weak"},
+            {"chunk_id": "c2", "doc_id": "d2", "text": "strong"},
+        ]
+        dense = _FakeRetriever(
+            "dense",
+            [
+                {"chunk_id": "c1", "doc_id": "d1", "text": "weak", "score": 1.0},
+                {"chunk_id": "c2", "doc_id": "d2", "text": "strong", "score": 0.5},
+            ],
+        )
+        bm25 = _FakeRetriever("bm25", [])
+        bm25._chunks = chunks
+        config = types.SimpleNamespace(
+            recall_k_list=[1, 10],
+            ndcg_k_list=[10],
+            hit_rate_k_list=[1, 10],
+            rrf_constant_k=60,
+            rrf_fetch_multiplier=2,
+            rrf_dense_weight=1.0,
+            rrf_bm25_weight=0.0,
+            weighted_rrf_grid={
+                "dense_weight": [1.0],
+                "bm25_weight": [0.0],
+                "rrf_k": [60],
+                "fetch_multiplier": [2],
+            },
+        )
+        queries = [{
+            "qid": "q1",
+            "query": "strong",
+            "relevant_chunks": {"c2": 2},
+        }]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = run_retrieval_evaluation(
+                dense_retriever=dense,
+                bm25_retriever=bm25,
+                queries=queries,
+                config=config,
+                output_path=os.path.join(tmp, "retrieval.json"),
+                weighted_hybrid_params={
+                    "dense_weight": 1.0,
+                    "bm25_weight": 0.0,
+                    "rrf_k": 60,
+                    "fetch_multiplier": 2,
+                },
+                reranker=FakeReranker(),
+                rerank_top_n=2,
+            )
+
+        reranked = output["details"]["weighted_hybrid_rerank"]["per_query"][0]
+        self.assertEqual(reranked["hit_rate@1"], 1.0)
+
+    def test_retrieval_eval_can_include_weighted_hybrid_query_rewrites(self):
+        from retrieval.eval.run_retrieval_eval import run_retrieval_evaluation
+
+        class QueryAwareRetriever:
+            name = "dense"
+            embedder_name = "dense"
+
+            def search(self, query, top_k=10):
+                if query == "english rewrite":
+                    return [{
+                        "chunk_id": "rewrite-hit",
+                        "doc_id": "d2",
+                        "text": "rewrite result",
+                        "score": 1.0,
+                    }]
+                return [{
+                    "chunk_id": "original-hit",
+                    "doc_id": "d1",
+                    "text": "original result",
+                    "score": 1.0,
+                }]
+
+        chunks = [
+            {"chunk_id": "original-hit", "doc_id": "d1", "text": "original result"},
+            {"chunk_id": "rewrite-hit", "doc_id": "d2", "text": "rewrite result"},
+        ]
+        dense = QueryAwareRetriever()
+        bm25 = _FakeRetriever("bm25", [])
+        bm25._chunks = chunks
+        config = types.SimpleNamespace(
+            recall_k_list=[10],
+            ndcg_k_list=[10],
+            hit_rate_k_list=[10],
+            rrf_constant_k=60,
+            rrf_fetch_multiplier=1,
+            rrf_dense_weight=1.0,
+            rrf_bm25_weight=0.0,
+            weighted_rrf_grid={
+                "dense_weight": [1.0],
+                "bm25_weight": [0.0],
+                "rrf_k": [60],
+                "fetch_multiplier": [1],
+            },
+        )
+        queries = [{
+            "qid": "q1",
+            "query": "中文问题",
+            "relevant_chunks": {"rewrite-hit": 2},
+        }]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = run_retrieval_evaluation(
+                dense_retriever=dense,
+                bm25_retriever=bm25,
+                queries=queries,
+                config=config,
+                output_path=os.path.join(tmp, "retrieval.json"),
+                weighted_hybrid_params={
+                    "dense_weight": 1.0,
+                    "bm25_weight": 0.0,
+                    "rrf_k": 60,
+                    "fetch_multiplier": 1,
+                },
+                query_rewrites={"中文问题": ["english rewrite"]},
+            )
+
+        self.assertIn("weighted_hybrid_rewrite", output["summary"])
+        rewrite_metrics = output["details"]["weighted_hybrid_rewrite"]["per_query"][0]
+        self.assertEqual(rewrite_metrics["hit_rate@10"], 1.0)
+
+    def test_rag_pipeline_uses_doc_window_context_mode(self):
+        from generation.rag_pipeline import RAGPipeline
+
+        class FakeChoice:
+            message = types.SimpleNamespace(content="answer")
+
+        class FakeChat:
+            class completions:
+                @staticmethod
+                def create(**kwargs):
+                    return types.SimpleNamespace(choices=[FakeChoice()])
+
+        class FakeClient:
+            chat = FakeChat()
+
+        chunks = [
+            {
+                "chunk_id": f"c{i}",
+                "doc_id": "doc-a",
+                "text": f"text-{i}",
+                "metadata": {"chunk_start": i},
+            }
+            for i in range(3)
+        ]
+        retriever = _FakeRetriever(
+            "dense",
+            [{"chunk_id": "c1", "doc_id": "doc-a", "text": "text-1", "score": 1.0}],
+        )
+        rag = RAGPipeline(
+            retriever=retriever,
+            llm_client=FakeClient(),
+            model="fake",
+            api_base="",
+            top_k=1,
+            chunks=chunks,
+            context_mode="doc_window",
+            neighbor_window=1,
+            max_context_chars=1000,
+        )
+
+        result = rag.generate("q")
+
+        self.assertEqual(result["contexts"], ["text-0", "text-1", "text-2"])
+        self.assertEqual(
+            [item["chunk_id"] for item in result["context_metadata"]],
+            ["c0", "c1", "c2"],
+        )
+
+    def test_candidate_ceiling_reports_oracle_ndcg(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "08_retrieval_error_analysis.py"
+        spec = importlib.util.spec_from_file_location("error_analysis_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        metrics = module._candidate_ceiling(
+            results=[
+                {"chunk_id": "x", "doc_id": "dx"},
+                {"chunk_id": "r1", "doc_id": "d1"},
+                {"chunk_id": "r2", "doc_id": "d1"},
+            ],
+            relevant_chunks={"r1", "r2"},
+            graded_relevant={"r1": 2, "r2": 1},
+            relevant_docs={"d1"},
+            candidate_k=3,
+            oracle_k=10,
+        )
+
+        self.assertEqual(metrics["candidate_recall@3"], 1.0)
+        self.assertEqual(metrics["candidate_doc_hit@3"], 1.0)
+        self.assertEqual(metrics["oracle_ndcg@10"], 1.0)
 
     def test_candidate_union_can_limit_llm_judging_pool(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "04_gen_queries.py"
