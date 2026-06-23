@@ -4,9 +4,8 @@ This public log summarizes the clean repository history and major engineering mi
 
 ## 2026-06-22
 
-- Rebuilt AGI-saber as a clean public monorepo without upstream AGI-Core git history.
+- Rebuilt AGI-saber as a clean public repository without upstream AGI-Core git history.
 - Added Python Agent runtime under `apps/python-agent`.
-- Added Go service implementation under `apps/go-service`.
 - Added reproducible RAG benchmark under `benchmarks/rag-benchmark`.
 - Excluded local secrets, virtual environments, source caches, FAISS/BM25 binary indexes, and private resume artifacts.
 - Documented current formal v1 benchmark metrics:
@@ -18,6 +17,6 @@ This public log summarizes the clean repository history and major engineering mi
 
 ## 2026-06-23
 
-- Replaced the root README with the Go service overview requested for the GitHub landing page.
-- Added top-level monorepo navigation to make `apps/go-service`, `apps/python-agent`, `benchmarks/rag-benchmark`, and `docs` visible from the first screen.
-- Documented the development source-of-truth rule: `AGI-saber-agent-platform` is the GitHub publishing line, while `AGI-saber-python`, `AGI-saber-go`, and `AGI-saber-python-upstream` are local experiment or upstream-sync workspaces.
+- Re-scoped the GitHub-facing repository to Python Agent + RAG benchmark only.
+- Replaced the root README with a Python-first project overview, architecture flow, run commands, and real benchmark truth.
+- Documented the source-of-truth rule: `AGI-saber-agent-platform` is the GitHub publishing line, `AGI-saber-python` is the local Python debugging workspace, and `AGI-saber-python-upstream` is only for external upstream comparison.

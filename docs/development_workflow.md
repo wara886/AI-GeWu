@@ -1,38 +1,36 @@
 # Development Workflow
 
-This repository is the canonical public line for `wara886/AGI-saber`.
+This repository is the canonical public line for `wara886/AGI-saber`. The GitHub-facing project is Python-first.
 
 ## Source Of Truth
 
-Use `/Users/yuan_dian/AI_project/AGI-saber-agent-platform` for all GitHub-facing commits.
+Use `/Users/yuan_dian/AI_project/AGI-saber-agent-platform` for all public commits and pushes.
 
 ```text
 AGI-saber-agent-platform/
-  apps/go-service/        Go service implementation
-  apps/python-agent/      Python agent implementation
-  benchmarks/rag-benchmark/
-  docs/
+  apps/python-agent/          Python Agent implementation
+  benchmarks/rag-benchmark/   RAG benchmark and evaluation scripts
+  docs/                       Architecture, metrics, workflow, and iteration notes
 ```
 
-The older local folders are working copies with narrower roles:
+The other local folders have narrower roles:
 
 | Local folder | Role | Commit policy |
 |---|---|---|
-| `AGI-saber-agent-platform` | Public monorepo and GitHub source of truth | Commit and push from here |
-| `AGI-saber-python` | Python local debugging sandbox | Do not push directly; sync selected changes into `apps/python-agent` |
-| `AGI-saber-python-upstream` | External upstream tracking mirror | Pull/compare upstream only; do not use as public project source |
-| `AGI-saber-go` | Go development/reference copy | Sync selected changes into `apps/go-service` |
+| `AGI-saber-agent-platform` | Public GitHub source of truth | Commit and push from here |
+| `AGI-saber-python` | Python local debugging sandbox | Sync selected mature changes into `apps/python-agent` |
+| `AGI-saber-python-upstream` | External upstream tracking mirror | Pull/compare upstream only; do not use as the public project source |
+| `AGI-saber-rag-benchmark` | Benchmark development workspace | Sync stable scripts/results into `benchmarks/rag-benchmark` |
 
 ## Daily Iteration Flow
 
-1. Make public-ready changes in `AGI-saber-agent-platform`.
-2. If a change was prototyped in `AGI-saber-python` or `AGI-saber-go`, copy only the reviewed files into the matching `apps/` module.
-3. Run the relevant checks:
+1. Prototype Python Agent changes in `AGI-saber-python` when local experimentation is convenient.
+2. Copy only reviewed, public-ready files into `AGI-saber-agent-platform/apps/python-agent`.
+3. Prototype benchmark changes in `AGI-saber-rag-benchmark`.
+4. Copy stable benchmark scripts, configs, and non-sensitive results into `AGI-saber-agent-platform/benchmarks/rag-benchmark`.
+5. Run the relevant checks:
 
 ```bash
-cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/go-service
-go test ./...
-
 cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
 python3 -m unittest discover -s tests -q
 
@@ -40,7 +38,7 @@ cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/benchmarks/rag-benchmark
 /Users/yuan_dian/AI_project/AGI-saber-rag-benchmark/.venv/bin/python -m unittest tests.test_p0 -q
 ```
 
-4. Scan for private or generated files before commit:
+6. Scan for private or generated files before commit:
 
 ```bash
 cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform
@@ -49,7 +47,7 @@ git grep -n -E 'ark-[0-9a-fA-F-]{20,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+
 git ls-files | rg '最终简历杀器|interview|面试|简历|\.env$|\.venv|\.cache|\.DS_Store|\.git/' || true
 ```
 
-5. Commit small, readable iterations:
+7. Commit small, readable iterations:
 
 ```bash
 git add <files>
@@ -86,9 +84,8 @@ Use `AGI-saber-python-upstream` only to inspect external progress. When upstream
 
 1. Read the upstream diff.
 2. Select the needed files or ideas.
-3. Re-implement or copy them into `AGI-saber-agent-platform`.
+3. Re-implement or copy them into `AGI-saber-agent-platform/apps/python-agent`.
 4. Run tests and privacy scans.
 5. Commit under the clean `Yuan_Dian` history.
 
 Do not merge or push upstream git history into this public repository.
-
