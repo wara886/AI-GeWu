@@ -42,6 +42,7 @@ def _build_query_rewrite_map(
     chat_model_name: str,
     max_rewrites: int,
     force_empty: bool = False,
+    cache_readonly: bool = False,
 ) -> dict[str, list[str]]:
     from scripts.support.query_rewrite import get_query_rewrites
 
@@ -60,6 +61,7 @@ def _build_query_rewrite_map(
                 model=model,
                 max_rewrites=max_rewrites,
                 force_empty=force_empty,
+                cache_readonly=cache_readonly,
             )
         except RuntimeError:
             if client is None:
@@ -79,6 +81,7 @@ def _build_query_rewrite_map(
                 model=model,
                 max_rewrites=max_rewrites,
                 force_empty=force_empty,
+                cache_readonly=cache_readonly,
             )
         if rewrites:
             rewrites_by_query[query_text] = rewrites
@@ -153,6 +156,7 @@ def main() -> None:
     parser.add_argument("--reuse-weighted-grid", action="store_true")
     parser.add_argument("--enable-query-rewrite", action="store_true")
     parser.add_argument("--query-rewrite-cache")
+    parser.add_argument("--query-rewrite-cache-readonly", action="store_true")
     parser.add_argument("--force-rewrite-empty", action="store_true")
     parser.add_argument("--rewrite-chat-model", default="mimo_flash")
     parser.add_argument("--max-query-rewrites", type=int, default=2)
@@ -202,6 +206,7 @@ def main() -> None:
             chat_model_name=args.rewrite_chat_model,
             max_rewrites=args.max_query_rewrites,
             force_empty=args.force_rewrite_empty,
+            cache_readonly=args.query_rewrite_cache_readonly,
         )
         rewrite_summary = _summarize_query_rewrite_cache(query_rewrite_cache)
         print(
@@ -423,6 +428,7 @@ def main() -> None:
             "queries_with_rewrites": len(query_rewrites or {}),
             "max_query_rewrites": args.max_query_rewrites,
             "force_empty": args.force_rewrite_empty,
+            "cache_readonly": args.query_rewrite_cache_readonly,
             "cache_summary": rewrite_summary,
         },
     }

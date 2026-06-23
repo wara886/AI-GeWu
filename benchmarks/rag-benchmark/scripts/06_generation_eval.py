@@ -53,6 +53,73 @@ def _load_raw_generation(raw_path: str) -> tuple[list[dict], dict]:
     return list(payload), {}
 
 
+def _limit_items(items: list[dict], limit: int | None) -> tuple[list[dict], dict]:
+    original_count = len(items)
+    if not limit or limit <= 0 or limit >= original_count:
+        return list(items), {
+            "limited": False,
+            "original_count": original_count,
+            "used_count": original_count,
+            "limit": limit or 0,
+        }
+    return list(items[:limit]), {
+        "limited": True,
+        "original_count": original_count,
+        "used_count": limit,
+        "limit": limit,
+    }
+
+
+def _write_json(path: str | Path, payload: dict) -> None:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _write_skip_ragas_outputs(
+    metrics_path: str | Path,
+    status_path: str | Path,
+    *,
+    total_samples: int,
+    judge_model: str,
+    reason: str,
+) -> None:
+    metrics = {
+        "skipped": True,
+        "provisional": True,
+        "reason": reason,
+    }
+    status = {
+        "total_samples": total_samples,
+        "metrics_requested": [],
+        "external_errors": [],
+        "valid_metric_count": 0,
+        "judge_model": judge_model,
+        "provisional": True,
+        "skipped": True,
+        "reason": reason,
+    }
+    _write_json(metrics_path, metrics)
+    _write_json(status_path, status)
+
+
+def _mark_sampled_outputs(
+    metrics_path: str | Path,
+    status_path: str | Path,
+    sample_metadata: dict,
+) -> None:
+    if not sample_metadata.get("limited"):
+        return
+    for path in (Path(metrics_path), Path(status_path)):
+        if not path.exists():
+            continue
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["provisional"] = True
+        payload["sampled"] = True
+        payload["sample"] = sample_metadata
+        _write_json(path, payload)
+
+
 def _answer_is_empty(result: dict, *, min_answer_chars: int = 20) -> bool:
     return len(str(result.get("answer") or "").strip()) <= min_answer_chars
 
@@ -243,7 +310,10 @@ def main():
     parser.add_argument("--ragas-embedding-model", default="bge")
     parser.add_argument("--ragas-only", action="store_true")
     parser.add_argument("--raw-input")
+    parser.add_argument("--skip-ragas", action="store_true")
     parser.add_argument("--ragas-max-workers", type=int, default=2)
+    parser.add_argument("--ragas-sample-size", type=int, default=0)
+    parser.add_argument("--generation-limit", type=int, default=0)
     parser.add_argument("--rag-top-k", type=int, default=3)
     parser.add_argument(
         "--context-mode",
@@ -306,7 +376,14 @@ def main():
     queries = load_golden_queries(queries_path)
     chunks = load_chunks(chunks_path, formal=True)
     validate_query_references(chunks, queries)
+    queries, generation_limit_metadata = _limit_items(queries, args.generation_limit)
     print(f"Loaded {len(queries)} queries, {len(chunks)} chunks")
+    if generation_limit_metadata["limited"]:
+        print(
+            "Generation query limit enabled: "
+            f"{generation_limit_metadata['used_count']}/"
+            f"{generation_limit_metadata['original_count']}"
+        )
 
     from generation.ragas_eval import build_ragas_embeddings, run_ragas_evaluation
 
@@ -386,6 +463,7 @@ def main():
             "context_neighbor_window": args.context_neighbor_window,
             "max_context_chars": args.max_context_chars,
             "empty_answer_count": empty_answer_count,
+            "generation_limit": generation_limit_metadata,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         with open(raw_path, "w", encoding="utf-8") as f:
@@ -393,24 +471,49 @@ def main():
         print(f"Raw outputs saved to {raw_path}")
         print(f"Empty answers after retry: {empty_answer_count}/{len(rag_results)}")
 
+    output_path = os.path.join(results_dir, "generation_metrics.json")
+    status_output_path = os.path.join(results_dir, "eval_status.json")
+    if args.skip_ragas:
+        _write_skip_ragas_outputs(
+            output_path,
+            status_output_path,
+            total_samples=len(rag_results),
+            judge_model=chat_cfg.model,
+            reason="--skip-ragas",
+        )
+        print("\nRAGAS skipped by --skip-ragas; no judge LLM calls were made.")
+        print(f"Skip status saved to {status_output_path}")
+        return
+
+    ragas_results, ragas_sample_metadata = _limit_items(
+        rag_results,
+        args.ragas_sample_size,
+    )
+    if ragas_sample_metadata["limited"]:
+        print(
+            "\nRAGAS sample limit enabled: "
+            f"{ragas_sample_metadata['used_count']}/"
+            f"{ragas_sample_metadata['original_count']} samples"
+        )
+
     # RAGAS evaluation
     print("\nRunning RAGAS evaluation...")
     embedding_cfg = config.embedding_models.get(args.ragas_embedding_model)
     ragas_embeddings = build_ragas_embeddings(args.ragas_embedding_model, embedding_cfg) if embedding_cfg else None
-    output_path = os.path.join(results_dir, "generation_metrics.json")
     result = run_ragas_evaluation(
-        rag_results,
+        ragas_results,
         output_path,
         llm_config=chat_cfg,
         embeddings=ragas_embeddings,
         max_workers=args.ragas_max_workers,
-        status_output_path=os.path.join(results_dir, "eval_status.json"),
+        status_output_path=status_output_path,
         metric_names=[
             item.strip()
             for item in args.ragas_metrics.split(",")
             if item.strip()
         ],
     )
+    _mark_sampled_outputs(output_path, status_output_path, ragas_sample_metadata)
     print(f"\n✅ Generation evaluation complete.")
 
 

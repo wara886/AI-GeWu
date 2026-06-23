@@ -1,11 +1,13 @@
 #!/bin/bash
 # ===================================================
-# RAG Benchmark: 全流程一键执行
+# RAG Benchmark: 检索优先的一键执行
 # ===================================================
 # 用法:
-#   ./scripts/run_all.sh              # 全流程执行
+#   ./scripts/run_all.sh              # 默认跳过生成/RAGAS，避免误耗外部 LLM token
 #   ./scripts/run_all.sh --skip-collect # 跳过官方文档采集（使用锁定数据）
-#   ./scripts/run_all.sh --model-only # 只跑检索评测和生成评测
+#   ./scripts/run_all.sh --model-only # 只跑检索评测；生成需 RUN_GENERATION_EVAL=1
+#   RUN_GENERATION_EVAL=1 GENERATION_LIMIT=10 ./scripts/run_all.sh --model-only
+#   RUN_GENERATION_EVAL=1 RUN_RAGAS=1 ./scripts/run_all.sh --model-only
 #
 # 注意: 需要先安装依赖:
 #   pip install -r requirements.txt
@@ -24,7 +26,7 @@ else
 fi
 
 echo "=================================================="
-echo " AGI-saber RAG Benchmark — 全流程"
+echo " AGI-saber RAG Benchmark — 检索优先流程"
 echo "=================================================="
 echo ""
 
@@ -88,7 +90,24 @@ echo ""
 # Step 6: 生成评测 (RAGAS)
 echo ""
 echo "========== Step 6/7: 生成评测 (RAGAS) =========="
-"$PYTHON" "$SCRIPT_DIR/06_generation_eval.py"
+if [ "${RUN_GENERATION_EVAL:-0}" = "1" ]; then
+    if [ "${RUN_RAGAS:-0}" = "1" ]; then
+        if [ -n "${RAGAS_SAMPLE_SIZE:-}" ]; then
+            "$PYTHON" "$SCRIPT_DIR/06_generation_eval.py" \
+                --ragas-sample-size "$RAGAS_SAMPLE_SIZE"
+        else
+            "$PYTHON" "$SCRIPT_DIR/06_generation_eval.py"
+        fi
+    else
+        "$PYTHON" "$SCRIPT_DIR/06_generation_eval.py" \
+            --skip-ragas \
+            --generation-limit "${GENERATION_LIMIT:-10}"
+    fi
+else
+    echo "跳过生成/RAGAS，避免默认消耗外部 LLM token。"
+    echo "需要小样本生成时运行: RUN_GENERATION_EVAL=1 GENERATION_LIMIT=10 $0"
+    echo "需要正式 RAGAS 时运行: RUN_GENERATION_EVAL=1 RUN_RAGAS=1 $0"
+fi
 echo ""
 
 echo "========== Step 7/7: 发布校验 =========="
@@ -100,6 +119,14 @@ echo " ✅ Benchmark 全流程执行完成！"
 echo "=================================================="
 echo "结果文件:"
 echo "  results/retrieval_metrics.json     — 检索评测结果"
-echo "  results/generation_metrics.json    — 生成评测结果 (RAGAS)"
-echo "  results/generation_raw.json        — RAG 生成原始输出"
+if [ "${RUN_GENERATION_EVAL:-0}" = "1" ]; then
+    echo "  results/generation_raw.json        — RAG 生成原始输出"
+    if [ "${RUN_RAGAS:-0}" = "1" ]; then
+        echo "  results/generation_metrics.json    — 生成评测结果 (RAGAS)"
+    else
+        echo "  results/generation_metrics.json    — RAGAS skipped/provisional 状态"
+    fi
+else
+    echo "  生成/RAGAS 本次未运行"
+fi
 echo "=================================================="

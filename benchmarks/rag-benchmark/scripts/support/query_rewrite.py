@@ -149,6 +149,7 @@ def get_query_rewrites(
     model: str,
     max_rewrites: int = 2,
     force_empty: bool = False,
+    cache_readonly: bool = False,
 ) -> List[str]:
     """Return cached rewrites, or call an OpenAI-compatible client and cache them."""
     path = Path(cache_path)
@@ -160,6 +161,9 @@ def get_query_rewrites(
     )
     if cached is not None:
         return cached
+
+    if cache_readonly:
+        return []
 
     if client is None:
         raise RuntimeError(

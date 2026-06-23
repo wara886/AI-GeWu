@@ -56,6 +56,8 @@ v2.2 adds raw generation metadata, one retry for empty answers, and `eval_status
 
 Generation was not rerun in v2.2 because no valid Mimo key was available in the current environment. The prior v2.1 `top_k=8` raw run had 11 empty answers; those metrics should remain treated cautiously because Mimo balance errors were observed during judging.
 
+After this experiment, token guards were added for follow-up runs: `--skip-ragas` writes a non-LLM status instead of calling the judge, `--generation-limit` caps raw generation samples, `--ragas-sample-size` marks sampled RAGAS outputs as provisional, and `--query-rewrite-cache-readonly` prevents cache misses from calling Mimo during retrieval experiments.
+
 ## Current Diagnosis
 
 The ranking layer is now better: reranking moved NDCG@10 from 0.4383 to 0.5901, and doc-window expansion moved it further to 0.6120.

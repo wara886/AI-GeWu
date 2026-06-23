@@ -32,6 +32,42 @@ RAGAS `answer_relevancy` 所需的 `n` 参数，因此本轮未写入
 `answer_relevancy`；如需四项完整 RAGAS，需要切换到支持 `n` 的 judge
 模型或增加兼容 wrapper。
 
+## Token 保护
+
+默认检索实验不需要外部 LLM：BM25、BGE-M3 FAISS、BGE reranker、rerank
+score cache、error analysis 都是本地执行，不消耗 Mimo token。
+
+会消耗 Mimo token 的入口只有 Golden Query 生成、query rewrite cache miss、RAG
+答案生成和 RAGAS judge。日常开发优先使用下面的省 token 跑法：
+
+```bash
+# 只跑检索和本地 rerank；rewrite 即使开启也只读 cache，不补调用
+.venv/bin/python scripts/05_retrieval_eval.py \
+  --benchmark-version v2 \
+  --enable-query-rewrite \
+  --query-rewrite-cache-readonly \
+  --reranker bge-reranker-v2-m3 \
+  --rerank-score-cache data/rerank_cache/v2/bge_reranker_v2_m3.jsonl \
+  --rerank-cache-readonly
+
+# 小样本生成 smoke test：最多 10 条，只生成 raw，不跑 RAGAS judge
+.venv/bin/python scripts/06_generation_eval.py \
+  --benchmark-version v2 \
+  --generation-limit 10 \
+  --skip-ragas
+
+# 已有 raw 输出时，只抽样 20 条跑 RAGAS；结果会标记 sampled/provisional
+.venv/bin/python scripts/06_generation_eval.py \
+  --benchmark-version v2 \
+  --ragas-only \
+  --raw-input results/v2/generation_raw.json \
+  --ragas-sample-size 20
+```
+
+`scripts/run_all.sh` 默认跳过生成/RAGAS，避免误触发外部 API。需要显式设置
+`RUN_GENERATION_EVAL=1` 才会跑生成；需要正式 RAGAS 再额外设置
+`RUN_RAGAS=1`。
+
 ## 数据真实性
 
 正式 v1 语料只读取：

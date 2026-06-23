@@ -727,6 +727,22 @@ class P0BenchmarkTests(unittest.TestCase):
                     model="mimo-v2.5",
                 )
 
+    def test_query_rewrite_readonly_miss_does_not_call_model(self):
+        from scripts.support.query_rewrite import get_query_rewrites
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "rewrites.jsonl"
+            rewrites = get_query_rewrites(
+                "q2",
+                "如何配置 Milvus collection?",
+                cache,
+                client=None,
+                model="mimo-v2.5",
+                cache_readonly=True,
+            )
+
+        self.assertEqual(rewrites, [])
+
     def test_query_rewrite_parser_reports_json_markdown_bullets_and_empty(self):
         from scripts.support.query_rewrite import parse_rewrite_response
 
@@ -847,6 +863,24 @@ class P0BenchmarkTests(unittest.TestCase):
             )
 
         self.assertEqual(rewrite_map, {"中文问题": ["english rewrite"]})
+
+    def test_retrieval_eval_query_rewrite_readonly_skips_missing_cache(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rewrite_map = module._build_query_rewrite_map(
+                queries=[{"qid": "q1", "query": "中文问题"}],
+                cache_path=Path(tmp) / "missing.jsonl",
+                config=types.SimpleNamespace(chat_models={}),
+                chat_model_name="mimo_flash",
+                max_rewrites=2,
+                cache_readonly=True,
+            )
+
+        self.assertEqual(rewrite_map, {})
 
     def test_retrieval_eval_can_include_reranked_weighted_hybrid(self):
         from retrieval.eval.run_retrieval_eval import run_retrieval_evaluation
@@ -1056,6 +1090,42 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertEqual(rag.calls, 2)
         self.assertEqual(result["generation_retry_count"], 1)
         self.assertNotIn("generation_error", result)
+
+    def test_generation_eval_sample_limit_marks_subset(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "06_generation_eval.py"
+        spec = importlib.util.spec_from_file_location("generation_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        limited, metadata = module._limit_items([{"qid": "q1"}, {"qid": "q2"}, {"qid": "q3"}], 2)
+
+        self.assertEqual([item["qid"] for item in limited], ["q1", "q2"])
+        self.assertEqual(metadata["original_count"], 3)
+        self.assertEqual(metadata["used_count"], 2)
+        self.assertTrue(metadata["limited"])
+
+    def test_generation_eval_skip_ragas_writes_non_llm_status(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "06_generation_eval.py"
+        spec = importlib.util.spec_from_file_location("generation_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics_path = Path(tmp) / "generation_metrics.json"
+            status_path = Path(tmp) / "eval_status.json"
+            module._write_skip_ragas_outputs(
+                metrics_path,
+                status_path,
+                total_samples=3,
+                judge_model="mimo-v2.5",
+                reason="--skip-ragas",
+            )
+            metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+            status = json.loads(status_path.read_text(encoding="utf-8"))
+
+        self.assertTrue(metrics["skipped"])
+        self.assertTrue(status["skipped"])
+        self.assertEqual(status["total_samples"], 3)
 
     def test_ragas_evaluation_marks_auth_or_balance_errors_provisional(self):
         from generation import ragas_eval
