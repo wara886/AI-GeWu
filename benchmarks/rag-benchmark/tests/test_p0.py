@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import pickle
 import sys
@@ -319,6 +320,50 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertEqual(reranked[0]["scores"]["reranker"], 0.9)
         self.assertEqual(reranked[0]["scores"]["pre_rerank"], 1.0)
 
+    def test_reranker_score_cache_hit_avoids_underlying_scorer(self):
+        from retrieval.reranker import RerankRetriever
+
+        class CountingReranker:
+            name = "counting"
+            model_name = "fake/model"
+            max_length = 128
+
+            def __init__(self):
+                self.calls = 0
+
+            def score(self, query, pairs):
+                self.calls += 1
+                return [0.7 if item["chunk_id"] == "c1" else 0.2 for item in pairs]
+
+        candidates = [
+            {"chunk_id": "c1", "doc_id": "d1", "text": "one", "score": 1.0},
+            {"chunk_id": "c2", "doc_id": "d2", "text": "two", "score": 0.5},
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "scores.jsonl"
+            first_reranker = CountingReranker()
+            first = RerankRetriever(
+                _FakeRetriever("base", candidates),
+                first_reranker,
+                candidate_top_k=2,
+                score_cache_path=cache,
+            )
+            first.search("query", top_k=2)
+
+            second_reranker = CountingReranker()
+            second = RerankRetriever(
+                _FakeRetriever("base", candidates),
+                second_reranker,
+                candidate_top_k=2,
+                score_cache_path=cache,
+            )
+            second_results = second.search("query", top_k=2)
+
+        self.assertEqual(first_reranker.calls, 1)
+        self.assertEqual(second_reranker.calls, 0)
+        self.assertEqual([item["chunk_id"] for item in second_results], ["c1", "c2"])
+
     def test_mixed_tokenizer_preserves_technical_terms_and_removes_noise(self):
         tokens = mixed_tokenize(
             "在 Python 中使用 unittest.mock.patch 配置 TaskAssignor、archive_command 和 ServiceAccount。"
@@ -611,6 +656,42 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertEqual([item["chunk_id"] for item in capped_metadata], ["c1"])
         self.assertEqual(capped_contexts, [chunks[1]["text"]])
 
+    def test_candidate_doc_window_expands_neighbors_before_rerank(self):
+        from retrieval.candidate_window import CandidateWindowRetriever
+        from retrieval.reranker import RerankRetriever
+
+        class FakeReranker:
+            name = "fake"
+
+            def score(self, query, pairs):
+                return [1.0 if item["chunk_id"] == "c2" else 0.1 for item in pairs]
+
+        chunks = [
+            {
+                "chunk_id": f"c{i}",
+                "doc_id": "doc-a",
+                "text": f"text-{i}",
+                "metadata": {"chunk_start": i},
+            }
+            for i in range(4)
+        ]
+        base = _FakeRetriever(
+            "weighted",
+            [{"chunk_id": "c1", "doc_id": "doc-a", "text": "text-1", "score": 3.0}],
+        )
+        expanded = CandidateWindowRetriever(
+            base,
+            chunks,
+            mode="doc_window",
+            neighbor_window=1,
+            candidate_max_n=3,
+        )
+        reranked = RerankRetriever(expanded, FakeReranker(), candidate_top_k=1)
+
+        results = reranked.search("q", top_k=2)
+
+        self.assertEqual([item["chunk_id"] for item in results], ["c2", "c1"])
+
     def test_query_rewrite_cache_hit_does_not_require_client(self):
         from scripts.support.query_rewrite import get_query_rewrites
 
@@ -645,6 +726,78 @@ class P0BenchmarkTests(unittest.TestCase):
                     client=None,
                     model="mimo-v2.5",
                 )
+
+    def test_query_rewrite_parser_reports_json_markdown_bullets_and_empty(self):
+        from scripts.support.query_rewrite import parse_rewrite_response
+
+        rewrites, status = parse_rewrite_response(
+            '{"rewrites":["Milvus collection index","Neo4j graph search"]}',
+            max_rewrites=2,
+        )
+        self.assertEqual(status, "ok")
+        self.assertEqual(rewrites, ["Milvus collection index", "Neo4j graph search"])
+
+        rewrites, status = parse_rewrite_response(
+            '```json\n{"rewrites":["Kafka consumer lag","Kafka offset reset"]}\n```',
+            max_rewrites=2,
+        )
+        self.assertEqual(status, "ok")
+        self.assertEqual(rewrites, ["Kafka consumer lag", "Kafka offset reset"])
+
+        rewrites, status = parse_rewrite_response(
+            "- Elasticsearch BM25 analyzer\n- Lucene query parser",
+            max_rewrites=2,
+        )
+        self.assertEqual(status, "ok")
+        self.assertEqual(rewrites, ["Elasticsearch BM25 analyzer", "Lucene query parser"])
+
+        rewrites, status = parse_rewrite_response('{"rewrites":[]}', max_rewrites=2)
+        self.assertEqual(status, "empty")
+        self.assertEqual(rewrites, [])
+
+    def test_query_rewrite_force_empty_retries_cached_empty_status(self):
+        from scripts.support.query_rewrite import get_query_rewrites
+
+        class FakeCompletions:
+            def create(self, **kwargs):
+                message = types.SimpleNamespace(
+                    content='{"rewrites":["Milvus hybrid search","vector scalar index"]}'
+                )
+                return types.SimpleNamespace(
+                    choices=[types.SimpleNamespace(message=message)]
+                )
+
+        class FakeClient:
+            chat = types.SimpleNamespace(completions=FakeCompletions())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "rewrites.jsonl"
+            write_jsonl(cache, [{
+                "qid": "q1",
+                "query": "Milvus 混合检索怎么做？",
+                "model": "mimo-v2.5",
+                "rewrites": [],
+                "status": "empty",
+                "raw_response": '{"rewrites":[]}',
+            }])
+
+            rewrites = get_query_rewrites(
+                "q1",
+                "Milvus 混合检索怎么做？",
+                cache,
+                client=FakeClient(),
+                model="mimo-v2.5",
+                force_empty=True,
+            )
+            rows = [
+                json.loads(line)
+                for line in cache.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+
+        self.assertEqual(rewrites, ["Milvus hybrid search", "vector scalar index"])
+        self.assertEqual(rows[-1]["status"], "ok")
+        self.assertIn("raw_response", rows[-1])
 
     def test_query_rewrite_retriever_fuses_original_and_rewrite_results(self):
         from retrieval.query_rewrite import QueryRewriteRetriever
@@ -875,6 +1028,66 @@ class P0BenchmarkTests(unittest.TestCase):
             [item["chunk_id"] for item in result["context_metadata"]],
             ["c0", "c1", "c2"],
         )
+
+    def test_generation_helper_retries_empty_answer_once(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "06_generation_eval.py"
+        spec = importlib.util.spec_from_file_location("generation_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        class FakeRag:
+            def __init__(self):
+                self.calls = 0
+
+            def generate(self, query):
+                self.calls += 1
+                if self.calls == 1:
+                    return {"query": query, "answer": "", "contexts": [], "context_metadata": []}
+                return {
+                    "query": query,
+                    "answer": "This retry answer is now long enough.",
+                    "contexts": [],
+                    "context_metadata": [],
+                }
+
+        rag = FakeRag()
+        result = module._generate_with_empty_retry(rag, "q", min_answer_chars=20)
+
+        self.assertEqual(rag.calls, 2)
+        self.assertEqual(result["generation_retry_count"], 1)
+        self.assertNotIn("generation_error", result)
+
+    def test_ragas_evaluation_marks_auth_or_balance_errors_provisional(self):
+        from generation import ragas_eval
+
+        class ExternalError(Exception):
+            status_code = 402
+
+        def fake_evaluate(*args, **kwargs):
+            raise ExternalError("insufficient_balance")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output_path = os.path.join(tmp, "metrics.json")
+            status_path = os.path.join(tmp, "status.json")
+            with patch.object(ragas_eval, "evaluate", fake_evaluate):
+                with patch.object(ragas_eval, "build_ragas_llm", lambda cfg: object()):
+                    result = ragas_eval.run_ragas_evaluation(
+                        [{
+                            "query": "q",
+                            "answer": "a",
+                            "contexts": ["c"],
+                            "ground_truth": "g",
+                        }],
+                        output_path,
+                        llm_config=types.SimpleNamespace(model="mimo-v2.5"),
+                        status_output_path=status_path,
+                        metric_names=["faithfulness"],
+                    )
+            status = json.loads(Path(status_path).read_text(encoding="utf-8"))
+
+        self.assertTrue(result["provisional"])
+        self.assertTrue(status["provisional"])
+        self.assertEqual(status["external_errors"][0]["status_code"], 402)
 
     def test_candidate_ceiling_reports_oracle_ndcg(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "08_retrieval_error_analysis.py"

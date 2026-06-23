@@ -150,6 +150,8 @@ def main() -> None:
     parser.add_argument("--top-k", type=int, default=10)
     parser.add_argument("--results-dir")
     parser.add_argument("--output")
+    parser.add_argument("--candidate-neighbor-window", type=int, default=1)
+    parser.add_argument("--candidate-max-n", type=int, default=100)
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -204,6 +206,7 @@ def main() -> None:
 
     retrievers = {"bm25": bm25}
     weighted_hybrid = None
+    doc_window_candidates = None
     if dense is not None:
         retrievers["dense"] = dense
         retrievers["hybrid"] = HybridRetriever(
@@ -226,10 +229,20 @@ def main() -> None:
             bm25_weight=float(weighted_params.get("bm25_weight", config.rrf_bm25_weight)),
         )
         retrievers["weighted_hybrid"] = weighted_hybrid
+        from retrieval.candidate_window import CandidateWindowRetriever
+
+        doc_window_candidates = CandidateWindowRetriever(
+            weighted_hybrid,
+            chunks,
+            mode="doc_window",
+            neighbor_window=args.candidate_neighbor_window,
+            candidate_max_n=args.candidate_max_n,
+        )
 
     per_method = {name: [] for name in retrievers}
     per_query = []
     ceiling_rows = []
+    doc_window_ceiling_rows = []
     for query in queries:
         relevant_chunks = set(query.get("relevant_chunks", {}))
         graded_relevant = query.get("relevant_chunks", {})
@@ -291,6 +304,26 @@ def main() -> None:
                     oracle_k=10,
                 ))
             ceiling_rows.append({
+                "qid": query["qid"],
+                "query_type": query.get("query_type", ""),
+                "query_origin": query.get("metadata", {}).get("query_origin", ""),
+                "relevant_count_bucket": _relevant_count_bucket(len(relevant_chunks)),
+                "relevant_language_bucket": _language_bucket(relevant_languages),
+                "metrics": metrics,
+            })
+        if doc_window_candidates is not None:
+            candidates = doc_window_candidates.search(query["query"], top_k=50)
+            metrics = {}
+            for candidate_k in (50, 100):
+                metrics.update(_candidate_ceiling(
+                    results=candidates,
+                    relevant_chunks=relevant_chunks,
+                    graded_relevant=graded_relevant,
+                    relevant_docs=relevant_docs,
+                    candidate_k=candidate_k,
+                    oracle_k=10,
+                ))
+            doc_window_ceiling_rows.append({
                 "qid": query["qid"],
                 "query_type": query.get("query_type", ""),
                 "query_origin": query.get("metadata", {}).get("query_origin", ""),
@@ -372,6 +405,18 @@ def main() -> None:
             "by_query_origin": _group_metric_rows(ceiling_rows, "query_origin"),
             "by_relevant_count": _group_metric_rows(ceiling_rows, "relevant_count_bucket"),
             "by_relevant_language": _group_metric_rows(ceiling_rows, "relevant_language_bucket"),
+        },
+        "doc_window_candidate_pool_ceiling": {
+            "config": {
+                "source_top_k": 50,
+                "neighbor_window": args.candidate_neighbor_window,
+                "candidate_max_n": args.candidate_max_n,
+            },
+            "summary": _mean_metric_rows(doc_window_ceiling_rows),
+            "by_query_type": _group_metric_rows(doc_window_ceiling_rows, "query_type"),
+            "by_query_origin": _group_metric_rows(doc_window_ceiling_rows, "query_origin"),
+            "by_relevant_count": _group_metric_rows(doc_window_ceiling_rows, "relevant_count_bucket"),
+            "by_relevant_language": _group_metric_rows(doc_window_ceiling_rows, "relevant_language_bucket"),
         },
         "per_query": per_query,
     }

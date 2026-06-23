@@ -41,6 +41,7 @@ def _build_query_rewrite_map(
     config,
     chat_model_name: str,
     max_rewrites: int,
+    force_empty: bool = False,
 ) -> dict[str, list[str]]:
     from scripts.support.query_rewrite import get_query_rewrites
 
@@ -58,6 +59,7 @@ def _build_query_rewrite_map(
                 client=client,
                 model=model,
                 max_rewrites=max_rewrites,
+                force_empty=force_empty,
             )
         except RuntimeError:
             if client is None:
@@ -76,10 +78,34 @@ def _build_query_rewrite_map(
                 client=client,
                 model=model,
                 max_rewrites=max_rewrites,
+                force_empty=force_empty,
             )
         if rewrites:
             rewrites_by_query[query_text] = rewrites
     return rewrites_by_query
+
+
+def _summarize_query_rewrite_cache(cache_path: Path) -> dict:
+    if not cache_path.exists():
+        return {"total_rows": 0, "unique_queries": 0, "status_counts": {}, "non_empty": 0}
+    rows = []
+    with cache_path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                rows.append(json.loads(line))
+    latest = {}
+    for row in rows:
+        latest[(row.get("qid"), row.get("query"))] = row
+    status_counts = Counter(
+        str(row.get("status") or ("ok" if row.get("rewrites") else "empty"))
+        for row in latest.values()
+    )
+    return {
+        "total_rows": len(rows),
+        "unique_queries": len(latest),
+        "status_counts": dict(status_counts),
+        "non_empty": sum(1 for row in latest.values() if row.get("rewrites")),
+    }
 
 
 def _embedder(name: str, cfg: dict):
@@ -122,11 +148,21 @@ def main() -> None:
         default="none",
     )
     parser.add_argument("--rerank-top-n", type=int, default=50)
+    parser.add_argument("--rerank-score-cache")
+    parser.add_argument("--rerank-cache-readonly", action="store_true")
     parser.add_argument("--reuse-weighted-grid", action="store_true")
     parser.add_argument("--enable-query-rewrite", action="store_true")
     parser.add_argument("--query-rewrite-cache")
+    parser.add_argument("--force-rewrite-empty", action="store_true")
     parser.add_argument("--rewrite-chat-model", default="mimo_flash")
     parser.add_argument("--max-query-rewrites", type=int, default=2)
+    parser.add_argument(
+        "--candidate-context-mode",
+        choices=["topk", "doc_window"],
+        default="topk",
+    )
+    parser.add_argument("--candidate-neighbor-window", type=int, default=1)
+    parser.add_argument("--candidate-max-n", type=int, default=100)
     args = parser.parse_args()
 
     config = load_config()
@@ -140,7 +176,12 @@ def main() -> None:
     query_rewrite_cache = resolve_project_path(
         root,
         args.query_rewrite_cache
-        or f"data/query_rewrites/{policy.version}/mimo_rewrites.jsonl",
+        or f"data/query_rewrites/{policy.version}/mimo_rewrites_v2_2.jsonl",
+    )
+    rerank_score_cache = (
+        resolve_project_path(root, args.rerank_score_cache)
+        if args.rerank_score_cache
+        else None
     )
 
     validate_release(
@@ -160,11 +201,15 @@ def main() -> None:
             config=config,
             chat_model_name=args.rewrite_chat_model,
             max_rewrites=args.max_query_rewrites,
+            force_empty=args.force_rewrite_empty,
         )
+        rewrite_summary = _summarize_query_rewrite_cache(query_rewrite_cache)
         print(
             f"Query rewrite enabled: {len(query_rewrites)}/{len(queries)} queries, "
-            f"cache={query_rewrite_cache}"
+            f"cache={query_rewrite_cache}, status={rewrite_summary.get('status_counts')}"
         )
+    else:
+        rewrite_summary = None
 
     from retrieval.bm25 import BM25Retriever
     from retrieval.eval.run_retrieval_eval import (
@@ -190,6 +235,11 @@ def main() -> None:
         }[args.reranker]
         reranker = IsolatedReranker(model_name=reranker_model)
         print(f"Reranker enabled: {reranker_model}, candidates={args.rerank_top_n}")
+        if rerank_score_cache:
+            print(
+                f"Reranker score cache: {rerank_score_cache} "
+                f"(readonly={args.rerank_cache_readonly})"
+            )
 
     all_results = {}
     weighted_grid_results = {}
@@ -276,7 +326,12 @@ def main() -> None:
             weighted_hybrid_params=best_weighted_params,
             reranker=reranker,
             rerank_top_n=args.rerank_top_n,
+            rerank_score_cache=str(rerank_score_cache) if rerank_score_cache else None,
+            rerank_cache_readonly=args.rerank_cache_readonly,
             query_rewrites=query_rewrites,
+            candidate_context_mode=args.candidate_context_mode,
+            candidate_neighbor_window=args.candidate_neighbor_window,
+            candidate_max_n=args.candidate_max_n,
         )
         write_artifact_manifest(
             output_path,
@@ -289,10 +344,17 @@ def main() -> None:
                 "methods": sorted(result["summary"].keys()),
                 "reranker": args.reranker,
                 "rerank_top_n": args.rerank_top_n if reranker is not None else None,
+                "rerank_score_cache": _relative_to_root(root, rerank_score_cache)
+                if rerank_score_cache
+                else None,
+                "rerank_cache_readonly": args.rerank_cache_readonly,
                 "query_rewrite_enabled": bool(query_rewrites),
                 "query_rewrite_cache": _relative_to_root(root, query_rewrite_cache)
                 if query_rewrites
                 else None,
+                "candidate_context_mode": args.candidate_context_mode,
+                "candidate_neighbor_window": args.candidate_neighbor_window,
+                "candidate_max_n": args.candidate_max_n,
             },
         )
         all_results[name] = result["summary"]
@@ -340,15 +402,28 @@ def main() -> None:
         "best_ndcg10": best[1],
         "per_model": all_results,
         "weighted_rrf_grid": weighted_grid_results,
-        "reranker": args.reranker,
-        "rerank_top_n": args.rerank_top_n if reranker is not None else None,
+        "reranker": {
+            "name": args.reranker,
+            "rerank_top_n": args.rerank_top_n if reranker is not None else None,
+            "score_cache": _relative_to_root(root, rerank_score_cache)
+            if rerank_score_cache
+            else None,
+            "cache_readonly": args.rerank_cache_readonly,
+        },
+        "candidate_context": {
+            "mode": args.candidate_context_mode,
+            "neighbor_window": args.candidate_neighbor_window,
+            "candidate_max_n": args.candidate_max_n,
+        },
         "query_rewrite": {
-            "enabled": bool(query_rewrites),
+            "enabled": bool(args.enable_query_rewrite),
             "cache": _relative_to_root(root, query_rewrite_cache)
-            if query_rewrites
+            if args.enable_query_rewrite
             else None,
             "queries_with_rewrites": len(query_rewrites or {}),
             "max_query_rewrites": args.max_query_rewrites,
+            "force_empty": args.force_rewrite_empty,
+            "cache_summary": rewrite_summary,
         },
     }
     combined_path = results_dir / "retrieval_metrics.json"

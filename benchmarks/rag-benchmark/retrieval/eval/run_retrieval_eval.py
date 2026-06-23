@@ -17,6 +17,7 @@ from ..bm25 import BM25Retriever
 from ..hybrid import HybridRetriever
 from ..query_rewrite import QueryRewriteRetriever
 from ..reranker import RerankRetriever
+from ..candidate_window import CandidateWindowRetriever
 
 
 def evaluate_method(
@@ -116,7 +117,12 @@ def run_retrieval_evaluation(
     weighted_hybrid_params: Dict = None,
     reranker=None,
     rerank_top_n: int = 50,
+    rerank_score_cache: str | None = None,
+    rerank_cache_readonly: bool = False,
     query_rewrites: Dict[str, List[str]] = None,
+    candidate_context_mode: str = "topk",
+    candidate_neighbor_window: int = 1,
+    candidate_max_n: int = 100,
 ):
     """
     Run all 3 retrieval methods for a given (embedding model / BM25) pair.
@@ -133,6 +139,7 @@ def run_retrieval_evaluation(
     hit_rate_ks = config.hit_rate_k_list
 
     results = {}
+    runtime = {}
     chunks_by_id = {chunk["chunk_id"]: chunk for chunk in bm25_retriever._chunks}
 
     if dense_retriever is not None:
@@ -206,6 +213,8 @@ def run_retrieval_evaluation(
                 weighted_hybrid,
                 reranker,
                 candidate_top_k=rerank_top_n,
+                score_cache_path=rerank_score_cache,
+                cache_readonly=rerank_cache_readonly,
             )
             results["weighted_hybrid_rerank"] = evaluate_method(
                 reranked.name,
@@ -216,6 +225,36 @@ def run_retrieval_evaluation(
                 hit_rate_ks,
                 chunks_by_id=chunks_by_id,
             )
+            if reranked.cache_stats:
+                runtime["weighted_hybrid_rerank_cache"] = reranked.cache_stats
+            if candidate_context_mode == "doc_window":
+                windowed = CandidateWindowRetriever(
+                    weighted_hybrid,
+                    bm25_retriever._chunks,
+                    mode="doc_window",
+                    neighbor_window=candidate_neighbor_window,
+                    candidate_max_n=candidate_max_n,
+                )
+                windowed_reranked = RerankRetriever(
+                    windowed,
+                    reranker,
+                    candidate_top_k=rerank_top_n,
+                    score_cache_path=rerank_score_cache,
+                    cache_readonly=rerank_cache_readonly,
+                )
+                results["weighted_hybrid_doc_window_rerank"] = evaluate_method(
+                    windowed_reranked.name,
+                    windowed_reranked,
+                    queries,
+                    recall_ks,
+                    ndcg_ks,
+                    hit_rate_ks,
+                    chunks_by_id=chunks_by_id,
+                )
+                if windowed_reranked.cache_stats:
+                    runtime["weighted_hybrid_doc_window_rerank_cache"] = (
+                        windowed_reranked.cache_stats
+                    )
         if query_rewrites:
             rewrite_retriever = QueryRewriteRetriever(
                 weighted_hybrid,
@@ -237,6 +276,8 @@ def run_retrieval_evaluation(
                     rewrite_retriever,
                     reranker,
                     candidate_top_k=rerank_top_n,
+                    score_cache_path=rerank_score_cache,
+                    cache_readonly=rerank_cache_readonly,
                 )
                 results["weighted_hybrid_rewrite_rerank"] = evaluate_method(
                     rewrite_reranked.name,
@@ -247,6 +288,10 @@ def run_retrieval_evaluation(
                     hit_rate_ks,
                     chunks_by_id=chunks_by_id,
                 )
+                if rewrite_reranked.cache_stats:
+                    runtime["weighted_hybrid_rewrite_rerank_cache"] = (
+                        rewrite_reranked.cache_stats
+                    )
 
     # Summary
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
@@ -258,6 +303,7 @@ def run_retrieval_evaluation(
     output = {
         "summary": summary,
         "details": results,
+        "runtime": runtime,
     }
 
     with open(output_path, "w", encoding="utf-8") as f:

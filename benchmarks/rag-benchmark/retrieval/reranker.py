@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import atexit
+import hashlib
+import json
 import multiprocessing
 import traceback
+from pathlib import Path
 from typing import Dict, List, Optional, Protocol, Sequence
 
 
@@ -53,6 +56,159 @@ def rerank_results(
     for rank, item in enumerate(reranked, start=1):
         item["rank"] = rank
     return reranked
+
+
+def _query_sha256(query: str) -> str:
+    return hashlib.sha256(query.encode("utf-8")).hexdigest()
+
+
+def _display_path(path: Path) -> str:
+    parts = path.parts
+    if "data" in parts:
+        return Path(*parts[parts.index("data"):]).as_posix()
+    return path.as_posix()
+
+
+class RerankScoreCache:
+    """Small JSONL score cache keyed by query, chunk, model, and max length."""
+
+    def __init__(self, path: str | Path, *, readonly: bool = False):
+        self.path = Path(path)
+        self.readonly = bool(readonly)
+        self._scores: Dict[tuple[str, str, str, int], float] = {}
+        self.hits = 0
+        self.misses = 0
+        self.writes = 0
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            return
+        with self.path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                key = (
+                    str(row.get("query_sha256") or ""),
+                    str(row.get("chunk_id") or ""),
+                    str(row.get("model") or ""),
+                    int(row.get("max_length") or 0),
+                )
+                if key[0] and key[1] and key[2]:
+                    self._scores[key] = float(row["score"])
+
+    def _key(self, query: str, chunk_id: str, model: str, max_length: int) -> tuple[str, str, str, int]:
+        return (_query_sha256(query), chunk_id, model, int(max_length))
+
+    def get(self, query: str, chunk_id: str, model: str, max_length: int) -> Optional[float]:
+        key = self._key(query, chunk_id, model, max_length)
+        if key in self._scores:
+            self.hits += 1
+            return self._scores[key]
+        self.misses += 1
+        return None
+
+    def put(
+        self,
+        query: str,
+        chunk_id: str,
+        model: str,
+        max_length: int,
+        score: float,
+    ) -> None:
+        if self.readonly:
+            return
+        key = self._key(query, chunk_id, model, max_length)
+        value = float(score)
+        self._scores[key] = value
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "query_sha256": key[0],
+                "query": query,
+                "chunk_id": chunk_id,
+                "model": model,
+                "max_length": int(max_length),
+                "score": value,
+            }, ensure_ascii=False) + "\n")
+        self.writes += 1
+
+    def stats(self) -> Dict[str, int | str]:
+        total = self.hits + self.misses
+        return {
+            "path": _display_path(self.path),
+            "hits": self.hits,
+            "misses": self.misses,
+            "writes": self.writes,
+            "requests": total,
+        }
+
+
+def _reranker_model_id(reranker: Reranker) -> str:
+    return str(getattr(reranker, "model_name", getattr(reranker, "name", "reranker")))
+
+
+def _reranker_max_length(reranker: Reranker) -> int:
+    return int(getattr(reranker, "max_length", 0) or 0)
+
+
+class CachedReranker:
+    """Reranker wrapper that persists per-pair scores in a JSONL cache."""
+
+    def __init__(self, reranker: Reranker, cache_path: str | Path, *, readonly: bool = False):
+        self._reranker = reranker
+        self._cache = RerankScoreCache(cache_path, readonly=readonly)
+        self.model_name = _reranker_model_id(reranker)
+        self.max_length = _reranker_max_length(reranker)
+
+    @property
+    def name(self) -> str:
+        return getattr(self._reranker, "name", self.model_name)
+
+    @property
+    def cache_stats(self) -> Dict[str, int | str]:
+        return self._cache.stats()
+
+    def score(self, query: str, pairs: Sequence[Dict]) -> List[float]:
+        scores: List[Optional[float]] = [None] * len(pairs)
+        missing_pairs: List[Dict] = []
+        missing_indices: List[int] = []
+
+        for index, item in enumerate(pairs):
+            chunk_id = str(item.get("chunk_id") or "")
+            if not chunk_id:
+                missing_pairs.append(item)
+                missing_indices.append(index)
+                continue
+            cached = self._cache.get(query, chunk_id, self.model_name, self.max_length)
+            if cached is None:
+                missing_pairs.append(item)
+                missing_indices.append(index)
+            else:
+                scores[index] = cached
+
+        if missing_pairs:
+            missing_scores = self._reranker.score(query, missing_pairs)
+            if len(missing_scores) != len(missing_pairs):
+                raise ValueError(
+                    f"reranker returned {len(missing_scores)} scores for "
+                    f"{len(missing_pairs)} cache misses"
+                )
+            for item, index, score in zip(missing_pairs, missing_indices, missing_scores):
+                value = float(score)
+                scores[index] = value
+                chunk_id = str(item.get("chunk_id") or "")
+                if chunk_id:
+                    self._cache.put(
+                        query,
+                        chunk_id,
+                        self.model_name,
+                        self.max_length,
+                        value,
+                    )
+
+        return [float(score) for score in scores]
 
 
 class CrossEncoderReranker:
@@ -153,9 +309,21 @@ class CrossEncoderReranker:
 class RerankRetriever:
     """Retriever wrapper that reranks a larger candidate pool before truncating."""
 
-    def __init__(self, base_retriever, reranker: Reranker, *, candidate_top_k: int = 50):
+    def __init__(
+        self,
+        base_retriever,
+        reranker: Reranker,
+        *,
+        candidate_top_k: int = 50,
+        score_cache_path: str | Path | None = None,
+        cache_readonly: bool = False,
+    ):
         self._base = base_retriever
-        self._reranker = reranker
+        self._reranker = (
+            CachedReranker(reranker, score_cache_path, readonly=cache_readonly)
+            if score_cache_path
+            else reranker
+        )
         self._candidate_top_k = int(candidate_top_k)
 
     @property
@@ -165,6 +333,10 @@ class RerankRetriever:
     @property
     def embedder_name(self) -> str:
         return getattr(self._base, "embedder_name", self.name)
+
+    @property
+    def cache_stats(self) -> Optional[Dict[str, int | str]]:
+        return getattr(self._reranker, "cache_stats", None)
 
     def search(self, query: str, top_k: int = 10) -> List[Dict]:
         candidate_k = max(top_k, self._candidate_top_k)
@@ -229,6 +401,14 @@ class IsolatedReranker:
     @property
     def name(self) -> str:
         return self._name
+
+    @property
+    def model_name(self) -> str:
+        return str(self._config["model_name"])
+
+    @property
+    def max_length(self) -> int:
+        return int(self._config["max_length"])
 
     def _start(self) -> None:
         if self._process is not None and self._process.is_alive():

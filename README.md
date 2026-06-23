@@ -20,14 +20,14 @@ docs/
   development_log.md         Public iteration log
 ```
 
-## Local Workspace Roles
+## Workspace Roles
 
-| Local path | Role |
+| Workspace | Role |
 |---|---|
-| `/Users/yuan_dian/AI_project/AGI-saber-agent-platform` | GitHub publishing repository. Public-ready Python code and benchmark docs are committed here. |
-| `/Users/yuan_dian/AI_project/AGI-saber-python` | Python local debugging workspace. Mature changes are synced into `apps/python-agent`. |
-| `/Users/yuan_dian/AI_project/AGI-saber-python-upstream` | External upstream tracking mirror. Used only for comparison and sync research. |
-| `/Users/yuan_dian/AI_project/AGI-saber-rag-benchmark` | Benchmark development workspace. Stable benchmark changes are synced into `benchmarks/rag-benchmark`. |
+| `AGI-saber-agent-platform` | GitHub publishing repository. Public-ready Python code and benchmark docs are committed here. |
+| `AGI-saber-python` | Python local debugging workspace. Mature changes are synced into `apps/python-agent`. |
+| `AGI-saber-python-upstream` | External upstream tracking mirror. Used only for comparison and sync research. |
+| `AGI-saber-rag-benchmark` | Benchmark development workspace. Stable benchmark changes are synced into `benchmarks/rag-benchmark`. |
 
 ## Architecture
 
@@ -100,9 +100,15 @@ The benchmark uses real official/open-source technical documents. v1 is retained
 | RAGAS context_precision | 0.5700 | 0.5172 |
 | RAGAS context_recall | 0.4833 | 0.3684 |
 
-The current result must not be described as `NDCG@10=0.86` or `0.87`. The latest reproducible
-result is v2 `Weighted Hybrid RRF NDCG@10=0.4338` with best params
+The current formal baseline must not be described as `NDCG@10=0.86` or `0.87`. The v2 formal
+baseline is `Weighted Hybrid RRF NDCG@10=0.4338` with best params
 `dense_weight=1.0`, `bm25_weight=0.3`, `rrf_k=20`, `fetch_multiplier=5`.
+
+Latest retrieval-only experiment:
+
+| Experiment | Best retriever | NDCG@10 | Recall@10 | Note |
+|---|---|---:|---:|---|
+| v2.2 | Weighted Hybrid + doc-window + BGE reranker | 0.6120 | 0.5275 | Retrieval-only, generation not rerun |
 
 ## Run The Python Agent
 
@@ -123,7 +129,7 @@ cd apps/python-agent
 python3 -m unittest discover -s tests -q
 
 cd ../../benchmarks/rag-benchmark
-/Users/yuan_dian/AI_project/AGI-saber-rag-benchmark/.venv/bin/python -m unittest tests.test_p0 -q
+${RAG_BENCHMARK_PYTHON:-python3} -m unittest tests.test_p0 -q
 ```
 
 ## Public Scope

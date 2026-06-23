@@ -9,6 +9,7 @@ Evaluates RAG output quality across:
 """
 
 import json
+import math
 import os
 import copy
 from typing import List, Dict, Optional
@@ -85,13 +86,13 @@ def build_ragas_llm(chat_model_config):
             timeout=chat_model_config.timeout,
         )
     return ChatOpenAI(
-        model=chat_model_config.model,
-        api_key=chat_model_config.api_key,
-        base_url=chat_model_config.api_base,
+        model=getattr(chat_model_config, "model", ""),
+        api_key=getattr(chat_model_config, "api_key", ""),
+        base_url=getattr(chat_model_config, "api_base", ""),
         temperature=0.0,
-        max_tokens=chat_model_config.max_tokens,
-        timeout=chat_model_config.timeout,
-        max_retries=chat_model_config.retry,
+        max_tokens=getattr(chat_model_config, "max_tokens", None),
+        timeout=getattr(chat_model_config, "timeout", None),
+        max_retries=getattr(chat_model_config, "retry", 2),
         http_client=http_client,
         http_async_client=http_async_client,
     )
@@ -139,6 +140,66 @@ def _select_metrics(metric_names: List[str] | None):
     return [copy.deepcopy(available[name]) for name in names]
 
 
+def _write_json(path: str, payload: Dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+def _external_error(exc: Exception) -> Optional[Dict]:
+    status_code = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if status_code is None and response is not None:
+        status_code = getattr(response, "status_code", None)
+    message = str(exc)
+    lowered = message.lower()
+    external_markers = [
+        "insufficient_balance",
+        "insufficient balance",
+        "rate limit",
+        "ratelimit",
+        "unauthorized",
+        "authentication",
+    ]
+    if status_code in {401, 402, 429} or any(marker in lowered for marker in external_markers):
+        return {
+            "type": type(exc).__name__,
+            "status_code": status_code,
+            "message": message,
+        }
+    return None
+
+
+def _status_payload(
+    *,
+    rag_results: List[Dict],
+    metric_names: List[str] | None,
+    llm_config,
+    result: Dict | None = None,
+    external_errors: List[Dict] | None = None,
+    provisional: bool = False,
+) -> Dict:
+    requested = metric_names or [
+        "faithfulness",
+        "answer_relevancy",
+        "context_precision",
+        "context_recall",
+    ]
+    valid_metric_count = 0
+    for name in requested:
+        value = (result or {}).get(name)
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            valid_metric_count += 1
+    return {
+        "total_samples": len(rag_results),
+        "metrics_requested": requested,
+        "external_errors": external_errors or [],
+        "valid_metric_count": valid_metric_count,
+        "judge_model": getattr(llm_config, "model", None) if llm_config is not None else None,
+        "provisional": bool(provisional),
+    }
+
+
 def run_ragas_evaluation(
     rag_results: List[Dict],
     output_path: str,
@@ -147,6 +208,7 @@ def run_ragas_evaluation(
     embeddings=None,
     max_workers: int = 2,
     metric_names: List[str] | None = None,
+    status_output_path: str | None = None,
 ) -> Dict:
     """
     Run RAGAS evaluation on RAG pipeline outputs.
@@ -170,19 +232,40 @@ def run_ragas_evaluation(
 
     metrics = _select_metrics(metric_names)
 
-    # Run evaluation
-    score = evaluate(
-        dataset,
-        metrics=metrics,
-        llm=build_ragas_llm(llm_config),
-        embeddings=embeddings,
-        run_config=RunConfig(
-            timeout=180,
-            max_retries=3,
-            max_wait=30,
-            max_workers=max_workers,
-        ),
-    )
+    try:
+        score = evaluate(
+            dataset,
+            metrics=metrics,
+            llm=build_ragas_llm(llm_config),
+            embeddings=embeddings,
+            run_config=RunConfig(
+                timeout=180,
+                max_retries=3,
+                max_wait=30,
+                max_workers=max_workers,
+            ),
+        )
+    except Exception as exc:
+        external = _external_error(exc)
+        if external is None:
+            raise
+        result = {
+            "provisional": True,
+            "error_type": external["type"],
+            "error": external["message"],
+        }
+        _write_json(output_path, result)
+        if status_output_path:
+            _write_json(status_output_path, _status_payload(
+                rag_results=rag_results,
+                metric_names=metric_names,
+                llm_config=llm_config,
+                result=result,
+                external_errors=[external],
+                provisional=True,
+            ))
+        print(f"RAGAS external error; provisional metrics saved to {output_path}")
+        return result
 
     # Convert to dict
     result = {}
@@ -192,10 +275,24 @@ def run_ragas_evaluation(
         else:
             result[metric_name] = float(metric_value)
 
-    # Save
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=2)
+    provisional = _status_payload(
+        rag_results=rag_results,
+        metric_names=metric_names,
+        llm_config=llm_config,
+        result=result,
+    )["valid_metric_count"] < len(metric_names or result)
+    if provisional:
+        result["provisional"] = True
+
+    _write_json(output_path, result)
+    if status_output_path:
+        _write_json(status_output_path, _status_payload(
+            rag_results=rag_results,
+            metric_names=metric_names,
+            llm_config=llm_config,
+            result=result,
+            provisional=provisional,
+        ))
 
     print(f"RAGAS results saved to {output_path}")
     print("\n" + "=" * 60)

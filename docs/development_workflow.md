@@ -4,7 +4,7 @@ This repository is the canonical public line for `wara886/AGI-saber`. The GitHub
 
 ## Source Of Truth
 
-Use `/Users/yuan_dian/AI_project/AGI-saber-agent-platform` for all public commits and pushes.
+Use `AGI-saber-agent-platform` as the public commit and push workspace.
 
 ```text
 AGI-saber-agent-platform/
@@ -31,19 +31,19 @@ The other local folders have narrower roles:
 5. Run the relevant checks:
 
 ```bash
-cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
+cd "$PROJECT_ROOT/apps/python-agent"
 python3 -m unittest discover -s tests -q
 
-cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/benchmarks/rag-benchmark
-/Users/yuan_dian/AI_project/AGI-saber-rag-benchmark/.venv/bin/python -m unittest tests.test_p0 -q
+cd "$PROJECT_ROOT/benchmarks/rag-benchmark"
+${RAG_BENCHMARK_PYTHON:-python3} -m unittest tests.test_p0 -q
 ```
 
 6. Scan for private or generated files before commit:
 
 ```bash
-cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform
+cd "$PROJECT_ROOT"
 git status --short
-git grep -n -E 'ark-[0-9a-fA-F-]{20,}|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|gho_[A-Za-z0-9_]+|sk-[A-Za-z0-9]{20,}' HEAD -- . || true
+rg -n 'API key|token|password|secret|credential' . || true
 git ls-files | rg '最终简历杀器|interview|面试|简历|\.env$|\.venv|\.cache|\.DS_Store|\.git/' || true
 ```
 

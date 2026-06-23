@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -44,6 +45,30 @@ def _load_retrieval_choice(results_dir: str) -> tuple[str, dict]:
     return str(metrics.get("best_overall") or ""), metrics
 
 
+def _load_raw_generation(raw_path: str) -> tuple[list[dict], dict]:
+    with open(raw_path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    if isinstance(payload, dict):
+        return list(payload.get("rows") or []), dict(payload.get("metadata") or {})
+    return list(payload), {}
+
+
+def _answer_is_empty(result: dict, *, min_answer_chars: int = 20) -> bool:
+    return len(str(result.get("answer") or "").strip()) <= min_answer_chars
+
+
+def _generate_with_empty_retry(rag, query: str, *, min_answer_chars: int = 20) -> dict:
+    result = rag.generate(query)
+    retry_count = 0
+    if _answer_is_empty(result, min_answer_chars=min_answer_chars):
+        retry_count = 1
+        result = rag.generate(query)
+    result["generation_retry_count"] = retry_count
+    if _answer_is_empty(result, min_answer_chars=min_answer_chars):
+        result["generation_error"] = "empty_answer"
+    return result
+
+
 def get_best_available_retriever(
     config,
     chunks,
@@ -59,6 +84,7 @@ def get_best_available_retriever(
 
     from retrieval.bm25 import BM25Retriever
     from retrieval.bm25_tokenizer import mixed_tokenize
+    from retrieval.candidate_window import CandidateWindowRetriever
     from retrieval.hybrid import HybridRetriever
 
     best_overall, retrieval_metrics = _load_retrieval_choice(results_dir)
@@ -116,6 +142,8 @@ def get_best_available_retriever(
             if selected_mode == "auto":
                 if best_overall.endswith("-dense"):
                     selected_mode = "dense"
+                elif best_overall.endswith("-weighted_hybrid_doc_window_rerank"):
+                    selected_mode = "weighted_hybrid_doc_window_rerank"
                 elif best_overall.endswith("-weighted_hybrid_rerank"):
                     selected_mode = "weighted_hybrid_rerank"
                 elif best_overall.endswith("-weighted_hybrid"):
@@ -143,7 +171,7 @@ def get_best_available_retriever(
                     dense_weight=float(params.get("dense_weight", config.rrf_dense_weight)),
                     bm25_weight=float(params.get("bm25_weight", config.rrf_bm25_weight)),
                 )
-            if selected_mode == "weighted_hybrid_rerank":
+            if selected_mode in {"weighted_hybrid_rerank", "weighted_hybrid_doc_window_rerank"}:
                 from retrieval.reranker import IsolatedReranker, RerankRetriever
 
                 best_grid = retrieval_metrics.get("weighted_rrf_grid", {}).get(name, {}).get("best", {})
@@ -156,10 +184,26 @@ def get_best_available_retriever(
                     dense_weight=float(params.get("dense_weight", config.rrf_dense_weight)),
                     bm25_weight=float(params.get("bm25_weight", config.rrf_bm25_weight)),
                 )
+                if selected_mode == "weighted_hybrid_doc_window_rerank":
+                    candidate_cfg = retrieval_metrics.get("candidate_context", {})
+                    base = CandidateWindowRetriever(
+                        base,
+                        chunks,
+                        mode="doc_window",
+                        neighbor_window=int(candidate_cfg.get("neighbor_window", 1)),
+                        candidate_max_n=int(candidate_cfg.get("candidate_max_n", 100)),
+                    )
                 model_name = {
                     "none": "BAAI/bge-reranker-v2-m3",
                     "bge-reranker-v2-m3": "BAAI/bge-reranker-v2-m3",
                 }.get(reranker_name, reranker_name)
+                reranker_cfg = retrieval_metrics.get("reranker", {})
+                if isinstance(reranker_cfg, dict):
+                    cache_path = reranker_cfg.get("score_cache")
+                    project_root = Path(index_dir).resolve().parents[1]
+                    cache_path = str(project_root / cache_path) if cache_path else None
+                else:
+                    cache_path = None
                 print(
                     "Retrieval metrics select reranked weighted Hybrid for generation: "
                     f"{params}, reranker={model_name}"
@@ -168,6 +212,7 @@ def get_best_available_retriever(
                     base,
                     IsolatedReranker(model_name=model_name),
                     candidate_top_k=rerank_top_n,
+                    score_cache_path=cache_path,
                 )
             return HybridRetriever(
                 dense,
@@ -215,7 +260,15 @@ def main():
     parser.add_argument("--rerank-top-n", type=int, default=50)
     parser.add_argument(
         "--retriever-mode",
-        choices=["auto", "dense", "hybrid", "weighted_hybrid", "weighted_hybrid_rerank", "bm25"],
+        choices=[
+            "auto",
+            "dense",
+            "hybrid",
+            "weighted_hybrid",
+            "weighted_hybrid_rerank",
+            "weighted_hybrid_doc_window_rerank",
+            "bm25",
+        ],
         default="auto",
     )
     parser.add_argument(
@@ -276,8 +329,7 @@ def main():
         )
         if not os.path.exists(raw_path):
             raise SystemExit(f"Raw generation file not found: {raw_path}")
-        with open(raw_path, "r", encoding="utf-8") as f:
-            rag_results = json.load(f)
+        rag_results, raw_metadata = _load_raw_generation(raw_path)
         print(f"Loaded raw outputs from {raw_path}")
     else:
         from generation.rag_pipeline import RAGPipeline
@@ -313,7 +365,7 @@ def main():
         rag_results = []
         for q in tqdm(queries, desc="Generating"):
             try:
-                result = rag.generate(q["query"])
+                result = _generate_with_empty_retry(rag, q["query"])
                 result["qid"] = q["qid"]
                 result["ground_truth"] = q["reference_answer"]
                 rag_results.append(result)
@@ -323,9 +375,23 @@ def main():
         if not rag_results:
             raise SystemExit("No generation results. Aborting.")
 
+        empty_answer_count = sum(
+            1 for item in rag_results if item.get("generation_error") == "empty_answer"
+        )
+        raw_metadata = {
+            "schema_version": 2,
+            "retriever": getattr(retriever, "name", ""),
+            "rag_top_k": args.rag_top_k,
+            "context_mode": args.context_mode,
+            "context_neighbor_window": args.context_neighbor_window,
+            "max_context_chars": args.max_context_chars,
+            "empty_answer_count": empty_answer_count,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
         with open(raw_path, "w", encoding="utf-8") as f:
-            json.dump(rag_results, f, ensure_ascii=False, indent=2)
+            json.dump({"metadata": raw_metadata, "rows": rag_results}, f, ensure_ascii=False, indent=2)
         print(f"Raw outputs saved to {raw_path}")
+        print(f"Empty answers after retry: {empty_answer_count}/{len(rag_results)}")
 
     # RAGAS evaluation
     print("\nRunning RAGAS evaluation...")
@@ -338,6 +404,7 @@ def main():
         llm_config=chat_cfg,
         embeddings=ragas_embeddings,
         max_workers=args.ragas_max_workers,
+        status_output_path=os.path.join(results_dir, "eval_status.json"),
         metric_names=[
             item.strip()
             for item in args.ragas_metrics.split(",")
