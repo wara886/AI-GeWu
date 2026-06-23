@@ -20,18 +20,18 @@
 
 ## Golden Queries v2
 
-v2 is implemented as a parallel benchmark path and does not overwrite v1.
+v2 is implemented as a parallel benchmark path and does not overwrite v1. The 150-query draft has been generated; review and evaluation are still pending.
 
 | Item | v1 | v2 |
 |---|---:|---:|
-| Query count | 50 | 150 |
-| Required reviewed rows | 10 | 30 |
-| Relevant chunks per query | 1.0 avg in current data | must be >= 2.0 avg |
+| Query count | 50 | 150 draft queries generated |
+| Required reviewed rows | 10 | 49 exported review rows pending |
+| Relevant chunks per query | 1.0 avg in current data | 7.95 avg in draft data |
 | Query file | `data/golden_queries/queries.jsonl` | `data/golden_queries/v2/queries.jsonl` |
 | Results directory | `results/` | `results/v2/` |
 | Release manifest | `data/releases/v1/manifest.json` | `data/releases/v2/manifest.json` |
 
-v2 metrics are not reported until the 150-query set has been generated, at least 30 rows have been reviewed, and retrieval/generation evaluation has been rerun. Until then, v1 remains the only formal result.
+v2 metrics are not reported until the exported review rows have been reviewed/imported and retrieval/generation evaluation has been rerun. Until then, v1 remains the only formal result.
 
 ## Generation Results
 

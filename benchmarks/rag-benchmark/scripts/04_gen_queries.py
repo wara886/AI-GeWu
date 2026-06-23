@@ -30,6 +30,7 @@ DEFAULT_BM25_CANDIDATES = 12
 DEFAULT_DENSE_CANDIDATES = 12
 DEFAULT_HARD_NEGATIVES = 4
 DEFAULT_JUDGE_BATCH_SIZE = 6
+DEFAULT_JUDGE_MAX_TOKENS = 1200
 
 
 def _chat_json(client, model: str, prompt: str, max_tokens: int = 1200) -> dict:
@@ -286,6 +287,7 @@ def _judge_candidates(
     query: str,
     candidates: List[dict],
     batch_size: int = DEFAULT_JUDGE_BATCH_SIZE,
+    max_tokens: int = DEFAULT_JUDGE_MAX_TOKENS,
 ) -> Dict[str, int]:
     labels: Dict[str, int] = {}
     for offset in range(0, len(candidates), batch_size):
@@ -305,7 +307,7 @@ def _judge_candidates(
 只输出 JSON，且必须覆盖全部 chunk_id：
 {{"scores":[{{"chunk_id":"...","score":0}}]}}
 """
-        data = _chat_json(client, model, prompt, max_tokens=1200)
+        data = _chat_json(client, model, prompt, max_tokens=max_tokens)
         returned = _parse_judge_scores(data)
         for chunk in batch:
             labels[chunk["chunk_id"]] = returned.get(chunk["chunk_id"], 0)
@@ -337,6 +339,7 @@ def main() -> None:
     parser.add_argument("--hard-negatives", type=int)
     parser.add_argument("--neighbor-window", type=int)
     parser.add_argument("--judge-batch-size", type=int, default=DEFAULT_JUDGE_BATCH_SIZE)
+    parser.add_argument("--judge-max-tokens", type=int, default=DEFAULT_JUDGE_MAX_TOKENS)
     parser.add_argument("--judge-document-candidates", action="store_true")
     parser.add_argument("--no-resume", action="store_true")
     parser.add_argument("--target-count", type=int)
@@ -472,6 +475,7 @@ def main() -> None:
                     question,
                     candidates,
                     batch_size=args.judge_batch_size,
+                    max_tokens=args.judge_max_tokens,
                 )
                 if source_chunk is not None:
                     labels[source_chunk["chunk_id"]] = 2

@@ -97,7 +97,7 @@ The current reproducible v1 benchmark is based on real technical documents and s
 | RAGAS context_precision | 0.5700 |
 | RAGAS context_recall | 0.4833 |
 
-The current v1 result must not be described as `NDCG@10=0.86`. Golden Queries v2 is implemented as a parallel benchmark path with 150 queries, multi-chunk labels, at least 30 reviewed rows, and independent `results/v2/` outputs; v2 metrics are reported only after generation, review, and rerun are complete.
+The current v1 result must not be described as `NDCG@10=0.86`. Golden Queries v2 is implemented as a parallel benchmark path; the 150-query draft has been generated with multi-chunk labels, and v2 metrics are reported only after review import and retrieval/generation reruns are complete.
 
 ## Run The Python Agent
 

@@ -10,8 +10,8 @@
 - 18,307 个固定窗口 Chunk，全部继承来源、commit、license、语言和领域。
 - BM25 索引与 BGE-M3 multilingual FAISS 索引，均绑定语料 SHA256。
 - 50 条 LLM-assisted Golden Queries 已生成，10 条分层抽检已导入。
-- Golden Queries v2 框架已支持并行路径：150 条 query、至少 30 条人工复核、
-  多相关 chunk 标签和独立 `results/v2/` 输出；v2 指标必须生成并复核后才报告。
+- Golden Queries v2 已生成 150 条 draft query，导出 49 条待复核 review rows；
+  多相关 chunk 标签和独立 `results/v2/` 输出已支持，v2 指标必须复核并重跑后才报告。
 - 正式检索评测已完成：BM25(mixed) NDCG@10=0.1936，BGE-M3 Dense
   NDCG@10=0.4045，等权 Hybrid RRF NDCG@10=0.3407；Weighted Hybrid
   最佳 NDCG@10=0.4019，仍低于 Dense。
@@ -87,7 +87,8 @@ OMP_NUM_THREADS=1 .venv/bin/python scripts/03_index.py --model bge
   --benchmark-version v2 \
   --dense-model bge \
   --chat-model mimo_flash \
-  --judge-batch-size 20
+  --judge-batch-size 50 \
+  --judge-max-tokens 4000
 
 # 5a. v1：导出抽检表；填写 accept/change、reviewer 后导入
 .venv/bin/python scripts/04_review_queries.py --export
