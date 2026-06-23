@@ -81,23 +81,28 @@ Natural-language flow:
 
 ## Current Benchmark Truth
 
-The current reproducible v1 benchmark is based on real technical documents and should be reported conservatively.
+The benchmark uses real official/open-source technical documents. v1 is retained as a strict
+50-query baseline, while v2 is the latest 150-query multi-label benchmark run.
 
-| Item | Value |
-|---|---:|
-| Documents | 1,500 |
-| Chunks | 18,307 |
-| Golden Queries | 50 |
-| Best formal retriever | BGE-M3 Dense |
-| BGE-M3 Dense NDCG@10 | 0.4045 |
-| BM25 mixed-tokenizer NDCG@10 | 0.1936 |
-| Equal Hybrid RRF NDCG@10 | 0.3407 |
-| Weighted Hybrid RRF best NDCG@10 | 0.4019 |
-| RAGAS faithfulness | 0.6651 |
-| RAGAS context_precision | 0.5700 |
-| RAGAS context_recall | 0.4833 |
+| Item | v1 | v2 |
+|---|---:|---:|
+| Documents | 1,500 | 1,500 |
+| Chunks | 18,307 | 18,307 |
+| Golden Queries | 50 | 150 |
+| Reviewed rows | 10 | 49 Codex-assisted |
+| Avg relevant chunks/query | 1.00 | 7.95 |
+| Best retriever | BGE-M3 Dense | BGE-M3 weighted Hybrid RRF |
+| BM25 mixed-tokenizer NDCG@10 | 0.1936 | 0.1964 |
+| BGE-M3 Dense NDCG@10 | 0.4045 | 0.4295 |
+| Equal Hybrid RRF NDCG@10 | 0.3407 | 0.3903 |
+| Weighted Hybrid RRF best NDCG@10 | 0.4019 | 0.4338 |
+| RAGAS faithfulness | 0.6651 | 0.6439 |
+| RAGAS context_precision | 0.5700 | 0.5172 |
+| RAGAS context_recall | 0.4833 | 0.3684 |
 
-The current v1 result must not be described as `NDCG@10=0.86`. Golden Queries v2 is implemented as a parallel benchmark path; the 150-query draft has been generated with multi-chunk labels, and v2 metrics are reported only after review import and retrieval/generation reruns are complete.
+The current result must not be described as `NDCG@10=0.86` or `0.87`. The latest reproducible
+result is v2 `Weighted Hybrid RRF NDCG@10=0.4338` with best params
+`dense_weight=1.0`, `bm25_weight=0.3`, `rrf_k=20`, `fetch_multiplier=5`.
 
 ## Run The Python Agent
 

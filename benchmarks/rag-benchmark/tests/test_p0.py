@@ -479,6 +479,30 @@ class P0BenchmarkTests(unittest.TestCase):
                     queries_path=queries_path,
                 )
 
+    def test_release_artifacts_use_versioned_results_dir(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "07_release.py"
+        spec = importlib.util.spec_from_file_location("release_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "project"
+            (root / "data/indexes").mkdir(parents=True)
+            (root / "results/v2").mkdir(parents=True)
+            (root / "data/indexes/bm25.pkl").write_text("index", encoding="utf-8")
+            (root / "results/retrieval_metrics.json").write_text("v1", encoding="utf-8")
+            (root / "results/v2/retrieval_metrics.json").write_text("v2", encoding="utf-8")
+
+            v1_artifacts = module.collect_release_artifacts(root, root / "results")
+            v2_artifacts = module.collect_release_artifacts(root, root / "results/v2")
+
+        self.assertIn("data/indexes/bm25.pkl", v1_artifacts)
+        self.assertIn("data/indexes/bm25.pkl", v2_artifacts)
+        self.assertIn("results/retrieval_metrics.json", v1_artifacts)
+        self.assertNotIn("results/v2/retrieval_metrics.json", v1_artifacts)
+        self.assertIn("results/v2/retrieval_metrics.json", v2_artifacts)
+        self.assertNotIn("results/retrieval_metrics.json", v2_artifacts)
+
     def test_chat_model_config_resolves_mimo_without_ark_key(self):
         raw = {
             "mimo_flash": {

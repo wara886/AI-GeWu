@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and write the immutable v1 benchmark release manifest."""
+"""Validate and write immutable benchmark release manifests."""
 
 from __future__ import annotations
 
@@ -29,6 +29,18 @@ def _git_commit(root: Path) -> str:
         ).strip()
     except (OSError, subprocess.CalledProcessError):
         return "unversioned"
+
+
+def collect_release_artifacts(root: Path, results_dir: Path) -> dict[str, str]:
+    artifacts = {}
+    for path in sorted((root / "data/indexes").glob("*")):
+        if path.is_file():
+            artifacts[path.relative_to(root).as_posix()] = file_sha256(path)
+    if results_dir.exists():
+        for path in sorted(results_dir.glob("*")):
+            if path.is_file():
+                artifacts[path.relative_to(root).as_posix()] = file_sha256(path)
+    return artifacts
 
 
 def main() -> None:
@@ -74,13 +86,10 @@ def main() -> None:
         if path.exists():
             inputs[relative] = file_sha256(path)
 
-    artifacts = {}
-    for base in (root / "data/indexes", root / "results"):
-        if not base.exists():
-            continue
-        for path in sorted(base.glob("*")):
-            if path.is_file():
-                artifacts[path.relative_to(root).as_posix()] = file_sha256(path)
+    artifacts = collect_release_artifacts(
+        root,
+        resolve_project_path(root, policy.default_results_dir),
+    )
 
     manifest = {
         "schema_version": 1,

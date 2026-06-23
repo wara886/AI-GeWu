@@ -20,3 +20,10 @@ This public log summarizes the clean repository history and major engineering mi
 - Re-scoped the GitHub-facing repository to Python Agent + RAG benchmark only.
 - Replaced the root README with a Python-first project overview, architecture flow, run commands, and real benchmark truth.
 - Documented the source-of-truth rule: `AGI-saber-agent-platform` is the GitHub publishing line, `AGI-saber-python` is the local Python debugging workspace, and `AGI-saber-python-upstream` is only for external upstream comparison.
+- Generated and evaluated Golden Queries v2:
+  - 150 queries over the same 1,500 real documents and 18,307 chunks.
+  - 49 Codex-assisted review rows imported for release gating.
+  - Average relevant chunks per query increased from 1.00 to 7.95.
+  - BGE-M3 Dense NDCG@10=0.4295.
+  - Weighted Hybrid RRF best NDCG@10=0.4338 with dense_weight=1.0, bm25_weight=0.3, rrf_k=20, fetch_multiplier=5.
+  - RAGAS faithfulness=0.6439, context_precision=0.5172, context_recall=0.3684.

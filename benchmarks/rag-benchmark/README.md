@@ -4,19 +4,25 @@
 
 ## 当前状态
 
-截至 2026-06-22，正式数据层已经完成：
+截至 2026-06-23，正式数据层已经完成：
 
 - 1,500 份官方/开源技术文档，覆盖 12 个来源。
 - 18,307 个固定窗口 Chunk，全部继承来源、commit、license、语言和领域。
 - BM25 索引与 BGE-M3 multilingual FAISS 索引，均绑定语料 SHA256。
 - 50 条 LLM-assisted Golden Queries 已生成，10 条分层抽检已导入。
-- Golden Queries v2 已生成 150 条 draft query，导出 49 条待复核 review rows；
-  多相关 chunk 标签和独立 `results/v2/` 输出已支持，v2 指标必须复核并重跑后才报告。
+- Golden Queries v2 已生成 150 条 query，49 条 Codex-assisted review rows
+  已导入；多相关 chunk 标签和独立 `results/v2/` 输出已跑完。
 - 正式检索评测已完成：BM25(mixed) NDCG@10=0.1936，BGE-M3 Dense
   NDCG@10=0.4045，等权 Hybrid RRF NDCG@10=0.3407；Weighted Hybrid
   最佳 NDCG@10=0.4019，仍低于 Dense。
 - 生成评测已按最佳检索器 Dense 重跑 RAGAS 三项：faithfulness=0.6651，
   context_precision=0.5700，context_recall=0.4833。
+- v2 检索评测已完成：BM25(mixed) NDCG@10=0.1964，BGE-M3 Dense
+  NDCG@10=0.4295，等权 Hybrid RRF NDCG@10=0.3903；Weighted Hybrid
+  最佳 NDCG@10=0.4338，参数为 dense_weight=1.0、bm25_weight=0.3、
+  rrf_k=20、fetch_multiplier=5。
+- v2 生成评测使用 Weighted Hybrid RRF 重跑 RAGAS 三项：faithfulness=0.6439，
+  context_precision=0.5172，context_recall=0.3684。
 - Python 3.12.13、PyTorch 2.12、Transformers 4.57、FAISS 1.14 已验证。
 - 同一 `sources.lock.yaml` 连续构建，文档和 Chunk 哈希一致。
 
@@ -107,7 +113,11 @@ OMP_NUM_THREADS=1 .venv/bin/python scripts/03_index.py --model bge
 # 6b. v2：独立输出到 results/v2，不覆盖 v1
 .venv/bin/python scripts/05_retrieval_eval.py --benchmark-version v2
 .venv/bin/python scripts/08_retrieval_error_analysis.py --benchmark-version v2 --model bge
-.venv/bin/python scripts/06_generation_eval.py --benchmark-version v2 --chat-model mimo_flash --retriever-mode auto
+.venv/bin/python scripts/06_generation_eval.py \
+  --benchmark-version v2 \
+  --chat-model mimo_flash \
+  --retriever-mode auto \
+  --ragas-max-workers 8
 .venv/bin/python scripts/07_release.py --benchmark-version v2
 ```
 
@@ -130,8 +140,9 @@ v2 查询类型固定为事实型 40、操作型 45、比较型 30、故障排�
 
 ## 简历边界
 
-当前可以据实描述 1,500 份可追溯文档、18,307 个 Chunk、50 条
-Golden Queries、10 条 reviewed 抽检、BM25/BGE-M3/Hybrid 检索评测和
-RAGAS 三项生成评测。不能再声称 NDCG@10=0.86；当前真实 v1 结果中最佳
-检索项为 BGE-M3 Dense NDCG@10=0.4045。Weighted Hybrid RRF 调参后
-NDCG@10=0.4019，接近但仍未超过 Dense，因此生成评测默认使用 Dense。
+当前可以据实描述 1,500 份可追溯文档、18,307 个 Chunk、v1 50 条
+Golden Queries、v2 150 条 Golden Queries、BM25/BGE-M3/Hybrid 检索评测和
+RAGAS 三项生成评测。不能再声称 NDCG@10=0.86 或 0.87；当前真实 v1 结果中
+最佳检索项为 BGE-M3 Dense NDCG@10=0.4045，最新 v2 结果中最佳检索项为
+Weighted Hybrid RRF NDCG@10=0.4338。v2 review 是 Codex-assisted，一旦用于
+简历或正式对外材料，建议再补一次人工抽检。

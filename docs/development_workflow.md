@@ -57,26 +57,32 @@ git push origin main
 
 ## Benchmark Truth
 
-The current formal v1 benchmark truth lives in:
+The current benchmark truth lives in:
 
 - `benchmarks/rag-benchmark/results/retrieval_metrics.json`
 - `benchmarks/rag-benchmark/results/retrieval_error_analysis.json`
 - `benchmarks/rag-benchmark/results/generation_metrics.json`
+- `benchmarks/rag-benchmark/results/v2/retrieval_metrics.json`
+- `benchmarks/rag-benchmark/results/v2/retrieval_error_analysis.json`
+- `benchmarks/rag-benchmark/results/v2/generation_metrics.json`
 - `docs/benchmark_report.md`
 
 Current real metrics:
 
-| Metric | Value |
-|---|---:|
-| BM25(mixed) NDCG@10 | 0.1936 |
-| BGE-M3 Dense NDCG@10 | 0.4045 |
-| Equal Hybrid RRF NDCG@10 | 0.3407 |
-| Weighted Hybrid RRF best NDCG@10 | 0.4019 |
-| RAGAS faithfulness | 0.6651 |
-| RAGAS context_precision | 0.5700 |
-| RAGAS context_recall | 0.4833 |
+| Metric | v1 | v2 |
+|---|---:|---:|
+| Golden Queries | 50 | 150 |
+| Avg relevant chunks/query | 1.00 | 7.95 |
+| BM25(mixed) NDCG@10 | 0.1936 | 0.1964 |
+| BGE-M3 Dense NDCG@10 | 0.4045 | 0.4295 |
+| Equal Hybrid RRF NDCG@10 | 0.3407 | 0.3903 |
+| Weighted Hybrid RRF best NDCG@10 | 0.4019 | 0.4338 |
+| RAGAS faithfulness | 0.6651 | 0.6439 |
+| RAGAS context_precision | 0.5700 | 0.5172 |
+| RAGAS context_recall | 0.4833 | 0.3684 |
 
-Do not claim `NDCG@10=0.86` for the current reproducible v1 benchmark.
+Do not claim `NDCG@10=0.86` or `0.87` for the current reproducible benchmark.
+The latest real result is v2 `Weighted Hybrid RRF NDCG@10=0.4338`.
 
 ## Upstream Sync Rule
 
