@@ -1,6 +1,42 @@
 
 # AGI-assistant：多模态智能体系统
 
+## 仓库导航与开发主线
+
+本仓库是 `wara886/AGI-saber` 的唯一发布主线。后续需要展示到 GitHub 的代码、文档和 benchmark 结果，都以这个 monorepo 为准。
+
+```text
+apps/
+  go-service/            Go 主服务与 HTTP 接口层，当前功能最完整的工程主线
+  python-agent/          Python 本地调试与轻量 Agent baseline
+
+benchmarks/
+  rag-benchmark/         真实语料 RAG Benchmark、检索评测、生成评测与诊断脚本
+
+docs/
+  architecture.md        系统架构说明
+  benchmark_report.md    当前真实 benchmark 结果与边界
+  development_workflow.md 本地开发、上游同步和 GitHub 发布流程
+  development_log.md     公开迭代记录
+```
+
+本地目录职责：
+
+| 本地目录 | 用途 |
+|---|---|
+| `/Users/yuan_dian/AI_project/AGI-saber-agent-platform` | GitHub 发布主仓库，所有公开提交从这里 push |
+| `/Users/yuan_dian/AI_project/AGI-saber-python` | Python 版本地实验区，成熟改动同步到 `apps/python-agent` |
+| `/Users/yuan_dian/AI_project/AGI-saber-python-upstream` | 上游同步镜像，只跟踪外部仓库进度，不作为公开主线 |
+| `/Users/yuan_dian/AI_project/AGI-saber-go` | Go 版开发参考副本，成熟改动同步到 `apps/go-service` |
+
+开发约束：
+
+- 不提交 `.env`、API key、`.venv`、`.cache`、本地索引二进制或私有面试/简历文档。
+- 简历指标以 `benchmarks/rag-benchmark/results/` 和 `docs/benchmark_report.md` 为准。
+- 当前正式 v1 不声称 `NDCG@10=0.86`；真实最佳检索指标是 `BGE-M3 Dense NDCG@10=0.4045`。
+
+---
+
 AGI-assistant 是一个面向个人与企业的多模态智能体系统，融合了检索增强生成（RAG）、三层记忆、知识图谱、沙箱执行与可恢复执行流，支持多轮对话、知识检索、工具调用与复杂推理。系统具备高可用性、可扩展性与工程落地能力。
 
 ## 项目特性

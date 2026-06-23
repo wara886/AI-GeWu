@@ -16,3 +16,8 @@ This public log summarizes the clean repository history and major engineering mi
   - Weighted Hybrid RRF best NDCG@10=0.4019.
   - RAGAS faithfulness=0.6651, context_precision=0.5700, context_recall=0.4833.
 
+## 2026-06-23
+
+- Replaced the root README with the Go service overview requested for the GitHub landing page.
+- Added top-level monorepo navigation to make `apps/go-service`, `apps/python-agent`, `benchmarks/rag-benchmark`, and `docs` visible from the first screen.
+- Documented the development source-of-truth rule: `AGI-saber-agent-platform` is the GitHub publishing line, while `AGI-saber-python`, `AGI-saber-go`, and `AGI-saber-python-upstream` are local experiment or upstream-sync workspaces.
