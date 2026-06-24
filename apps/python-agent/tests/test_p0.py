@@ -127,6 +127,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("r.content ||", html)
         self.assertIn("r.score", html)
         self.assertIn("r.source_path", html)
+        self.assertIn("data.search_results.slice(0, 5)", html)
 
     def test_rag_es_query_boosts_technical_terms_and_source_fields(self):
         from internal.infra.infra import build_rag_search_body, extract_technical_terms
@@ -197,6 +198,42 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(resp.mode, "tool")
         self.assertEqual(resp.tool_call["tool_name"], "get_time")
         self.assertFalse(agent.rag.called)
+
+    def test_rag_generation_context_keeps_near_miss_answer_chunk(self):
+        class FakeInfra:
+            ready = SimpleNamespace(
+                postgresql="connected",
+                elasticsearch="connected",
+                milvus="disconnected",
+            )
+
+            def search_rag_chunks(self, query, top_k):
+                rows = []
+                for i in range(1, 9):
+                    text = f"Sentence Transformers background chunk {i}"
+                    if i == 4:
+                        text = "To create embeddings for queries, use the __encode_queries()__ method."
+                    rows.append({
+                        "pg_id": i,
+                        "content": text,
+                        "score": 100 - i,
+                        "external_chunk_id": f"doc_demo_{i:06d}",
+                        "doc_id": "doc_demo",
+                        "title": "Sentence Transformers",
+                        "source_path": "site/en/embeddings/embed-with-sentence-transform.md",
+                    })
+                return rows
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(top_k=3, rrf_constant_k=60, rag_milvus_dim=1024)
+        engine.inf = FakeInfra()
+        engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_embedding=lambda: False))
+        engine._generate_fn = lambda _system_prompt, user_msg: user_msg
+
+        answer, results = engine.query("使用Sentence Transformers为查询生成嵌入向量时，应该调用哪个方法？")
+
+        self.assertIn("encode_queries", answer)
+        self.assertGreaterEqual(len(results), 4)
 
 
 if __name__ == "__main__":

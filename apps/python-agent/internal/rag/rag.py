@@ -110,6 +110,8 @@ class Engine:
             return "PostgreSQL 未连接，无法查询知识库。", []
 
         top_k = max(1, self.cfg.top_k)
+        context_top_k = max(top_k, 8)
+        candidate_top_k = max(context_top_k * 2, top_k * 4)
 
         # 仅当 Milvus 真实连接且 embedding 真实可用时使用语义路
         milvus_results: List[dict] = []
@@ -118,16 +120,16 @@ class Engine:
                 query_emb = self._llm.embed(question)
                 if query_emb and len(query_emb) == self.cfg.rag_milvus_dim:
                     milvus_results = self.inf.milvus_search_with_scores(
-                        "rag_embeddings", query_emb, top_k * 2
+                        "rag_embeddings", query_emb, candidate_top_k
                     )
             except Exception as e:
                 logger.warning("⚠️  Milvus 语义检索失败: %s", e)
 
         es_results: List[dict] = []
         if self.inf.ready.elasticsearch == "connected":
-            es_results = self.inf.search_rag_chunks(question, top_k * 2)
+            es_results = self.inf.search_rag_chunks(question, candidate_top_k)
 
-        fused = self._rrf_fuse(milvus_results, es_results, top_k)
+        fused = self._rrf_fuse(milvus_results, es_results, context_top_k)
         if not fused:
             return "知识库中未找到相关内容。", []
 

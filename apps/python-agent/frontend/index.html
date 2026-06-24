@@ -994,7 +994,7 @@ function buildReply(data) {
     // RAG sources
     if (hasRAG) {
       bodyHtml += `<div class="rag-sources">`;
-      for (const r of data.search_results.slice(0, 3)) {
+      for (const r of data.search_results.slice(0, 5)) {
         const rawScore = Number(r.score ?? r.similarity ?? 0);
         const score = Number.isFinite(rawScore) ? rawScore.toFixed(4) : '0.0000';
         const preview = (r.content || (r.chunk && r.chunk.content) || '').slice(0, 160);
