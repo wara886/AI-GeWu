@@ -228,6 +228,8 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.es_username = os.environ.get("AGI_ES_USERNAME", c.es_username)
     c.es_password = os.environ.get("AGI_ES_PASSWORD", c.es_password)
     c.kafka_brokers = _env_list("AGI_KAFKA_BROKERS", c.kafka_brokers)
+    c.search_api_key = os.environ.get("AGI_SEARCH_API_KEY", os.environ.get("TAVILY_API_KEY", c.search_api_key))
+    c.search_api_url = os.environ.get("AGI_SEARCH_API_URL", os.environ.get("TAVILY_API_URL", c.search_api_url))
     c.server_port = os.environ.get("AGI_SERVER_PORT", str(c.server_port))
 
     if c.rrf_constant_k <= 0:

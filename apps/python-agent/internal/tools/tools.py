@@ -1,8 +1,11 @@
 # tools — 工具定义与调用（time / weather / search）
 import logging
+import os
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
+
+import requests
 
 logger = logging.getLogger(__name__)
 
@@ -29,16 +32,91 @@ def get_time(_args: Dict[str, str]) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
 
 
-def get_weather(args: Dict[str, str]) -> str:
+def get_weather(args: Dict[str, str], _cfg: Optional[Any] = None) -> str:
     city = args.get("city", "北京")
-    return f"{city} 今天天气晴朗，温度 25°C，风力 3 级。"
+    try:
+        resp = requests.get(
+            f"https://wttr.in/{city}",
+            params={"format": "j1", "lang": "zh"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        current = (data.get("current_condition") or [{}])[0]
+        weather = (current.get("lang_zh") or current.get("weatherDesc") or [{}])[0].get("value", "")
+        temp = current.get("temp_C", "")
+        feels_like = current.get("FeelsLikeC", "")
+        humidity = current.get("humidity", "")
+        wind = current.get("windspeedKmph", "")
+        observed_at = current.get("localObsDateTime", "")
+        return (
+            f"{city} 实时天气：{weather or '未知'}，气温 {temp}°C，体感 {feels_like}°C，"
+            f"湿度 {humidity}%，风速 {wind} km/h。观测时间：{observed_at or '未知'}。"
+        )
+    except Exception as e:
+        logger.warning("实时天气查询失败: %s", e)
+        return f"实时天气查询失败：{e}"
 
 
-def search_web(args: Dict[str, str]) -> str:
+def _resolve_tavily_config(cfg: Optional[Any] = None) -> tuple:
+    api_key = (
+        getattr(cfg, "search_api_key", "")
+        or os.environ.get("AGI_SEARCH_API_KEY", "")
+        or os.environ.get("TAVILY_API_KEY", "")
+    )
+    api_url = (
+        getattr(cfg, "search_api_url", "")
+        or os.environ.get("AGI_SEARCH_API_URL", "")
+        or os.environ.get("TAVILY_API_URL", "")
+        or "https://api.tavily.com/search"
+    )
+    normalized = api_url.rstrip("/")
+    if normalized in {"https://tavily.com", "https://www.tavily.com"}:
+        api_url = "https://api.tavily.com/search"
+    elif normalized == "https://api.tavily.com":
+        api_url = "https://api.tavily.com/search"
+    return api_key, api_url
+
+
+def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
     query = args.get("query", "")
     if not query:
         return "请提供搜索关键词"
-    return f"搜索结果：关于 '{query}' 的相关信息...（模拟搜索）"
+    api_key, api_url = _resolve_tavily_config(cfg)
+    if not api_key:
+        return "Tavily 搜索未配置：请设置 AGI_SEARCH_API_KEY 或 TAVILY_API_KEY。"
+
+    payload = {
+        "query": query,
+        "search_depth": "basic",
+        "include_answer": True,
+        "max_results": int(args.get("max_results", 3) or 3),
+    }
+    try:
+        resp = requests.post(
+            api_url,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=20,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as e:
+        logger.warning("Tavily 搜索失败: %s", e)
+        return f"Tavily 搜索失败：{e}"
+
+    lines = [f"Tavily 搜索结果：{query}"]
+    if data.get("answer"):
+        lines.append(f"摘要：{data['answer']}")
+    for idx, item in enumerate(data.get("results") or [], 1):
+        title = item.get("title") or item.get("url") or f"结果 {idx}"
+        url = item.get("url", "")
+        content = item.get("content", "")
+        lines.append(f"{idx}. {title}\n{url}\n{content}".strip())
+    return "\n\n".join(lines)
 
 
 def rag_search(args: Dict[str, str]) -> str:
@@ -48,20 +126,20 @@ def rag_search(args: Dict[str, str]) -> str:
 
 # ─────────────────────────────── 工具列表 ────────────────────────────────
 
-def default_tools() -> List[Tool]:
+def default_tools(cfg: Optional[Any] = None) -> List[Tool]:
     return [
         Tool(name="get_time", description="获取当前系统时间", params=[], func=get_time),
         Tool(
             name="get_weather",
             description="获取指定城市的天气信息",
             params=[{"name": "city", "type": "string", "description": "城市名称"}],
-            func=get_weather,
+            func=lambda args: get_weather(args, cfg),
         ),
         Tool(
             name="search_web",
             description="执行网络搜索",
             params=[{"name": "query", "type": "string", "description": "搜索关键词"}],
-            func=search_web,
+            func=lambda args: search_web(args, cfg),
         ),
         Tool(
             name="rag_search",

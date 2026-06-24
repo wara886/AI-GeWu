@@ -57,15 +57,23 @@ class Response:
 
 # 工具关键字触发表（与 main 分支保持一致）
 _TOOL_TRIGGERS = [
-    ("时间", "get_time"),
+    ("当前时间", "get_time"),
+    ("现在时间", "get_time"),
+    ("现在几点", "get_time"),
     ("几点", "get_time"),
-    ("现在", "get_time"),
+    ("几号", "get_time"),
+    ("日期", "get_time"),
+    ("时间", "get_time"),
     ("天气", "get_weather"),
+    ("温度", "get_weather"),
     ("搜索", "search_web"),
     ("查找", "search_web"),
+    ("联网", "search_web"),
     ("知识", "rag_search"),
     ("文档", "rag_search"),
 ]
+
+_DIRECT_TOOL_NAMES = {"get_time", "get_weather", "search_web"}
 
 
 class UnifiedAgent:
@@ -77,7 +85,7 @@ class UnifiedAgent:
         self.ltm = LongTerm(cfg, inf)
         self.preference = Preference("default_user", inf)
         self.rag = RAGEngine(cfg, inf, self.llm)
-        self.tool_executor = ToolExecutor(default_tools())
+        self.tool_executor = ToolExecutor(default_tools(cfg))
         self.max_iterations = cfg.max_iterations
         self.max_retries = cfg.max_retries
         self._cancel_event = threading.Event()
@@ -127,6 +135,14 @@ class UnifiedAgent:
                 else:
                     resp.mode = "tool"
                     resp.answer, resp.tool_call = self._run_tool_from_set(query, filtered, mem_prefix, hist_msgs)
+            elif self._need_direct_tool(query):
+                resp.mode = "tool"
+                resp.answer, resp.tool_call = self._run_tool_from_set(
+                    query,
+                    self._direct_tools_map(),
+                    mem_prefix,
+                    hist_msgs,
+                )
             elif opts.use_rag and self.rag.loaded:
                 resp.mode = "rag"
                 resp.answer, resp.search_results = self.rag.query(query)
@@ -208,6 +224,10 @@ class UnifiedAgent:
         q = query.lower()
         return any(trigger in q for trigger, _ in _TOOL_TRIGGERS)
 
+    def _need_direct_tool(self, query: str) -> bool:
+        tool_name = self._detect_tool(query, self.tool_executor._tool_map)
+        return tool_name in _DIRECT_TOOL_NAMES
+
     def _need_rag(self, query: str) -> bool:
         return self.rag.loaded and not self._need_tool(query) and not self._need_react(query)
 
@@ -226,14 +246,30 @@ class UnifiedAgent:
     def _filter_tools(self, names: List[str]) -> Dict[str, Tool]:
         return {n: self.tool_executor._tool_map[n] for n in names if n in self.tool_executor._tool_map}
 
+    def _direct_tools_map(self) -> Dict[str, Tool]:
+        return {
+            name: tool
+            for name, tool in self.tool_executor._tool_map.items()
+            if name in _DIRECT_TOOL_NAMES
+        }
+
     # ── 工具调用 ────────────────────────────────────────────────────────────
 
     def _parse_tool_params(self, tool_name: str, user_input: str) -> Dict[str, str]:
         params: Dict[str, str] = {}
         if tool_name == "get_weather":
-            match = re.search(r"(天气|温度)\s*([^\s,，。？?!！]+)", user_input)
+            match = re.search(r"([A-Za-z\u4e00-\u9fff]{1,30})(?:的)?(?:天气|温度)", user_input)
             if match:
-                params["city"] = match.group(2)
+                city = match.group(1)
+                for noise in ("请问", "帮我查", "帮我看", "查询", "查一下", "看一下", "现在", "当前", "实时", "今天", "今日", "明天"):
+                    city = city.replace(noise, "")
+                params["city"] = city.strip() or "北京"
+            else:
+                match = re.search(r"(?:天气|温度)[^\w\u4e00-\u9fff]{0,4}([A-Za-z\u4e00-\u9fff]{1,30})", user_input)
+                if match:
+                    params["city"] = match.group(1).strip()
+                else:
+                    params["city"] = "北京"
         elif tool_name in {"search_web", "rag_search"}:
             match = re.search(r"(搜索|查找|知识|文档)\s*(.*)", user_input)
             if match and match.group(2).strip():

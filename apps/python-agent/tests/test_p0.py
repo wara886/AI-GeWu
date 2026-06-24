@@ -14,7 +14,9 @@ if FINAL_ROOT not in sys.path:
     sys.path.insert(0, FINAL_ROOT)
 
 from config.config import default_config
+from internal.agent.agent import ChatOptions, UnifiedAgent
 from internal.rag import Engine, TextSplitter
+from internal.tools.tools import ToolExecutor, default_tools
 
 
 class P0BaselineTests(unittest.TestCase):
@@ -145,6 +147,56 @@ class P0BaselineTests(unittest.TestCase):
         inf = Infrastructure.__new__(Infrastructure)
         inf._pg = None
         self.assertIsNone(inf.save_chat_history("user", "hello"))
+
+    def test_explicit_rag_mode_routes_realtime_questions_to_tools_first(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeInfra:
+            def __init__(self):
+                self.saved = []
+                self.events = []
+
+            def save_chat_history(self, role, content):
+                self.saved.append((role, content))
+
+            def publish_event(self, event_type, payload):
+                self.events.append((event_type, payload))
+
+        class FakePreference:
+            def get_all(self):
+                return {}
+
+        class FakeRag:
+            loaded = True
+
+            def __init__(self):
+                self.called = False
+
+            def query(self, question):
+                self.called = True
+                return "RAG should not answer realtime tool questions", []
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = FakeInfra()
+        agent.preference = FakePreference()
+        agent.rag = FakeRag()
+        agent.ltm = SimpleNamespace(items=[])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options(
+            "现在几点？",
+            ChatOptions(use_rag=True, selected_tools=[], explicit=True),
+        )
+
+        self.assertEqual(resp.mode, "tool")
+        self.assertEqual(resp.tool_call["tool_name"], "get_time")
+        self.assertFalse(agent.rag.called)
 
 
 if __name__ == "__main__":
