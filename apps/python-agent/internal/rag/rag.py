@@ -164,29 +164,55 @@ class Engine:
                 return f"id:{pg_id}"
             return f"c:{(item.get('content') or '')[:100]}"
 
+        def _result_row(item: dict, source: str) -> dict:
+            row = {
+                "pg_id": item.get("pg_id"),
+                "content": item.get("content", ""),
+                "score": 0.0,
+                "source": source,
+            }
+            for field in (
+                "external_chunk_id",
+                "doc_id",
+                "title",
+                "source_path",
+                "source_url",
+                "language",
+                "domain",
+            ):
+                if item.get(field):
+                    row[field] = item.get(field)
+            return row
+
+        def _fill_missing_metadata(target: dict, item: dict) -> None:
+            for field in (
+                "external_chunk_id",
+                "doc_id",
+                "title",
+                "source_path",
+                "source_url",
+                "language",
+                "domain",
+            ):
+                if not target.get(field) and item.get(field):
+                    target[field] = item.get(field)
+
         for rank, item in enumerate(milvus_results):
             key = _key(item)
             scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank + 1)
             if key not in merged:
-                merged[key] = {
-                    "pg_id": item.get("pg_id"),
-                    "content": item.get("content", ""),
-                    "score": 0.0,
-                    "source": "milvus",
-                }
+                merged[key] = _result_row(item, "milvus")
+            else:
+                _fill_missing_metadata(merged[key], item)
 
         for rank, item in enumerate(es_results):
             key = _key(item)
             scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank + 1)
             if key not in merged:
-                merged[key] = {
-                    "pg_id": item.get("pg_id"),
-                    "content": item.get("content", ""),
-                    "score": 0.0,
-                    "source": "es",
-                }
+                merged[key] = _result_row(item, "es")
             else:
                 merged[key]["source"] = "hybrid"
+                _fill_missing_metadata(merged[key], item)
 
         for key, item in merged.items():
             item["score"] = scores[key]

@@ -1,5 +1,7 @@
 import os
 import sys
+import json
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -64,6 +66,65 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(app["environment"]["AGI_ES_ADDRESSES"], "http://elasticsearch:9200")
         self.assertEqual(app["environment"]["AGI_MILVUS_HOST"], "milvus")
         self.assertEqual(app["environment"]["AGI_KAFKA_BROKERS"], "kafka:9092")
+
+    def test_benchmark_chunk_import_writes_pg_and_es_without_embedding_by_default(self):
+        from internal.rag.benchmark_import import import_benchmark_chunks
+
+        class FakeInfra:
+            def __init__(self):
+                self.ready = SimpleNamespace(milvus="disconnected")
+                self.saved = []
+                self.indexed = []
+
+            def save_rag_chunk(self, doc_hash, chunk_idx, content, embedding_json, **metadata):
+                self.saved.append((doc_hash, chunk_idx, content, embedding_json, metadata))
+                return 101
+
+            def index_rag_chunk(self, pg_id, content, doc_hash, chunk_idx, **metadata):
+                self.indexed.append((pg_id, content, doc_hash, chunk_idx, metadata))
+
+            def insert_rag_chunks(self, pg_ids, contents, embeddings):
+                raise AssertionError("Milvus insertion should not run without embeddings")
+
+            def publish_event(self, event_type, payload):
+                self.event = (event_type, payload)
+
+        class NoEmbeddingClient:
+            def embed(self, text):
+                raise AssertionError("Embedding should not be called by default")
+
+        row = {
+            "chunk_id": "doc_demo_000000",
+            "doc_id": "doc_demo",
+            "text": "rootCoord.activeStandby.enabled controls coordinator HA.",
+            "title": "Coordinator HA",
+            "source_path": "site/en/reference/coordinator_ha.md",
+            "source_url": "https://example.test/coordinator_ha.md",
+            "language": "en",
+            "domain": "vector-database",
+            "metadata": {"chunk_start": 0, "chunk_end": 64},
+        }
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".jsonl") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            handle.flush()
+            infra = FakeInfra()
+            summary = import_benchmark_chunks(handle.name, infra, llm=NoEmbeddingClient())
+
+        self.assertEqual(summary["chunks_imported"], 1)
+        self.assertEqual(infra.saved[0][0], "doc_demo")
+        self.assertEqual(infra.saved[0][1], 0)
+        self.assertEqual(infra.saved[0][3], "[]")
+        self.assertEqual(infra.saved[0][4]["external_chunk_id"], "doc_demo_000000")
+        self.assertEqual(infra.saved[0][4]["title"], "Coordinator HA")
+        self.assertEqual(infra.indexed[0][0], 101)
+        self.assertEqual(infra.indexed[0][4]["source_path"], "site/en/reference/coordinator_ha.md")
+
+    def test_frontend_renders_flat_rag_results_returned_by_backend(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("r.content ||", html)
+        self.assertIn("r.score", html)
+        self.assertIn("r.source_path", html)
 
 
 if __name__ == "__main__":

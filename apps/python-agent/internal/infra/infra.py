@@ -126,12 +126,28 @@ class Infrastructure:
                 created_at  TIMESTAMP DEFAULT NOW()
             )""",
         ]
+        rag_chunk_alters = [
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS external_chunk_id TEXT",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS doc_id TEXT",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS title TEXT",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS source_path TEXT",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS source_url TEXT",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS language TEXT",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS domain TEXT",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS metadata JSONB",
+            "CREATE UNIQUE INDEX IF NOT EXISTS rag_chunks_external_chunk_id_uidx ON rag_chunks (external_chunk_id)",
+        ]
         with self._pg.cursor() as cur:
             for ddl in ddls:
                 try:
                     cur.execute(ddl)
                 except Exception as e:
                     logger.warning("⚠️  PG 建表失败: %s", e)
+            for ddl in rag_chunk_alters:
+                try:
+                    cur.execute(ddl)
+                except Exception as e:
+                    logger.warning("⚠️  PG rag_chunks 扩展字段初始化失败: %s", e)
         logger.info("✅ PostgreSQL 表结构已初始化")
 
     def save_preference(self, user_id: str, key: str, value: str):
@@ -234,15 +250,67 @@ class Infrastructure:
             logger.warning("⚠️  加载长期记忆失败: %s", e)
             return []
 
-    def save_rag_chunk(self, doc_hash: str, chunk_idx: int, content: str, embedding_json: str) -> int:
+    def save_rag_chunk(
+        self,
+        doc_hash: str,
+        chunk_idx: int,
+        content: str,
+        embedding_json: str,
+        *,
+        external_chunk_id: str = "",
+        doc_id: str = "",
+        title: str = "",
+        source_path: str = "",
+        source_url: str = "",
+        language: str = "",
+        domain: str = "",
+        metadata_json: str = "{}",
+    ) -> int:
         if not self._pg:
             return -1
         try:
             with self._pg.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO rag_chunks (doc_hash, chunk_idx, content, embedding) VALUES (%s, %s, %s, %s) RETURNING id",
-                    (doc_hash, chunk_idx, content, embedding_json),
-                )
+                if external_chunk_id:
+                    cur.execute(
+                        """INSERT INTO rag_chunks (
+                               doc_hash, chunk_idx, content, embedding,
+                               external_chunk_id, doc_id, title, source_path,
+                               source_url, language, domain, metadata
+                           )
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                           ON CONFLICT (external_chunk_id) DO UPDATE SET
+                               doc_hash = EXCLUDED.doc_hash,
+                               chunk_idx = EXCLUDED.chunk_idx,
+                               content = EXCLUDED.content,
+                               embedding = EXCLUDED.embedding,
+                               doc_id = EXCLUDED.doc_id,
+                               title = EXCLUDED.title,
+                               source_path = EXCLUDED.source_path,
+                               source_url = EXCLUDED.source_url,
+                               language = EXCLUDED.language,
+                               domain = EXCLUDED.domain,
+                               metadata = EXCLUDED.metadata
+                           RETURNING id""",
+                        (
+                            doc_hash,
+                            chunk_idx,
+                            content,
+                            embedding_json,
+                            external_chunk_id,
+                            doc_id,
+                            title,
+                            source_path,
+                            source_url,
+                            language,
+                            domain,
+                            metadata_json,
+                        ),
+                    )
+                else:
+                    cur.execute(
+                        "INSERT INTO rag_chunks (doc_hash, chunk_idx, content, embedding) VALUES (%s, %s, %s, %s) RETURNING id",
+                        (doc_hash, chunk_idx, content, embedding_json),
+                    )
                 row = cur.fetchone()
                 return row[0] if row else -1
         except Exception as e:
@@ -268,10 +336,25 @@ class Infrastructure:
         try:
             with self._pg.cursor() as cur:
                 placeholders = ",".join(["%s"] * len(ids))
-                cur.execute(f"SELECT id, content FROM rag_chunks WHERE id IN ({placeholders})", tuple(ids))
+                cur.execute(
+                    f"""SELECT id, content, external_chunk_id, doc_id, title,
+                               source_path, source_url, language, domain
+                        FROM rag_chunks WHERE id IN ({placeholders})""",
+                    tuple(ids),
+                )
                 rows = []
-                for rid, content in cur.fetchall():
-                    rows.append({"id": rid, "content": content})
+                for rid, content, external_chunk_id, doc_id, title, source_path, source_url, language, domain in cur.fetchall():
+                    rows.append({
+                        "id": rid,
+                        "content": content,
+                        "external_chunk_id": external_chunk_id,
+                        "doc_id": doc_id,
+                        "title": title,
+                        "source_path": source_path,
+                        "source_url": source_url,
+                        "language": language,
+                        "domain": domain,
+                    })
                 return rows
         except Exception as e:
             logger.warning("⚠️  加载 RAG chunks 失败: %s", e)
@@ -322,7 +405,21 @@ class Infrastructure:
         resp = self._es.search(index=index, body=json.loads(query_json))
         return json.dumps(resp)
 
-    def index_rag_chunk(self, pg_id: int, content: str, doc_hash: str, chunk_idx: int):
+    def index_rag_chunk(
+        self,
+        pg_id: int,
+        content: str,
+        doc_hash: str,
+        chunk_idx: int,
+        *,
+        external_chunk_id: str = "",
+        doc_id: str = "",
+        title: str = "",
+        source_path: str = "",
+        source_url: str = "",
+        language: str = "",
+        domain: str = "",
+    ):
         if not self._es:
             return
         try:
@@ -333,6 +430,13 @@ class Infrastructure:
                     "content": content,
                     "doc_hash": doc_hash,
                     "chunk_idx": chunk_idx,
+                    "external_chunk_id": external_chunk_id,
+                    "doc_id": doc_id,
+                    "title": title,
+                    "source_path": source_path,
+                    "source_url": source_url,
+                    "language": language,
+                    "domain": domain,
                 }
             )
         except Exception as e:
@@ -351,10 +455,18 @@ class Infrastructure:
             )
             hits = []
             for hit in resp.get("hits", {}).get("hits", []):
+                source = hit.get("_source", {})
                 hits.append({
                     "pg_id": int(hit["_id"]),
-                    "content": hit["_source"]["content"],
+                    "content": source.get("content", ""),
                     "score": hit["_score"],
+                    "external_chunk_id": source.get("external_chunk_id", ""),
+                    "doc_id": source.get("doc_id", ""),
+                    "title": source.get("title", ""),
+                    "source_path": source.get("source_path", ""),
+                    "source_url": source.get("source_url", ""),
+                    "language": source.get("language", ""),
+                    "domain": source.get("domain", ""),
                 })
             return hits
         except Exception as e:

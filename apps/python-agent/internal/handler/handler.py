@@ -164,6 +164,13 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                         "content": r["content"],
                         "score": r["score"],
                         "source": r.get("source", "unknown"),
+                        "external_chunk_id": r.get("external_chunk_id", ""),
+                        "doc_id": r.get("doc_id", ""),
+                        "title": r.get("title", ""),
+                        "source_path": r.get("source_path", ""),
+                        "source_url": r.get("source_url", ""),
+                        "language": r.get("language", ""),
+                        "domain": r.get("domain", ""),
                     }
                     for r in results
                 ],

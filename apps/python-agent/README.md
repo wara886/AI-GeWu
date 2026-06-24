@@ -22,3 +22,26 @@ python main.py
 
 Use environment variables or local config files for real credentials. Do not commit API keys.
 
+## Import Benchmark Knowledge Base
+
+The product UI only searches documents stored in the Python agent runtime.
+Import the formal benchmark chunks before validating the 1,500-document knowledge base through the page:
+
+```bash
+cd apps/python-agent
+python scripts/import_benchmark_chunks.py
+```
+
+By default this imports chunks into PostgreSQL and Elasticsearch only. It does
+not call embedding APIs and does not spend model tokens. To test on a small
+sample first:
+
+```bash
+python scripts/import_benchmark_chunks.py --limit 100
+```
+
+Milvus vector insertion is opt-in because it generates embeddings:
+
+```bash
+python scripts/import_benchmark_chunks.py --with-embeddings
+```
