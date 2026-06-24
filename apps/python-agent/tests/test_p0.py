@@ -139,6 +139,13 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("rootCoord.activeStandby.enabled", serialized)
         self.assertGreater(serialized.count("match_phrase"), 1)
 
+    def test_infrastructure_chat_history_is_safe_when_pg_unavailable(self):
+        from internal.infra.infra import Infrastructure
+
+        inf = Infrastructure.__new__(Infrastructure)
+        inf._pg = None
+        self.assertIsNone(inf.save_chat_history("user", "hello"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -227,6 +227,18 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  快照保存到 PG 失败: %s", e)
 
+    def save_chat_history(self, role: str, content: str):
+        if not self._pg:
+            return
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO chat_history (role, content) VALUES (%s, %s)",
+                    (role, content),
+                )
+        except Exception as e:
+            logger.warning("⚠️  聊天历史保存失败: %s", e)
+
     def list_snapshots(self, limit: int = 50) -> List[dict]:
         if not self._pg:
             return []
