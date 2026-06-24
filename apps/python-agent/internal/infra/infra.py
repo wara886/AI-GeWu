@@ -2,12 +2,63 @@
 # 每个连接失败时优雅降级，不影响应用启动。
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from config.config import APIConfig
 
 logger = logging.getLogger(__name__)
+
+
+def extract_technical_terms(query: str) -> List[str]:
+    """Extract code/API/path-like terms that should dominate technical search."""
+    seen = set()
+    terms: List[str] = []
+    for match in re.findall(r"[A-Za-z][A-Za-z0-9_.:/-]{2,}", query or ""):
+        normalized = match.strip(".,;:!?()[]{}<>\"'")
+        if not normalized or normalized.lower() in seen:
+            continue
+        seen.add(normalized.lower())
+        terms.append(normalized)
+    return terms
+
+
+def build_rag_search_body(query: str, top_k: int) -> Dict:
+    """Build a BM25 query that boosts exact technical terms and source fields."""
+    should = [
+        {
+            "multi_match": {
+                "query": query,
+                "fields": ["content", "title^2", "source_path^2", "domain^1.5"],
+                "type": "best_fields",
+            }
+        },
+        {
+            "match_phrase": {
+                "content": {
+                    "query": query,
+                    "boost": 2.0,
+                }
+            }
+        },
+    ]
+    for term in extract_technical_terms(query):
+        should.extend([
+            {"match_phrase": {"content": {"query": term, "boost": 8.0}}},
+            {"match_phrase": {"title": {"query": term, "boost": 5.0}}},
+            {"match_phrase": {"source_path": {"query": term, "boost": 5.0}}},
+            {"match_phrase": {"domain": {"query": term, "boost": 3.0}}},
+        ])
+    return {
+        "query": {
+            "bool": {
+                "should": should,
+                "minimum_should_match": 1,
+            }
+        },
+        "size": top_k,
+    }
 
 # 尝试导入可选依赖，失败则标记不可用
 try:
@@ -448,10 +499,7 @@ class Infrastructure:
         try:
             resp = self._es.search(
                 index="rag_chunks",
-                body={
-                    "query": {"match": {"content": query}},
-                    "size": top_k,
-                }
+                body=build_rag_search_body(query, top_k),
             )
             hits = []
             for hit in resp.get("hits", {}).get("hits", []):

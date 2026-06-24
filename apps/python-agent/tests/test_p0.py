@@ -126,6 +126,19 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("r.score", html)
         self.assertIn("r.source_path", html)
 
+    def test_rag_es_query_boosts_technical_terms_and_source_fields(self):
+        from internal.infra.infra import build_rag_search_body, extract_technical_terms
+
+        query = "在 Milvus 中 rootCoord.activeStandby.enabled 是什么配置？"
+        self.assertIn("rootCoord.activeStandby.enabled", extract_technical_terms(query))
+
+        body = build_rag_search_body(query, top_k=5)
+        serialized = json.dumps(body, ensure_ascii=False)
+        self.assertIn("source_path", serialized)
+        self.assertIn("title", serialized)
+        self.assertIn("rootCoord.activeStandby.enabled", serialized)
+        self.assertGreater(serialized.count("match_phrase"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
