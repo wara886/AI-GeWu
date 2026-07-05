@@ -40,6 +40,35 @@ def _env_list(name: str, current: List[str]) -> List[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def _env_bool(name: str, current: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return current
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _apply_llm_provider_fallback(c: "APIConfig") -> None:
+    """Reuse known provider env vars when AGI_LLM_* is not explicitly set."""
+    if _has_real_secret(c.llm_api_key):
+        return
+
+    mimo_key = os.environ.get("MIMO_API_KEY", "")
+    if _has_real_secret(mimo_key):
+        c.llm_api_url = os.environ.get("MIMO_BASE_URL", "https://api.xiaomimimo.com/v1").rstrip("/") + "/chat/completions"
+        c.llm_api_key = mimo_key
+        c.llm_model = os.environ.get("MIMO_MODEL", c.llm_model if _has_real_secret(c.llm_model) else "mimo-v2.5")
+        return
+
+    deepseek_key = os.environ.get("DEEPSEEK_API_KEY", "")
+    if _has_real_secret(deepseek_key):
+        c.llm_api_url = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/") + "/chat/completions"
+        c.llm_api_key = deepseek_key
+        c.llm_model = os.environ.get(
+            "DEEPSEEK_MODEL",
+            c.llm_model if _has_real_secret(c.llm_model) else "deepseek-v4-flash",
+        )
+
+
 class APIConfig:
     """整合 Python 版主干能力的运行配置。"""
 
@@ -48,10 +77,15 @@ class APIConfig:
         self.llm_api_url = ""
         self.llm_api_key = ""
         self.llm_model = ""
+        self.llm_provider = ""
         self.temperature = 0.7
         self.embedding_api_url = ""
         self.embedding_api_key = ""
         self.embedding_model = ""
+        self.embedding_provider = ""
+        self.embedding_model_path = ""
+        self.embedding_device = "auto"
+        self.embedding_batch_size = 8
 
         # 基础设施
         self.milvus_host = ""
@@ -66,13 +100,37 @@ class APIConfig:
         self.es_password = ""
         self.kafka_brokers: List[str] = []
         self.kafka_topic = ""
+        self.neo4j_enabled = False
+        self.neo4j_uri = ""
+        self.neo4j_user = ""
+        self.neo4j_password = ""
+        self.neo4j_max_hops = 2
 
         # RAG
+        self.parent_chunk_size = 800
+        self.parent_chunk_overlap = 100
         self.chunk_size = 200
         self.chunk_overlap = 50
         self.top_k = 3
         self.rrf_constant_k = 60
         self.semantic_weight = 0.7
+        self.bm25_weight = 1.0
+        self.kg_weight = 0.3
+        self.rag_fetch_multiplier = 5
+        self.rag_context_top_k = 8
+        self.rag_neighbor_window = 1
+        self.rag_max_context_chars = 12000
+        self.rag_rewrite_enabled = False
+        self.rag_rewrite_num_queries = 3
+        self.rag_rerank_enabled = False
+        self.rag_reranker_provider = "none"
+        self.rag_reranker_model_path = ""
+        self.rag_reranker_device = "auto"
+        self.rag_reranker_batch_size = 4
+        self.rag_reranker_candidate_top_k = 20
+        self.rag_reranker_max_length = 512
+        self.rag_reranker_input_mode = "metadata_context"
+        self.rag_reranker_input_neighbor_window = 1
         self.enable_hybrid_search = False
         self.rag_milvus_dim = 1024
 
@@ -104,7 +162,7 @@ class APIConfig:
         return _has_real_secret(self.llm_api_key)
 
     def is_real_embedding(self) -> bool:
-        return _has_real_secret(self.embedding_api_key)
+        return self.embedding_provider == "local" or _has_real_secret(self.embedding_api_key)
 
     def pg_dsn(self) -> str:
         return f"postgres://{self.pg_user}:{self.pg_password}@{self.pg_host}:{self.pg_port}/{self.pg_database}?sslmode=disable"
@@ -154,6 +212,10 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.embedding_api_url = emb.get("api_url", "")
         c.embedding_api_key = emb.get("api_key", "")
         c.embedding_model = emb.get("model", "")
+        c.embedding_provider = emb.get("provider", "")
+        c.embedding_model_path = emb.get("model_path", "")
+        c.embedding_device = emb.get("device", "auto")
+        c.embedding_batch_size = emb.get("batch_size", 8)
 
     if milvus := data.get("milvus"):
         c.milvus_host = milvus.get("host", "")
@@ -175,12 +237,39 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.kafka_brokers = kafka.get("brokers", [])
         c.kafka_topic = kafka.get("topic", "")
 
+    if neo4j := data.get("neo4j"):
+        c.neo4j_enabled = bool(neo4j.get("enabled", False))
+        c.neo4j_uri = neo4j.get("uri", "")
+        c.neo4j_user = neo4j.get("user", "")
+        c.neo4j_password = neo4j.get("password", "")
+        c.neo4j_max_hops = neo4j.get("max_hops", 2)
+
     if rag := data.get("rag"):
+        c.parent_chunk_size = rag.get("parent_chunk_size", 800)
+        c.parent_chunk_overlap = rag.get("parent_chunk_overlap", 100)
         c.chunk_size = rag.get("chunk_size", 200)
         c.chunk_overlap = rag.get("chunk_overlap", 50)
         c.top_k = rag.get("top_k", 3)
         c.rrf_constant_k = rag.get("rrf_constant_k", 60)
         c.semantic_weight = rag.get("semantic_weight", 0.7)
+        c.bm25_weight = rag.get("bm25_weight", 1.0)
+        c.kg_weight = rag.get("kg_weight", 0.3)
+        c.rag_fetch_multiplier = rag.get("fetch_multiplier", 5)
+        c.rag_context_top_k = rag.get("context_top_k", 8)
+        c.rag_neighbor_window = rag.get("neighbor_window", 1)
+        c.rag_max_context_chars = rag.get("max_context_chars", 12000)
+        rewrite = rag.get("rewrite", {}) or {}
+        c.rag_rewrite_enabled = bool(rewrite.get("enabled", False))
+        c.rag_rewrite_num_queries = rewrite.get("num_queries", 3)
+        c.rag_rerank_enabled = rag.get("rerank_enabled", False)
+        c.rag_reranker_provider = rag.get("reranker_provider", "none")
+        c.rag_reranker_model_path = rag.get("reranker_model_path", "")
+        c.rag_reranker_device = rag.get("reranker_device", "auto")
+        c.rag_reranker_batch_size = rag.get("reranker_batch_size", 4)
+        c.rag_reranker_candidate_top_k = rag.get("reranker_candidate_top_k", 20)
+        c.rag_reranker_max_length = rag.get("reranker_max_length", 512)
+        c.rag_reranker_input_mode = rag.get("reranker_input_mode", "metadata_context")
+        c.rag_reranker_input_neighbor_window = rag.get("reranker_input_neighbor_window", 1)
         c.enable_hybrid_search = rag.get("enable_hybrid_search", False)
         c.rag_milvus_dim = rag.get("rag_milvus_dim", 1024)
 
@@ -213,9 +302,15 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.llm_api_url = os.environ.get("AGI_LLM_API_URL", c.llm_api_url)
     c.llm_api_key = os.environ.get("AGI_LLM_API_KEY", c.llm_api_key)
     c.llm_model = os.environ.get("AGI_LLM_MODEL", c.llm_model)
+    c.llm_provider = os.environ.get("AGI_LLM_PROVIDER", c.llm_provider)
+    _apply_llm_provider_fallback(c)
     c.embedding_api_url = os.environ.get("AGI_EMBEDDING_API_URL", c.embedding_api_url)
     c.embedding_api_key = os.environ.get("AGI_EMBEDDING_API_KEY", c.embedding_api_key)
     c.embedding_model = os.environ.get("AGI_EMBEDDING_MODEL", c.embedding_model)
+    c.embedding_provider = os.environ.get("AGI_EMBEDDING_PROVIDER", c.embedding_provider)
+    c.embedding_model_path = os.environ.get("AGI_EMBEDDING_MODEL_PATH", c.embedding_model_path)
+    c.embedding_device = os.environ.get("AGI_EMBEDDING_DEVICE", c.embedding_device)
+    c.embedding_batch_size = _env_int("AGI_EMBEDDING_BATCH_SIZE", c.embedding_batch_size)
 
     c.milvus_host = os.environ.get("AGI_MILVUS_HOST", c.milvus_host)
     c.milvus_port = _env_int("AGI_MILVUS_PORT", c.milvus_port)
@@ -228,16 +323,84 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.es_username = os.environ.get("AGI_ES_USERNAME", c.es_username)
     c.es_password = os.environ.get("AGI_ES_PASSWORD", c.es_password)
     c.kafka_brokers = _env_list("AGI_KAFKA_BROKERS", c.kafka_brokers)
+    c.neo4j_enabled = _env_bool("AGI_NEO4J_ENABLED", c.neo4j_enabled)
+    c.neo4j_uri = os.environ.get("AGI_NEO4J_URI", c.neo4j_uri)
+    c.neo4j_user = os.environ.get("AGI_NEO4J_USER", c.neo4j_user)
+    c.neo4j_password = os.environ.get("AGI_NEO4J_PASSWORD", c.neo4j_password)
+    c.neo4j_max_hops = _env_int("AGI_NEO4J_MAX_HOPS", c.neo4j_max_hops)
     c.search_api_key = os.environ.get("AGI_SEARCH_API_KEY", os.environ.get("TAVILY_API_KEY", c.search_api_key))
     c.search_api_url = os.environ.get("AGI_SEARCH_API_URL", os.environ.get("TAVILY_API_URL", c.search_api_url))
     c.server_port = os.environ.get("AGI_SERVER_PORT", str(c.server_port))
+    c.rag_rewrite_enabled = _env_bool("AGI_RAG_REWRITE_ENABLED", c.rag_rewrite_enabled)
+    c.rag_rewrite_num_queries = _env_int("AGI_RAG_REWRITE_NUM_QUERIES", c.rag_rewrite_num_queries)
+    c.rag_rerank_enabled = _env_bool("AGI_RAG_RERANK_ENABLED", c.rag_rerank_enabled)
+    c.rag_reranker_provider = os.environ.get("AGI_RAG_RERANKER_PROVIDER", c.rag_reranker_provider)
+    c.rag_reranker_model_path = os.environ.get("AGI_RAG_RERANKER_MODEL_PATH", c.rag_reranker_model_path)
+    c.rag_reranker_device = os.environ.get("AGI_RAG_RERANKER_DEVICE", c.rag_reranker_device)
+    c.rag_reranker_batch_size = _env_int("AGI_RAG_RERANKER_BATCH_SIZE", c.rag_reranker_batch_size)
+    c.rag_reranker_candidate_top_k = _env_int("AGI_RAG_RERANKER_CANDIDATE_TOP_K", c.rag_reranker_candidate_top_k)
+    c.rag_reranker_max_length = _env_int("AGI_RAG_RERANKER_MAX_LENGTH", c.rag_reranker_max_length)
+    c.rag_reranker_input_mode = os.environ.get("AGI_RAG_RERANKER_INPUT_MODE", c.rag_reranker_input_mode)
+    c.rag_reranker_input_neighbor_window = _env_int(
+        "AGI_RAG_RERANKER_INPUT_NEIGHBOR_WINDOW",
+        c.rag_reranker_input_neighbor_window,
+    )
 
     if c.rrf_constant_k <= 0:
         c.rrf_constant_k = 60
+    if c.parent_chunk_size <= 0:
+        c.parent_chunk_size = max(c.chunk_size * 4, 600)
+    if c.parent_chunk_overlap < 0:
+        c.parent_chunk_overlap = max(c.chunk_overlap * 2, 0)
     if c.semantic_weight <= 0:
         c.semantic_weight = 0.7
+    if c.bm25_weight <= 0:
+        c.bm25_weight = 1.0
+    if c.kg_weight <= 0:
+        c.kg_weight = 0.3
+    if c.neo4j_max_hops <= 0:
+        c.neo4j_max_hops = 2
+    if c.neo4j_max_hops > 3:
+        c.neo4j_max_hops = 3
+    if c.rag_fetch_multiplier <= 0:
+        c.rag_fetch_multiplier = 5
+    if c.rag_context_top_k <= 0:
+        c.rag_context_top_k = 8
+    if c.rag_neighbor_window < 0:
+        c.rag_neighbor_window = 1
+    if c.rag_max_context_chars <= 0:
+        c.rag_max_context_chars = 12000
+    c.rag_reranker_provider = (c.rag_reranker_provider or "none").strip().lower()
+    if c.rag_reranker_provider not in {"none", "local"}:
+        c.rag_reranker_provider = "none"
+    c.rag_reranker_device = (c.rag_reranker_device or "auto").strip().lower()
+    if c.rag_reranker_device not in {"auto", "cpu", "mps", "cuda"}:
+        c.rag_reranker_device = "auto"
+    if c.rag_reranker_batch_size <= 0:
+        c.rag_reranker_batch_size = 4
+    if c.rag_reranker_candidate_top_k <= 0:
+        c.rag_reranker_candidate_top_k = 20
+    if c.rag_reranker_max_length <= 0:
+        c.rag_reranker_max_length = 512
+    c.rag_reranker_input_mode = (c.rag_reranker_input_mode or "metadata_context").strip().lower()
+    if c.rag_reranker_input_mode not in {"raw", "metadata_context"}:
+        c.rag_reranker_input_mode = "metadata_context"
+    if c.rag_reranker_input_neighbor_window < 0:
+        c.rag_reranker_input_neighbor_window = 1
     if c.rag_milvus_dim <= 0:
         c.rag_milvus_dim = 1024
+    if c.rag_rewrite_num_queries <= 0:
+        c.rag_rewrite_num_queries = 3
+    if c.embedding_batch_size <= 0:
+        c.embedding_batch_size = 8
+    c.embedding_provider = (c.embedding_provider or "").strip().lower()
+    if not c.embedding_provider:
+        c.embedding_provider = "api" if _has_real_secret(c.embedding_api_key) else "mock"
+    if c.embedding_provider not in {"api", "local", "mock"}:
+        c.embedding_provider = "api" if _has_real_secret(c.embedding_api_key) else "mock"
+    c.embedding_device = (c.embedding_device or "auto").strip().lower()
+    if c.embedding_device not in {"auto", "cpu", "mps", "cuda"}:
+        c.embedding_device = "auto"
     if c.memory_consolidation_similarity <= 0:
         c.memory_consolidation_similarity = 0.80
     if c.memory_consolidation_dedup <= 0:
@@ -250,5 +413,16 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.memory_consolidation_min_import = 0.3
     if c.memory_consolidation_trigger <= 0:
         c.memory_consolidation_trigger = 5
+    c.llm_provider = (c.llm_provider or "").strip()
+    if not c.llm_provider:
+        llm_url = (c.llm_api_url or "").lower()
+        if "xiaomimimo" in llm_url or "mimo" in (c.llm_model or "").lower():
+            c.llm_provider = "mimo"
+        elif "deepseek" in llm_url or "deepseek" in (c.llm_model or "").lower():
+            c.llm_provider = "deepseek"
+        elif _has_real_secret(c.llm_api_key):
+            c.llm_provider = "openai-compatible"
+        else:
+            c.llm_provider = "mock"
 
     return c

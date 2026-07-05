@@ -120,6 +120,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "postgresql": inf.ready.postgresql,
             "elasticsearch": inf.ready.elasticsearch,
             "kafka": inf.ready.kafka,
+            "neo4j": inf.ready.neo4j,
         }
 
     @app.post("/api/chat")
@@ -210,6 +211,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "postgresql": inf.ready.postgresql,
             "elasticsearch": inf.ready.elasticsearch,
             "kafka": inf.ready.kafka,
+            "neo4j": inf.ready.neo4j,
             "llm": cfg.llm_model,
             "embedding": cfg.embedding_model,
         }

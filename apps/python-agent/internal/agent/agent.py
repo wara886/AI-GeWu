@@ -74,6 +74,23 @@ _TOOL_TRIGGERS = [
 ]
 
 _DIRECT_TOOL_NAMES = {"get_time", "get_weather", "search_web"}
+_IDENTITY_PREFERENCE_KEYS = {
+    "AI名称",
+    "AI模型类型",
+    "创造公司",
+    "创建公司",
+    "模型版本",
+    "模型类型",
+    "名称",
+    "知识截止日期",
+    "知识更新截止日期",
+    "上下文长度",
+    "收费模式",
+    "支持功能",
+    "支持上传的文件类型",
+    "实时显示时间功能",
+    "联网搜索",
+}
 
 
 class UnifiedAgent:
@@ -92,6 +109,7 @@ class UnifiedAgent:
         self._memory_lock = threading.Lock()
 
         self.ltm.set_embed_fn(self.llm.embed)
+        self.ltm.set_query_embed_fn(lambda text: self.llm.embed(text, purpose="query"))
         self.rag.set_generate_fn(self._llm_generate)
         self.ltm.load_from_storage()
 
@@ -135,6 +153,9 @@ class UnifiedAgent:
                 else:
                     resp.mode = "tool"
                     resp.answer, resp.tool_call = self._run_tool_from_set(query, filtered, mem_prefix, hist_msgs)
+            elif opts.use_rag and self.rag.loaded:
+                resp.mode = "rag"
+                resp.answer, resp.search_results = self.rag.query(query)
             elif self._need_direct_tool(query):
                 resp.mode = "tool"
                 resp.answer, resp.tool_call = self._run_tool_from_set(
@@ -143,9 +164,6 @@ class UnifiedAgent:
                     mem_prefix,
                     hist_msgs,
                 )
-            elif opts.use_rag and self.rag.loaded:
-                resp.mode = "rag"
-                resp.answer, resp.search_results = self.rag.query(query)
             else:
                 resp.mode = "chat"
                 resp.answer = self._chat_response(mem_prefix, hist_msgs)
@@ -198,7 +216,11 @@ class UnifiedAgent:
 
     def _build_memory_system_prefix(self, query: str = "") -> str:
         parts: List[str] = []
-        prefs = self.preference.get_all()
+        prefs = {
+            key: value
+            for key, value in self.preference.get_all().items()
+            if key not in _IDENTITY_PREFERENCE_KEYS
+        }
         if prefs:
             parts.append(f"用户偏好: {json.dumps(prefs, ensure_ascii=False)}")
         memories = self.ltm.recall(query, self.cfg.long_term_top_k) if query else []
@@ -213,10 +235,19 @@ class UnifiedAgent:
         return msgs
 
     def _chat_response(self, mem_prefix: str, hist_msgs: List[Message]) -> str:
-        system_prompt = "你是一个简洁的AI助手。结合你掌握的用户信息，使回答更个性化。"
+        system_prompt = self._identity_system_prompt() + "\n\n你是一个简洁的AI助手。结合你掌握的用户信息，使回答更个性化。"
         if mem_prefix:
             system_prompt = mem_prefix + "\n\n" + system_prompt
         return self.llm.chat(hist_msgs, system_prompt=system_prompt)
+
+    def _identity_system_prompt(self) -> str:
+        provider = getattr(self.cfg, "llm_provider", "") or "unknown"
+        model = getattr(self.cfg, "llm_model", "") or "unknown"
+        return (
+            f"当前运行模型配置：provider={provider}, model={model}。"
+            "当用户询问你是谁、是否为 mock、由谁提供或当前模型是什么时，"
+            "必须依据当前运行模型配置回答；不要使用用户偏好、长期记忆或历史对话中的模型名称覆盖当前身份。"
+        )
 
     # ── 路由判断 ────────────────────────────────────────────────────────────
 

@@ -72,11 +72,16 @@ class LongTerm:
         self.inf = inf
         self.items: List[Item] = []
         self._embed_fn: Optional[Any] = None
+        self._query_embed_fn: Optional[Any] = None
         self._last_consolidate_ts = 0.0
         self._items_since_last = 0
 
     def set_embed_fn(self, fn):
         self._embed_fn = fn
+        self._query_embed_fn = fn
+
+    def set_query_embed_fn(self, fn):
+        self._query_embed_fn = fn
 
     def load_from_storage(self):
         rows = self.inf.load_long_term_items()
@@ -102,9 +107,9 @@ class LongTerm:
             return []
 
         query_emb = None
-        if self._embed_fn:
+        if self._query_embed_fn:
             try:
-                query_emb = self._embed_fn(query)
+                query_emb = self._query_embed_fn(query)
             except Exception as e:
                 logger.warning("⚠️  查询向量化失败: %s", e)
                 query_emb = None

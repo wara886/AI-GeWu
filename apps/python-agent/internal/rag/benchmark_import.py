@@ -101,6 +101,8 @@ def import_benchmark_chunks(
             source_url=str(chunk.get("source_url") or ""),
             language=str(chunk.get("language") or ""),
             domain=str(chunk.get("domain") or ""),
+            parent_content=str(chunk.get("parent_text") or chunk.get("parent_content") or ""),
+            parent_chunk_idx=chunk.get("parent_chunk_idx"),
             metadata_json=metadata_json,
         )
         if pg_id <= 0:
