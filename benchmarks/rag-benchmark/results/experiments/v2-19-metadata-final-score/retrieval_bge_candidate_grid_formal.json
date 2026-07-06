@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "rows": [
+    {
+      "params": {
+        "neighbor_window": 2,
+        "candidate_max_n": 200,
+        "rerank_top_n": 50,
+        "rerank_input_mode": "raw",
+        "rerank_final_score_mode": "rerank_candidate_group_z",
+        "rerank_candidate_score_weight": 0.1,
+        "rerank_group_score_mode": "doc",
+        "rerank_group_score_weight": 1.1,
+        "rerank_group_score_top_n": 2,
+        "rerank_metadata_score_weight": 0.8,
+        "metadata_boost_enabled": true,
+        "metadata_weight": 0.75
+      },
+      "summary": {
+        "doc_hit_rate@1": 0.8866666666666667,
+        "doc_hit_rate@10": 0.9933333333333333,
+        "doc_hit_rate@3": 0.9333333333333333,
+        "doc_hit_rate@5": 0.9466666666666667,
+        "doc_recall@1": 0.5232538951244834,
+        "doc_recall@10": 0.6877275537099068,
+        "doc_recall@3": 0.5831893448599332,
+        "doc_recall@5": 0.6112687099392982,
+        "hit_rate@1": 0.86,
+        "hit_rate@10": 0.98,
+        "hit_rate@3": 0.9266666666666666,
+        "hit_rate@5": 0.94,
+        "mrr": 0.8989591672417759,
+        "ndcg@10": 0.7245549517336562,
+        "ndcg@3": 0.7218569855877058,
+        "ndcg@5": 0.7170625933899707,
+        "recall@1": 0.16785067903808648,
+        "recall@10": 0.6479637700583321,
+        "recall@3": 0.3662350517646654,
+        "recall@5": 0.49825947566390427,
+        "method": "Rerank(DocWindow(MetadataFusion(Hybrid(bge-m3+BM25,RRF_k=10,fetch_x=5,dense_w=1,bm25_w=0.3)+metadata,k=10,mw=0.75),w2,max200)+bge-reranker-v2-m3,top50,final=rerank_candidate_group_z,cw=0.1,group=doc,gw=1.1,gtop2,mw=0.8)"
+      },
+      "candidate_ceiling": {
+        "candidate_doc_hit@100": 1.0,
+        "candidate_hit@100": 1.0,
+        "candidate_recall@100": 0.9206484451221293,
+        "oracle_ndcg@10": 0.9415939878039965
+      },
+      "runtime": {
+        "cache": {
+          "path": "data/rerank_cache/v2/bge_reranker_v2_m3.jsonl",
+          "hits": 30000,
+          "misses": 0,
+          "writes": 0,
+          "requests": 30000
+        }
+      }
+    }
+  ],
+  "best": {
+    "params": {
+      "neighbor_window": 2,
+      "candidate_max_n": 200,
+      "rerank_top_n": 50,
+      "rerank_input_mode": "raw",
+      "rerank_final_score_mode": "rerank_candidate_group_z",
+      "rerank_candidate_score_weight": 0.1,
+      "rerank_group_score_mode": "doc",
+      "rerank_group_score_weight": 1.1,
+      "rerank_group_score_top_n": 2,
+      "rerank_metadata_score_weight": 0.8,
+      "metadata_boost_enabled": true,
+      "metadata_weight": 0.75
+    },
+    "summary": {
+      "doc_hit_rate@1": 0.8866666666666667,
+      "doc_hit_rate@10": 0.9933333333333333,
+      "doc_hit_rate@3": 0.9333333333333333,
+      "doc_hit_rate@5": 0.9466666666666667,
+      "doc_recall@1": 0.5232538951244834,
+      "doc_recall@10": 0.6877275537099068,
+      "doc_recall@3": 0.5831893448599332,
+      "doc_recall@5": 0.6112687099392982,
+      "hit_rate@1": 0.86,
+      "hit_rate@10": 0.98,
+      "hit_rate@3": 0.9266666666666666,
+      "hit_rate@5": 0.94,
+      "mrr": 0.8989591672417759,
+      "ndcg@10": 0.7245549517336562,
+      "ndcg@3": 0.7218569855877058,
+      "ndcg@5": 0.7170625933899707,
+      "recall@1": 0.16785067903808648,
+      "recall@10": 0.6479637700583321,
+      "recall@3": 0.3662350517646654,
+      "recall@5": 0.49825947566390427,
+      "method": "Rerank(DocWindow(MetadataFusion(Hybrid(bge-m3+BM25,RRF_k=10,fetch_x=5,dense_w=1,bm25_w=0.3)+metadata,k=10,mw=0.75),w2,max200)+bge-reranker-v2-m3,top50,final=rerank_candidate_group_z,cw=0.1,group=doc,gw=1.1,gtop2,mw=0.8)"
+    },
+    "candidate_ceiling": {
+      "candidate_doc_hit@100": 1.0,
+      "candidate_hit@100": 1.0,
+      "candidate_recall@100": 0.9206484451221293,
+      "oracle_ndcg@10": 0.9415939878039965
+    },
+    "runtime": {
+      "cache": {
+        "path": "data/rerank_cache/v2/bge_reranker_v2_m3.jsonl",
+        "hits": 30000,
+        "misses": 0,
+        "writes": 0,
+        "requests": 30000
+      }
+    }
+  }
+}

@@ -6,6 +6,17 @@ from collections import defaultdict
 from typing import Dict, List, Sequence
 
 
+AUXILIARY_SCORE_FIELDS = (
+    "scores",
+    "metadata_score",
+    "fusion_sources",
+    "base_score",
+    "rrf_score",
+    "dense_score",
+    "bm25_score",
+)
+
+
 def _chunk_sort_key(chunk: Dict) -> tuple[int, str]:
     metadata = chunk.get("metadata") or {}
     return (
@@ -97,6 +108,12 @@ class CandidateWindowRetriever:
                 "candidate_source_chunk_id": source.get("chunk_id"),
                 "candidate_source_rank": source_rank,
             })
+            for field_name in AUXILIARY_SCORE_FIELDS:
+                value = candidate.get(field_name)
+                if value is None and source_kind == "doc_window":
+                    value = source.get(field_name)
+                if value is not None:
+                    row[field_name] = value
             expanded.append(row)
 
         for source_rank, result in enumerate(base_results, start=1):

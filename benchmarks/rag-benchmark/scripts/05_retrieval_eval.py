@@ -137,6 +137,30 @@ def _limit_rewrite_queries(queries, limit: int):
     return list(queries)[:int(limit)]
 
 
+def _parse_float_list(value: str) -> list[float] | None:
+    if not value:
+        return None
+    values = []
+    for item in str(value).split(","):
+        item = item.strip()
+        if not item:
+            continue
+        values.append(float(item))
+    return values or None
+
+
+def _parse_int_list(value: str) -> list[int] | None:
+    if not value:
+        return None
+    values = []
+    for item in str(value).split(","):
+        item = item.strip()
+        if not item:
+            continue
+        values.append(int(item))
+    return values or None
+
+
 def _rewrite_only_summary(
     *,
     queries_total: int,
@@ -210,11 +234,52 @@ def main() -> None:
     )
     parser.add_argument("--rerank-score-cache")
     parser.add_argument("--rerank-cache-readonly", action="store_true")
+    parser.add_argument(
+        "--rerank-final-score-mode",
+        choices=["rerank", "rerank_candidate_z", "rerank_candidate_group_z"],
+        default="rerank",
+    )
+    parser.add_argument("--rerank-candidate-score-weight", type=float, default=0.0)
+    parser.add_argument(
+        "--rerank-group-score-mode",
+        choices=["doc", "parent", "section"],
+        default="doc",
+    )
+    parser.add_argument("--rerank-group-score-weight", type=float, default=0.0)
+    parser.add_argument("--rerank-group-score-top-n", type=int, default=2)
+    parser.add_argument("--rerank-metadata-score-weight", type=float, default=0.0)
+    parser.add_argument(
+        "--rerank-metadata-score-weights",
+        default="",
+        help="Comma-separated metadata-score fusion weights for --candidate-grid.",
+    )
+    parser.add_argument(
+        "--rerank-group-score-weights",
+        default="",
+        help="Comma-separated group fusion weights for --candidate-grid.",
+    )
+    parser.add_argument(
+        "--rerank-group-score-top-ns",
+        default="",
+        help="Comma-separated group aggregate topN values for --candidate-grid.",
+    )
+    parser.add_argument(
+        "--rerank-candidate-score-weights",
+        default="",
+        help="Comma-separated fusion weights for --candidate-grid.",
+    )
     parser.add_argument("--reuse-weighted-grid", action="store_true")
     parser.add_argument("--candidate-grid", action="store_true")
     parser.add_argument("--enable-query-rewrite", action="store_true")
     parser.add_argument("--enable-query-variants", action="store_true")
     parser.add_argument("--enable-query-routes", action="store_true")
+    parser.add_argument("--enable-metadata-boost", action="store_true")
+    parser.add_argument("--metadata-boost-weight", type=float, default=0.6)
+    parser.add_argument(
+        "--metadata-boost-weights",
+        default="",
+        help="Comma-separated metadata fusion weights for --candidate-grid.",
+    )
     parser.add_argument("--rewrite-only", action="store_true")
     parser.add_argument("--query-rewrite-cache")
     parser.add_argument("--query-rewrite-limit", type=int, default=0)
@@ -223,6 +288,8 @@ def main() -> None:
     parser.add_argument("--rewrite-chat-model", default="mimo_flash")
     parser.add_argument("--max-query-rewrites", type=int, default=2)
     parser.add_argument("--max-query-variants", type=int, default=3)
+    parser.add_argument("--rewrite-original-weight", type=float, default=1.0)
+    parser.add_argument("--rewrite-expansion-weight", type=float, default=1.0)
     parser.add_argument(
         "--candidate-context-mode",
         choices=["topk", "doc_window"],
@@ -230,6 +297,21 @@ def main() -> None:
     )
     parser.add_argument("--candidate-neighbor-window", type=int, default=1)
     parser.add_argument("--candidate-max-n", type=int, default=100)
+    parser.add_argument(
+        "--candidate-grid-neighbor-windows",
+        default="",
+        help="Comma-separated neighbor windows for --candidate-grid.",
+    )
+    parser.add_argument(
+        "--candidate-grid-max-ns",
+        default="",
+        help="Comma-separated candidate max values for --candidate-grid.",
+    )
+    parser.add_argument(
+        "--candidate-grid-rerank-top-ns",
+        default="",
+        help="Comma-separated rerank topN values for --candidate-grid.",
+    )
     args = parser.parse_args()
 
     config = load_config()
@@ -249,6 +331,22 @@ def main() -> None:
         resolve_project_path(root, args.rerank_score_cache)
         if args.rerank_score_cache
         else None
+    )
+    rerank_candidate_score_weights = _parse_float_list(
+        args.rerank_candidate_score_weights
+    )
+    rerank_group_score_weights = _parse_float_list(args.rerank_group_score_weights)
+    rerank_group_score_top_ns = _parse_int_list(args.rerank_group_score_top_ns)
+    rerank_metadata_score_weights = _parse_float_list(
+        args.rerank_metadata_score_weights
+    )
+    metadata_boost_weights = _parse_float_list(args.metadata_boost_weights)
+    candidate_grid_neighbor_windows = (
+        _parse_int_list(args.candidate_grid_neighbor_windows) or [1, 2, 3]
+    )
+    candidate_grid_max_ns = _parse_int_list(args.candidate_grid_max_ns) or [100, 150, 200]
+    candidate_grid_rerank_top_ns = (
+        _parse_int_list(args.candidate_grid_rerank_top_ns) or [50, 75, 100]
     )
 
     validate_release(
@@ -438,6 +536,16 @@ def main() -> None:
             candidate_context_mode=args.candidate_context_mode,
             candidate_neighbor_window=args.candidate_neighbor_window,
             candidate_max_n=args.candidate_max_n,
+            enable_metadata_boost=args.enable_metadata_boost,
+            metadata_weight=args.metadata_boost_weight,
+            rerank_final_score_mode=args.rerank_final_score_mode,
+            rerank_candidate_score_weight=args.rerank_candidate_score_weight,
+            rerank_group_score_mode=args.rerank_group_score_mode,
+            rerank_group_score_weight=args.rerank_group_score_weight,
+            rerank_group_score_top_n=args.rerank_group_score_top_n,
+            rerank_metadata_score_weight=args.rerank_metadata_score_weight,
+            rewrite_original_weight=args.rewrite_original_weight,
+            rewrite_expansion_weight=args.rewrite_expansion_weight,
         )
         write_artifact_manifest(
             output_path,
@@ -451,6 +559,12 @@ def main() -> None:
                 "reranker": args.reranker,
                 "rerank_top_n": args.rerank_top_n if reranker is not None else None,
                 "rerank_input_mode": args.rerank_input_mode,
+                "rerank_final_score_mode": args.rerank_final_score_mode,
+                "rerank_candidate_score_weight": args.rerank_candidate_score_weight,
+                "rerank_group_score_mode": args.rerank_group_score_mode,
+                "rerank_group_score_weight": args.rerank_group_score_weight,
+                "rerank_group_score_top_n": args.rerank_group_score_top_n,
+                "rerank_metadata_score_weight": args.rerank_metadata_score_weight,
                 "rerank_score_cache": _relative_to_root(root, rerank_score_cache)
                 if rerank_score_cache
                 else None,
@@ -463,9 +577,13 @@ def main() -> None:
                 "query_variants_count": len(query_variants or {}),
                 "query_routes_enabled": bool(args.enable_query_routes),
                 "query_expansions_count": len(query_expansions or {}),
+                "rewrite_original_weight": args.rewrite_original_weight,
+                "rewrite_expansion_weight": args.rewrite_expansion_weight,
                 "candidate_context_mode": args.candidate_context_mode,
                 "candidate_neighbor_window": args.candidate_neighbor_window,
                 "candidate_max_n": args.candidate_max_n,
+                "metadata_boost_enabled": bool(args.enable_metadata_boost),
+                "metadata_boost_weight": args.metadata_boost_weight,
             },
         )
         all_results[name] = result["summary"]
@@ -480,12 +598,25 @@ def main() -> None:
                 config=config,
                 weighted_hybrid_params=best_weighted_params,
                 reranker=reranker,
-                neighbor_windows=[1, 2, 3],
-                candidate_max_ns=[100, 150, 200],
-                rerank_top_ns=[50, 75, 100],
+                neighbor_windows=candidate_grid_neighbor_windows,
+                candidate_max_ns=candidate_grid_max_ns,
+                rerank_top_ns=candidate_grid_rerank_top_ns,
                 rerank_score_cache=str(rerank_score_cache) if rerank_score_cache else None,
                 rerank_cache_readonly=args.rerank_cache_readonly,
                 rerank_input_mode=args.rerank_input_mode,
+                rerank_final_score_mode=args.rerank_final_score_mode,
+                rerank_candidate_score_weight=args.rerank_candidate_score_weight,
+                rerank_candidate_score_weights=rerank_candidate_score_weights,
+                rerank_group_score_mode=args.rerank_group_score_mode,
+                rerank_group_score_weight=args.rerank_group_score_weight,
+                rerank_group_score_weights=rerank_group_score_weights,
+                rerank_group_score_top_n=args.rerank_group_score_top_n,
+                rerank_group_score_top_ns=rerank_group_score_top_ns,
+                rerank_metadata_score_weight=args.rerank_metadata_score_weight,
+                rerank_metadata_score_weights=rerank_metadata_score_weights,
+                enable_metadata_boost=args.enable_metadata_boost,
+                metadata_weight=args.metadata_boost_weight,
+                metadata_weights=metadata_boost_weights,
             )
             candidate_grid_path.write_text(
                 json.dumps(candidate_grid_result, ensure_ascii=False, indent=2) + "\n",
@@ -501,6 +632,22 @@ def main() -> None:
                     "model": name,
                     "reranker": args.reranker,
                     "rerank_input_mode": args.rerank_input_mode,
+                    "rerank_final_score_mode": args.rerank_final_score_mode,
+                    "rerank_candidate_score_weight": args.rerank_candidate_score_weight,
+                    "rerank_candidate_score_weights": rerank_candidate_score_weights,
+                    "rerank_group_score_mode": args.rerank_group_score_mode,
+                    "rerank_group_score_weight": args.rerank_group_score_weight,
+                    "rerank_group_score_weights": rerank_group_score_weights,
+                    "rerank_group_score_top_n": args.rerank_group_score_top_n,
+                    "rerank_group_score_top_ns": rerank_group_score_top_ns,
+                    "rerank_metadata_score_weight": args.rerank_metadata_score_weight,
+                    "rerank_metadata_score_weights": rerank_metadata_score_weights,
+                    "metadata_boost_enabled": bool(args.enable_metadata_boost),
+                    "metadata_boost_weight": args.metadata_boost_weight,
+                    "metadata_boost_weights": metadata_boost_weights,
+                    "neighbor_windows": candidate_grid_neighbor_windows,
+                    "candidate_max_ns": candidate_grid_max_ns,
+                    "rerank_top_ns": candidate_grid_rerank_top_ns,
                 },
             )
             if candidate_grid_result.get("best"):
@@ -557,6 +704,12 @@ def main() -> None:
             "name": args.reranker,
             "rerank_top_n": args.rerank_top_n if reranker is not None else None,
             "rerank_input_mode": args.rerank_input_mode,
+            "rerank_final_score_mode": args.rerank_final_score_mode,
+            "rerank_candidate_score_weight": args.rerank_candidate_score_weight,
+            "rerank_group_score_mode": args.rerank_group_score_mode,
+            "rerank_group_score_weight": args.rerank_group_score_weight,
+            "rerank_group_score_top_n": args.rerank_group_score_top_n,
+            "rerank_metadata_score_weight": args.rerank_metadata_score_weight,
             "score_cache": _relative_to_root(root, rerank_score_cache)
             if rerank_score_cache
             else None,
@@ -577,6 +730,8 @@ def main() -> None:
             "force_empty": args.force_rewrite_empty,
             "cache_readonly": args.query_rewrite_cache_readonly,
             "cache_summary": rewrite_summary,
+            "original_weight": args.rewrite_original_weight,
+            "expansion_weight": args.rewrite_expansion_weight,
         },
         "query_variants": {
             "enabled": bool(args.enable_query_variants),
@@ -587,6 +742,18 @@ def main() -> None:
         },
         "candidate_grid": {
             "enabled": bool(args.candidate_grid),
+            "neighbor_windows": candidate_grid_neighbor_windows,
+            "candidate_max_ns": candidate_grid_max_ns,
+            "rerank_top_ns": candidate_grid_rerank_top_ns,
+            "rerank_candidate_score_weights": rerank_candidate_score_weights,
+            "rerank_group_score_weights": rerank_group_score_weights,
+            "rerank_group_score_top_ns": rerank_group_score_top_ns,
+            "rerank_metadata_score_weights": rerank_metadata_score_weights,
+            "metadata_boost_weights": metadata_boost_weights,
+        },
+        "metadata_boost": {
+            "enabled": bool(args.enable_metadata_boost),
+            "weight": args.metadata_boost_weight,
         },
     }
     combined_path = results_dir / "retrieval_metrics.json"
