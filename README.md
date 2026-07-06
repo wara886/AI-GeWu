@@ -104,11 +104,27 @@ The current formal baseline must not be described as `NDCG@10=0.86` or `0.87`. T
 baseline is `Weighted Hybrid RRF NDCG@10=0.4338` with best params
 `dense_weight=1.0`, `bm25_weight=0.3`, `rrf_k=20`, `fetch_multiplier=5`.
 
-Latest retrieval-only experiment:
+Latest retrieval-only experiments:
 
 | Experiment | Best retriever | NDCG@10 | Recall@10 | Note |
 |---|---|---:|---:|---|
+| v2.1 | Weighted Hybrid + BGE reranker | 0.5901 | 0.5009 | Retrieval-only, provisional generation/RAGAS was run separately |
 | v2.2 | Weighted Hybrid + doc-window + BGE reranker | 0.6120 | 0.5275 | Retrieval-only, generation not rerun |
+| v2.3 | Candidate grid best: Weighted Hybrid + doc-window + BGE reranker | 0.6163 | 0.5310 | Retrieval-only, generation/RAGAS not rerun |
+
+Metric interpretation:
+
+| Metric | Meaning | Current v2.3 reading |
+|---|---|---|
+| Hit@10 | Top 10 contains at least one relevant chunk. | 0.9133, so most queries find some evidence. |
+| Recall@10 | Share of all graded relevant chunks recovered in top 10. | 0.5310, so evidence coverage remains the main gap. |
+| NDCG@10 | Ranking quality with graded relevance and position discount. | 0.6163, improved but not close to 0.86. |
+
+The current bottleneck is candidate acquisition. v2.3 candidate-grid analysis shows that wider
+neighbor windows and larger rerank pools produce only a small gain over v2.2. Low-ceiling failures
+are concentrated in procedural, document-origin, and English-document queries. The next benchmark
+work should focus on query rewrite/translation, heading-aware parent sections, and procedural
+multi-search routes before claiming higher NDCG/Recall levels.
 
 ## Run The Python Agent
 
