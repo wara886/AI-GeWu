@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -69,6 +70,11 @@ class Engine:
         # 复用 agent 注入的 LLM 客户端，避免重复实例
         self._llm = llm if llm is not None else LLMClient(cfg)
         self._reranker: Optional[LocalCrossEncoderReranker] = None
+        self._executor = ThreadPoolExecutor(
+            max_workers=max(2, int(getattr(cfg, "rag_worker_threads", 6) or 6)),
+            thread_name_prefix="rag",
+        )
+        self._recent_upload_doc_ids: List[str] = []
         self.kg = KGStore(inf, cfg, self._llm_for_aux)
         self._check_existing_chunks()
 
@@ -110,6 +116,7 @@ class Engine:
         valid_contents: List[str] = []
         valid_embeddings: List[List[float]] = []
         doc_hash = hashlib.sha256(doc.encode("utf-8")).hexdigest()[:16]
+        self._remember_upload_doc(doc_hash)
         indexed_rows: List[dict] = []
         for i, chunk in enumerate(chunks):
             external_chunk_id = f"{doc_hash}_{i:06d}"
@@ -178,6 +185,14 @@ class Engine:
         }))
         return len(chunks)
 
+    def _remember_upload_doc(self, doc_id: str) -> None:
+        doc_id = str(doc_id or "").strip()
+        if not doc_id:
+            return
+        self._recent_upload_doc_ids = [doc_id] + [item for item in self._recent_upload_doc_ids if item != doc_id]
+        limit = max(1, int(getattr(self.cfg, "rag_upload_boost_recent_docs", 3) or 3))
+        self._recent_upload_doc_ids = self._recent_upload_doc_ids[:limit]
+
     # ── 检索 ────────────────────────────────────────────────────────────────
 
     def query(self, question: str) -> Tuple[str, List[dict]]:
@@ -191,6 +206,7 @@ class Engine:
 
         queries = self._rewrite_queries(question)
         fused_candidates = self._search_multi(queries, candidate_top_k)
+        fused_candidates = self._apply_upload_boost(question, fused_candidates, candidate_top_k)
         expanded_top_k = context_top_k
         if getattr(self.cfg, "rag_rerank_enabled", False):
             expanded_top_k = max(
@@ -212,9 +228,32 @@ class Engine:
                 "不要编造信息。如果上下文不足以回答，请说明。"
             )
             user_msg = f"上下文：\n{context}\n\n问题：{question}"
-            return self._generate_fn(system_prompt, user_msg), fused
+            answer = self._generate_with_timeout(system_prompt, user_msg, context)
+            return answer, fused
 
         return f"【知识库检索结果】\n{context}", fused
+
+    def _generate_with_timeout(self, system_prompt: str, user_msg: str, context: str) -> str:
+        if not self._generate_fn:
+            return f"【知识库检索结果】\n{context}"
+        if not hasattr(self, "_executor"):
+            return self._generate_fn(system_prompt, user_msg)
+        timeout = max(1, int(getattr(self.cfg, "rag_generation_timeout_ms", 20000) or 20000)) / 1000.0
+        future = self._executor.submit(self._generate_fn, system_prompt, user_msg)
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError:
+            logger.warning("⚠️  RAG 生成超时，返回检索上下文兜底")
+            return self._context_fallback_answer(context)
+        except Exception as e:
+            logger.warning("⚠️  RAG 生成失败，返回检索上下文兜底: %s", e)
+            return self._context_fallback_answer(context)
+
+    def _context_fallback_answer(self, context: str) -> str:
+        max_chars = max(200, int(getattr(self.cfg, "rag_generation_fallback_max_chars", 2400) or 2400))
+        trimmed = (context or "").strip()[:max_chars]
+        suffix = "\n\n（生成模型响应超时或失败，已先返回检索到的知识库上下文。）"
+        return f"【知识库检索结果】\n{trimmed}{suffix}"
 
     def _search_multi(self, queries: List[str], top_k: int) -> List[dict]:
         merged: Dict[str, dict] = {}
@@ -238,27 +277,54 @@ class Engine:
         return out[:top_k]
 
     def _search_one(self, query: str, top_k: int) -> List[dict]:
-        milvus_results: List[dict] = []
-        if self.inf.ready.milvus == "connected" and self._llm.cfg.is_real_embedding():
-            try:
-                query_emb = self._llm.embed(query, purpose="query")
-                if query_emb and len(query_emb) == self.cfg.rag_milvus_dim:
-                    milvus_results = self.inf.milvus_search_with_scores(
-                        "rag_embeddings", query_emb, top_k
-                    )
-            except Exception as e:
-                logger.warning("⚠️  Milvus 语义检索失败: %s", e)
-
-        es_results: List[dict] = []
-        if self.inf.ready.elasticsearch == "connected":
-            es_results = self.inf.search_rag_chunks(query, top_k)
-
-        kg_results: List[dict] = []
-        kg = getattr(self, "kg", None)
-        if kg is not None and kg.available():
-            kg_results = self.kg.search(query, top_k)
+        if getattr(self.cfg, "rag_parallel_search_enabled", True) and hasattr(self, "_executor"):
+            milvus_results, es_results, kg_results = self._search_one_parallel(query, top_k)
+        else:
+            milvus_results = self._search_milvus(query, top_k)
+            es_results = self._search_es(query, top_k)
+            kg_results = self._search_kg(query, top_k)
 
         return self._rrf_fuse(milvus_results, es_results, top_k=top_k, kg_results=kg_results)
+
+    def _search_one_parallel(self, query: str, top_k: int) -> Tuple[List[dict], List[dict], List[dict]]:
+        timeout = max(1, int(getattr(self.cfg, "rag_search_timeout_ms", 12000) or 12000)) / 1000.0
+        kg_timeout = max(1, int(getattr(self.cfg, "kg_search_timeout_ms", 2000) or 2000)) / 1000.0
+        tasks = {
+            "milvus": self._executor.submit(self._search_milvus, query, top_k),
+            "es": self._executor.submit(self._search_es, query, top_k),
+            "kg": self._executor.submit(self._search_kg, query, top_k),
+        }
+        results: Dict[str, List[dict]] = {"milvus": [], "es": [], "kg": []}
+        for name, future in tasks.items():
+            try:
+                results[name] = future.result(timeout=kg_timeout if name == "kg" else timeout)
+            except TimeoutError:
+                logger.warning("⚠️  %s 检索超时，跳过该路召回", name)
+            except Exception as e:
+                logger.warning("⚠️  %s 检索失败，跳过该路召回: %s", name, e)
+        return results["milvus"], results["es"], results["kg"]
+
+    def _search_milvus(self, query: str, top_k: int) -> List[dict]:
+        if self.inf.ready.milvus != "connected" or not self._llm.cfg.is_real_embedding():
+            return []
+        try:
+            query_emb = self._llm.embed(query, purpose="query")
+            if query_emb and len(query_emb) == self.cfg.rag_milvus_dim:
+                return self.inf.milvus_search_with_scores("rag_embeddings", query_emb, top_k)
+        except Exception as e:
+            logger.warning("⚠️  Milvus 语义检索失败: %s", e)
+        return []
+
+    def _search_es(self, query: str, top_k: int) -> List[dict]:
+        if self.inf.ready.elasticsearch != "connected":
+            return []
+        return self.inf.search_rag_chunks(query, top_k)
+
+    def _search_kg(self, query: str, top_k: int) -> List[dict]:
+        kg = getattr(self, "kg", None)
+        if kg is None or not kg.available():
+            return []
+        return kg.search(query, top_k)
 
     def _rrf_fuse(
         self,
@@ -386,16 +452,88 @@ class Engine:
                 "保留关键 API、配置项、错误码、类名和英文术语。只输出 JSON。\n\n"
                 f"问题：{question}"
             )
-            raw = self._llm.chat([Message(role="user", content=prompt)])
+            timeout = max(1, int(getattr(self.cfg, "rag_rewrite_timeout_ms", 3000) or 3000)) / 1000.0
+            future = self._executor.submit(self._llm.chat, [Message(role="user", content=prompt)])
+            raw = future.result(timeout=timeout)
             rewrites = self._parse_rewrites(raw)
             for item in rewrites:
                 if item and item not in queries:
                     queries.append(item)
                 if len(queries) >= target:
                     break
+        except TimeoutError:
+            logger.warning("⚠️  Query rewrite 超时，使用原始查询")
         except Exception as e:
             logger.warning("⚠️  Query rewrite 失败，使用原始查询: %s", e)
         return queries
+
+    def _apply_upload_boost(self, question: str, candidates: List[dict], top_k: int) -> List[dict]:
+        if not getattr(self.cfg, "rag_upload_boost_enabled", True):
+            return candidates
+        doc_ids = list(getattr(self, "_recent_upload_doc_ids", []))
+        if not doc_ids:
+            if not hasattr(self.inf, "load_recent_upload_doc_ids"):
+                return candidates
+            doc_ids = self.inf.load_recent_upload_doc_ids(
+                limit=max(1, int(getattr(self.cfg, "rag_upload_boost_recent_docs", 3) or 3))
+            )
+            self._recent_upload_doc_ids = doc_ids
+        if not doc_ids:
+            return candidates
+        if not hasattr(self.inf, "load_rag_chunks_by_doc_ids"):
+            return candidates
+        upload_rows = self.inf.load_rag_chunks_by_doc_ids(
+            doc_ids,
+            limit=max(top_k, int(getattr(self.cfg, "rag_upload_boost_max_chunks", 12) or 12)),
+        )
+        if not upload_rows:
+            return candidates
+        weight = float(getattr(self.cfg, "rag_upload_boost_weight", 4.0) or 4.0)
+        question_l = (question or "").lower()
+        merged: Dict[str, dict] = {}
+        for row in candidates:
+            key = self._rrf_key(row)
+            if key:
+                merged[key] = dict(row)
+        for rank, row in enumerate(upload_rows):
+            key = self._rrf_key(row)
+            if not key:
+                continue
+            text = " ".join(
+                str(row.get(field) or "")
+                for field in ("content", "parent_content", "title", "source_path")
+            ).lower()
+            overlap = 0
+            for token in [part for part in question_l.replace("？", " ").replace("?", " ").split() if len(part) >= 2]:
+                if token in text:
+                    overlap += 1
+            upload_intent = any(
+                marker in question_l
+                for marker in (
+                    "上传",
+                    "刚才",
+                    "这份",
+                    "我发",
+                    "发的",
+                    "附件",
+                    "私人黑洞",
+                    "upload",
+                    "uploaded",
+                    "attached",
+                    "attachment",
+                )
+            )
+            if overlap <= 0 and not upload_intent:
+                continue
+            boost = weight / (rank + 1)
+            if overlap:
+                boost += weight * overlap
+            item = merged.get(key, dict(row))
+            item["score"] = float(item.get("score", 0.0) or 0.0) + boost
+            item["source"] = self._merge_source(item.get("source"), "upload")
+            self._fill_missing_metadata(item, row)
+            merged[key] = item
+        return sorted(merged.values(), key=lambda item: float(item.get("score", 0.0)), reverse=True)[:top_k]
 
     def _parse_rewrites(self, raw: str) -> List[str]:
         raw = (raw or "").strip()

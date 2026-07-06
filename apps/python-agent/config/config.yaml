@@ -52,13 +52,25 @@ rag:
   semantic_weight: 1.2
   bm25_weight: 1.0
   kg_weight: 0.3
+  kg_search_timeout_ms: 2000
   fetch_multiplier: 5
   context_top_k: 8
   neighbor_window: 1
   max_context_chars: 12000
+  search_timeout_ms: 12000
+  generation_timeout_ms: 20000
+  generation_fallback_max_chars: 2400
+  worker_threads: 6
+  parallel_search_enabled: true
   rewrite:
     enabled: true
     num_queries: 3
+    timeout_ms: 3000
+  upload_boost:
+    enabled: true
+    recent_docs: 3
+    weight: 4.0
+    max_chunks: 12
   rerank_enabled: false
   reranker_provider: none
   reranker_model_path: ""

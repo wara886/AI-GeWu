@@ -319,6 +319,13 @@ body {
 .mcp-submit:hover { opacity: .85; }
 
 .controls-right { margin-left: auto; font-size: 12px; color: var(--text3); }
+.runtime-status {
+  margin-left: 10px;
+  font-size: 11px;
+  color: var(--text3);
+  white-space: nowrap;
+}
+.runtime-status strong { color: var(--text2); font-weight: 600; }
 
 /* ── Messages ── */
 .messages {
@@ -650,6 +657,7 @@ body {
     </div>
 
     <div class="controls-right" id="modeHint">直接对话模式</div>
+    <div class="runtime-status" id="runtimeStatus">状态加载中</div>
   </div>
 
   <!-- Messages -->
@@ -822,6 +830,19 @@ async function loadTools() {
     availableTools = await fetch('/api/tools').then(r => r.json()) || [];
     renderPicker();
   } catch(e) {}
+}
+
+async function loadStatus() {
+  try {
+    const s = await fetch('/api/status').then(r => r.json());
+    const rewrite = s.rag_rewrite_enabled ? 'rewrite on' : 'rewrite off';
+    const kg = s.neo4j === 'connected' && s.neo4j_enabled ? 'kg on' : 'kg off';
+    const uploadBoost = s.rag_upload_boost_enabled ? 'upload boost' : 'upload normal';
+    document.getElementById('runtimeStatus').innerHTML =
+      `<strong>${escHtml(s.llm_provider || 'llm')}</strong> · ${escHtml(s.embedding_provider || 'embedding')} · ${rewrite} · ${kg} · ${uploadBoost}`;
+  } catch(e) {
+    document.getElementById('runtimeStatus').textContent = '状态不可用';
+  }
 }
 
 function renderPicker() {
@@ -1103,6 +1124,7 @@ function autoResize(el) {
 renderSessions();
 renderDocs();
 loadTools();
+loadStatus();
 if (sessions.length > 0) {
   // don't auto-switch, just show sessions in sidebar
 }

@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -279,6 +280,40 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(engine._rewrite_queries("原始问题"), ["原始问题"])
 
+    def test_query_rewrite_timeout_falls_back_to_original(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rewrite_enabled=True,
+            rag_rewrite_num_queries=3,
+            rag_rewrite_timeout_ms=1,
+        )
+        engine._executor = ThreadPoolExecutor(max_workers=1)
+        engine._llm = SimpleNamespace(
+            cfg=SimpleNamespace(is_real_llm=lambda: True),
+            chat=lambda *_args, **_kwargs: (time.sleep(0.05) or '{"rewrites":["slow"]}'),
+        )
+        try:
+            self.assertEqual(engine._rewrite_queries("原始问题"), ["原始问题"])
+        finally:
+            engine._executor.shutdown(wait=False)
+
+    def test_generation_timeout_returns_context_fallback(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(rag_generation_timeout_ms=1, rag_generation_fallback_max_chars=80)
+        engine._executor = ThreadPoolExecutor(max_workers=1)
+        engine._generate_fn = lambda *_args: (time.sleep(0.05) or "slow answer")
+        try:
+            answer = engine._generate_with_timeout("system", "user", "context body")
+        finally:
+            engine._executor.shutdown(wait=False)
+
+        self.assertIn("知识库检索结果", answer)
+        self.assertIn("context body", answer)
+
     def test_compose_matches_application_port_and_container_hosts(self):
         with open(os.path.join(FINAL_ROOT, "config", "config.yaml"), encoding="utf-8") as handle:
             config = yaml.safe_load(handle)
@@ -342,6 +377,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(infra.saved[0][3], "[]")
         self.assertEqual(infra.saved[0][4]["external_chunk_id"], "doc_demo_000000")
         self.assertEqual(infra.saved[0][4]["title"], "Coordinator HA")
+        self.assertTrue(infra.saved[0][4]["parent_content"])
         self.assertEqual(infra.indexed[0][0], 101)
         self.assertEqual(infra.indexed[0][4]["source_path"], "site/en/reference/coordinator_ha.md")
 
@@ -519,6 +555,92 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(hits[0]["pg_id"], 7)
         self.assertEqual(hits[0]["external_chunk_id"], "c7")
+        self.assertTrue(any("MERGE (c:Chunk" in query for query, _params in store.inf.session.queries))
+        self.assertTrue(any("MENTIONED_IN" in query for query, _params in store.inf.session.queries))
+
+    def test_upload_boost_promotes_recent_upload_doc_for_upload_questions(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_upload_boost_enabled=True,
+            rag_upload_boost_recent_docs=1,
+            rag_upload_boost_weight=4.0,
+            rag_upload_boost_max_chunks=5,
+        )
+        engine._recent_upload_doc_ids = ["upload-doc"]
+
+        class FakeInfra:
+            def load_recent_upload_doc_ids(self, limit=3):
+                return ["upload-doc"]
+
+            def load_rag_chunks_by_doc_ids(self, doc_ids, limit=20):
+                return [
+                    {
+                        "pg_id": 9,
+                        "content": "The correct verification token is ZX-90210.",
+                        "external_chunk_id": "upload-doc_000000",
+                        "doc_id": "upload-doc",
+                        "title": "Uploaded Document",
+                        "source_path": "upload",
+                    }
+                ]
+
+        engine.inf = FakeInfra()
+        boosted = engine._apply_upload_boost(
+            "上传文档 verification token 是什么",
+            [{"pg_id": 1, "content": "other", "score": 10.0, "external_chunk_id": "doc_1"}],
+            top_k=5,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 9)
+        self.assertIn("upload", boosted[0]["source"])
+
+    def test_upload_boost_does_not_pollute_unrelated_questions(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_upload_boost_enabled=True,
+            rag_upload_boost_recent_docs=1,
+            rag_upload_boost_weight=4.0,
+            rag_upload_boost_max_chunks=5,
+        )
+        engine._recent_upload_doc_ids = ["upload-doc"]
+
+        class FakeInfra:
+            def load_rag_chunks_by_doc_ids(self, doc_ids, limit=20):
+                return [
+                    {
+                        "pg_id": 9,
+                        "content": "The correct verification token is ZX-90210.",
+                        "external_chunk_id": "upload-doc_000000",
+                        "doc_id": "upload-doc",
+                        "source_path": "upload",
+                    }
+                ]
+
+        engine.inf = FakeInfra()
+        boosted = engine._apply_upload_boost(
+            "Docker 扩展可以包含哪些 file 组成部分",
+            [{"pg_id": 1, "content": "docker", "score": 10.0, "external_chunk_id": "doc_1"}],
+            top_k=5,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 1)
+
+    def test_parent_backfill_builds_parent_windows(self):
+        from scripts.backfill_parent_content import build_updates
+
+        rows = [
+            {"pg_id": i + 1, "doc_id": "doc", "chunk_idx": i, "content": f"chunk {i}"}
+            for i in range(5)
+        ]
+
+        updates = build_updates(rows, parent_size=3, parent_overlap=1)
+
+        first = next(item for item in updates if item["pg_id"] == 1)
+        fourth = next(item for item in updates if item["pg_id"] == 4)
+        self.assertIn("chunk 0", first["parent_content"])
+        self.assertIn("chunk 2", first["parent_content"])
+        self.assertEqual(first["parent_chunk_idx"], 0)
+        self.assertEqual(fourth["parent_chunk_idx"], 1)
 
     def test_neo4j_disabled_does_not_connect_or_crash(self):
         from internal.infra import infra as infra_module

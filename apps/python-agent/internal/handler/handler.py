@@ -1,6 +1,7 @@
 # handler — HTTP API 路由处理（FastAPI + Pydantic + CORS）
 import logging
 import os
+import asyncio
 from io import BytesIO
 from typing import Any, Dict, List, Optional
 
@@ -131,7 +132,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 selected_tools=req.selected_tools,
                 explicit=req.explicit,
             )
-            resp = agent.process_with_options(req.message, opts)
+            resp = await asyncio.to_thread(agent.process_with_options, req.message, opts)
             return _response_to_dict(resp)
         except HTTPException:
             raise
@@ -146,7 +147,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             text = extract_text_from_file(file, content)
             if not text.strip():
                 return {"chunk_count": 0, "success": False, "message": "文件内容为空"}
-            chunk_count = agent.rag_ingest(text)
+            chunk_count = await asyncio.to_thread(agent.rag_ingest, text)
             return {"chunk_count": chunk_count, "success": True}
         except HTTPException:
             raise
@@ -157,7 +158,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     @app.post("/api/rag/query")
     async def rag_query(req: RAGQueryRequest):
         try:
-            answer, results = agent.rag_query(req.question)
+            answer, results = await asyncio.to_thread(agent.rag_query, req.question)
             return {
                 "answer": answer,
                 "results": [
@@ -214,6 +215,18 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "neo4j": inf.ready.neo4j,
             "llm": cfg.llm_model,
             "embedding": cfg.embedding_model,
+            "llm_provider": cfg.llm_provider,
+            "embedding_provider": cfg.embedding_provider,
+            "embedding_dim": cfg.rag_milvus_dim,
+            "rag_rewrite_enabled": cfg.rag_rewrite_enabled,
+            "rag_rewrite_timeout_ms": cfg.rag_rewrite_timeout_ms,
+            "rag_search_timeout_ms": cfg.rag_search_timeout_ms,
+            "kg_search_timeout_ms": cfg.kg_search_timeout_ms,
+            "rag_generation_timeout_ms": cfg.rag_generation_timeout_ms,
+            "rag_parallel_search_enabled": cfg.rag_parallel_search_enabled,
+            "rag_upload_boost_enabled": cfg.rag_upload_boost_enabled,
+            "rag_reranker_provider": cfg.rag_reranker_provider,
+            "neo4j_enabled": cfg.neo4j_enabled,
         }
 
     @app.get("/api/tools")

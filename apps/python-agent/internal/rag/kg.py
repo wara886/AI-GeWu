@@ -115,6 +115,7 @@ class KGStore:
         for chunk in chunks:
             content = str(chunk.get("content") or "")
             pg_id = int(chunk.get("pg_id") or chunk.get("id") or 0)
+            row_doc_hash = str(chunk.get("doc_id") or doc_hash)
             if not content or pg_id <= 0:
                 continue
             extracted = self.extractor.extract(content)
@@ -122,15 +123,31 @@ class KGStore:
                 continue
             try:
                 with self.inf.neo4j_session() as session:
+                    session.run(
+                        """MERGE (c:Chunk {pg_id: $pg_id})
+                           SET c.doc_hash = $doc_hash,
+                               c.chunk_idx = $chunk_idx,
+                               c.title = $title,
+                               c.external_chunk_id = $external_chunk_id""",
+                        {
+                            "pg_id": pg_id,
+                            "doc_hash": row_doc_hash,
+                            "chunk_idx": int(chunk.get("chunk_idx") or 0),
+                            "title": str(chunk.get("title") or ""),
+                            "external_chunk_id": str(chunk.get("external_chunk_id") or ""),
+                        },
+                    ).consume()
                     for name in extracted.entities:
                         session.run(
                             """MERGE (e:Entity {name: $name})
-                               SET e.doc_hash = $doc_hash,
-                                   e.chunk_id = $chunk_idx,
-                                   e.pg_id = $pg_id""",
+                               WITH e
+                               MATCH (c:Chunk {pg_id: $pg_id})
+                               MERGE (e)-[r:MENTIONED_IN]->(c)
+                               SET r.doc_hash = $doc_hash,
+                                   r.chunk_idx = $chunk_idx""",
                             {
                                 "name": name,
-                                "doc_hash": doc_hash,
+                                "doc_hash": row_doc_hash,
                                 "chunk_idx": int(chunk.get("chunk_idx") or 0),
                                 "pg_id": pg_id,
                             },
@@ -148,7 +165,7 @@ class KGStore:
                             {
                                 "from": rel["from"],
                                 "to": rel["to"],
-                                "doc_hash": doc_hash,
+                                "doc_hash": row_doc_hash,
                                 "chunk_idx": int(chunk.get("chunk_idx") or 0),
                                 "pg_id": pg_id,
                             },
@@ -166,37 +183,61 @@ class KGStore:
             return []
         hops = max(1, min(int(getattr(self.cfg, "neo4j_max_hops", 2) or 2), 3))
         limit = max(top_k * 3, top_k)
+        weight = float(getattr(self.cfg, "kg_weight", 0.3) or 0.3)
         try:
             with self.inf.neo4j_session() as session:
                 records = session.run(
-                    f"""MATCH (e:Entity) WHERE e.name IN $names
-                        MATCH (e)-[*0..{hops}]-(n:Entity)
-                        WHERE n.pg_id IS NOT NULL
-                        WITH n.pg_id AS pg_id,
+                    """MATCH (e:Entity) WHERE e.name IN $names
+                       MATCH (e)-[:MENTIONED_IN]->(c:Chunk)
+                       WITH c.pg_id AS pg_id,
+                            collect(DISTINCT e.name) AS seeds,
+                            collect(DISTINCT e.name) AS neighbors
+                       RETURN pg_id, seeds, neighbors
+                       ORDER BY size(seeds) DESC
+                       LIMIT $limit""",
+                    {"names": names, "limit": int(limit)},
+                )
+                hits = self._records_to_hits(records, weight)
+                if len(hits) < top_k and hops > 1:
+                    records = session.run(
+                        f"""MATCH (e:Entity) WHERE e.name IN $names
+                        MATCH (e)-[*1..{hops}]-(n:Entity)
+                        WITH e, n LIMIT $expand_limit
+                        MATCH (n)-[:MENTIONED_IN]->(c:Chunk)
+                        WITH c.pg_id AS pg_id,
                              collect(DISTINCT e.name) AS seeds,
                              collect(DISTINCT n.name) AS neighbors
                         RETURN pg_id, seeds, neighbors
                         ORDER BY size(seeds) DESC
                         LIMIT $limit""",
-                    {"names": names, "limit": int(limit)},
-                )
-                hits = []
-                seen = set()
-                weight = float(getattr(self.cfg, "kg_weight", 0.3) or 0.3)
-                for idx, record in enumerate(records):
-                    pg_id = int(record.get("pg_id") or 0)
-                    if pg_id <= 0 or pg_id in seen:
-                        continue
-                    seen.add(pg_id)
-                    seeds = list(record.get("seeds") or [])
-                    hits.append({
-                        "pg_id": pg_id,
-                        "score": weight * (len(seeds) + 1.0 / (idx + 1)),
-                        "source": "kg",
-                        "kg_entities": seeds,
-                        "kg_neighbors": list(record.get("neighbors") or []),
-                    })
+                        {"names": names, "limit": int(limit), "expand_limit": int(limit * 20)},
+                    )
+                    existing = {item["pg_id"] for item in hits}
+                    for item in self._records_to_hits(records, weight):
+                        if item["pg_id"] not in existing:
+                            hits.append(item)
+                            existing.add(item["pg_id"])
+                        if len(hits) >= limit:
+                            break
                 return self.inf.hydrate_rag_results(hits, require_external_chunk_id=True)
         except Exception as e:
             logger.warning("⚠️  Neo4j 图检索失败: %s", e)
             return []
+
+    def _records_to_hits(self, records, weight: float) -> List[dict]:
+        hits = []
+        seen = set()
+        for idx, record in enumerate(records):
+            pg_id = int(record.get("pg_id") or 0)
+            if pg_id <= 0 or pg_id in seen:
+                continue
+            seen.add(pg_id)
+            seeds = list(record.get("seeds") or [])
+            hits.append({
+                "pg_id": pg_id,
+                "score": weight * (len(seeds) + 1.0 / (idx + 1)),
+                "source": "kg",
+                "kg_entities": seeds,
+                "kg_neighbors": list(record.get("neighbors") or []),
+            })
+        return hits
