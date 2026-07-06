@@ -88,6 +88,18 @@ def _build_query_rewrite_map(
     return rewrites_by_query
 
 
+def _build_query_variant_map(queries, max_variants: int) -> dict[str, list[str]]:
+    from retrieval.query_variants import build_query_variant_map
+
+    return build_query_variant_map(queries, max_variants=max_variants)
+
+
+def _merge_query_expansions(*maps: dict[str, list[str]] | None) -> dict[str, list[str]]:
+    from retrieval.query_variants import merge_query_expansions
+
+    return merge_query_expansions(*maps)
+
+
 def _summarize_query_rewrite_cache(cache_path: Path) -> dict:
     if not cache_path.exists():
         return {"total_rows": 0, "unique_queries": 0, "status_counts": {}, "non_empty": 0}
@@ -193,6 +205,7 @@ def main() -> None:
     parser.add_argument("--reuse-weighted-grid", action="store_true")
     parser.add_argument("--candidate-grid", action="store_true")
     parser.add_argument("--enable-query-rewrite", action="store_true")
+    parser.add_argument("--enable-query-variants", action="store_true")
     parser.add_argument("--rewrite-only", action="store_true")
     parser.add_argument("--query-rewrite-cache")
     parser.add_argument("--query-rewrite-limit", type=int, default=0)
@@ -200,6 +213,7 @@ def main() -> None:
     parser.add_argument("--force-rewrite-empty", action="store_true")
     parser.add_argument("--rewrite-chat-model", default="mimo_flash")
     parser.add_argument("--max-query-rewrites", type=int, default=2)
+    parser.add_argument("--max-query-variants", type=int, default=3)
     parser.add_argument(
         "--candidate-context-mode",
         choices=["topk", "doc_window"],
@@ -238,6 +252,8 @@ def main() -> None:
     queries = load_golden_queries(queries_path)
     validate_query_references(chunks, queries)
     query_rewrites = None
+    query_variants = None
+    query_expansions = None
     if args.enable_query_rewrite or args.rewrite_only:
         rewrite_queries = _limit_rewrite_queries(queries, args.query_rewrite_limit)
         query_rewrites = _build_query_rewrite_map(
@@ -276,6 +292,18 @@ def main() -> None:
             return
     else:
         rewrite_summary = None
+
+    if args.enable_query_variants:
+        query_variants = _build_query_variant_map(
+            queries=queries,
+            max_variants=args.max_query_variants,
+        )
+        print(
+            f"Query variants enabled: {len(query_variants)}/{len(queries)} queries, "
+            f"max={args.max_query_variants}"
+        )
+
+    query_expansions = _merge_query_expansions(query_rewrites, query_variants)
 
     from retrieval.bm25 import BM25Retriever
     from retrieval.eval.run_retrieval_eval import (
@@ -396,7 +424,7 @@ def main() -> None:
             rerank_input_mode=args.rerank_input_mode,
             rerank_score_cache=str(rerank_score_cache) if rerank_score_cache else None,
             rerank_cache_readonly=args.rerank_cache_readonly,
-            query_rewrites=query_rewrites,
+            query_rewrites=query_expansions,
             candidate_context_mode=args.candidate_context_mode,
             candidate_neighbor_window=args.candidate_neighbor_window,
             candidate_max_n=args.candidate_max_n,
@@ -421,6 +449,9 @@ def main() -> None:
                 "query_rewrite_cache": _relative_to_root(root, query_rewrite_cache)
                 if query_rewrites
                 else None,
+                "query_variants_enabled": bool(query_variants),
+                "query_variants_count": len(query_variants or {}),
+                "query_expansions_count": len(query_expansions or {}),
                 "candidate_context_mode": args.candidate_context_mode,
                 "candidate_neighbor_window": args.candidate_neighbor_window,
                 "candidate_max_n": args.candidate_max_n,
@@ -535,6 +566,12 @@ def main() -> None:
             "force_empty": args.force_rewrite_empty,
             "cache_readonly": args.query_rewrite_cache_readonly,
             "cache_summary": rewrite_summary,
+        },
+        "query_variants": {
+            "enabled": bool(args.enable_query_variants),
+            "queries_with_variants": len(query_variants or {}),
+            "max_query_variants": args.max_query_variants,
+            "query_expansions_count": len(query_expansions or {}),
         },
         "candidate_grid": {
             "enabled": bool(args.candidate_grid),

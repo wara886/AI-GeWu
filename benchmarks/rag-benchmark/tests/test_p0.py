@@ -910,6 +910,37 @@ class P0BenchmarkTests(unittest.TestCase):
         )
         self.assertEqual([item["rank"] for item in results], [1, 2])
 
+    def test_query_variants_preserve_terms_and_add_english_retrieval_hints(self):
+        from retrieval.query_variants import build_query_variants
+
+        variants = build_query_variants(
+            "如何通过CSV文件为Docker组织邀请多名成员？",
+            query_type="procedural",
+            max_variants=3,
+        )
+        joined = " ".join(variants)
+
+        self.assertIn("CSV", joined)
+        self.assertIn("Docker", joined)
+        self.assertIn("invite", joined)
+        self.assertIn("organization", joined)
+        self.assertIn("how", joined)
+
+    def test_query_variants_cover_mcp_stdio_go_queries(self):
+        from retrieval.query_variants import build_query_variants
+
+        variants = build_query_variants(
+            "Go语言如何通过标准输入输出启动MCP服务器？",
+            query_type="procedural",
+            max_variants=3,
+        )
+        joined = " ".join(variants)
+
+        self.assertIn("MCP", joined)
+        self.assertIn("stdio", joined)
+        self.assertIn("transport", joined)
+        self.assertIn("Go", joined)
+
     def test_retrieval_eval_script_builds_query_rewrite_map_from_cache(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
         spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
@@ -932,6 +963,44 @@ class P0BenchmarkTests(unittest.TestCase):
             )
 
         self.assertEqual(rewrite_map, {"中文问题": ["english rewrite"]})
+
+    def test_retrieval_eval_script_builds_query_variant_map(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        variant_map = module._build_query_variant_map(
+            queries=[{
+                "qid": "q1",
+                "query": "Go语言如何通过标准输入输出启动MCP服务器？",
+                "query_type": "procedural",
+            }],
+            max_variants=2,
+        )
+
+        self.assertIn("Go语言如何通过标准输入输出启动MCP服务器？", variant_map)
+        self.assertEqual(len(variant_map["Go语言如何通过标准输入输出启动MCP服务器？"]), 2)
+        self.assertIn(
+            "stdio",
+            " ".join(variant_map["Go语言如何通过标准输入输出启动MCP服务器？"]),
+        )
+
+    def test_retrieval_eval_merges_rewrites_and_query_variants(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        merged = module._merge_query_expansions(
+            {"中文问题": ["english rewrite", "shared"]},
+            {"中文问题": ["shared", "deterministic variant"]},
+        )
+
+        self.assertEqual(
+            merged,
+            {"中文问题": ["english rewrite", "shared", "deterministic variant"]},
+        )
 
     def test_retrieval_eval_query_rewrite_readonly_skips_missing_cache(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
