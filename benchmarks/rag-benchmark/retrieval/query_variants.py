@@ -50,12 +50,45 @@ QUERY_TYPE_HINTS = {
     "factual": "reference API option meaning",
 }
 
+PROCEDURAL_MARKERS = (
+    "如何",
+    "怎么",
+    "怎样",
+    "步骤",
+    "配置",
+    "安装",
+    "启动",
+    "创建",
+    "导入",
+    "邀请",
+    "使用",
+    "通过",
+    "设置",
+    "how to",
+)
+
+TROUBLESHOOTING_MARKERS = (
+    "报错",
+    "错误",
+    "失败",
+    "不能",
+    "无法",
+    "异常",
+    "超时",
+    "排查",
+    "为什么",
+    "error",
+    "fail",
+    "fix",
+)
+
 
 def build_query_variants(
     query: str,
     *,
     query_type: str = "",
     max_variants: int = 3,
+    enable_routes: bool = False,
 ) -> List[str]:
     """Return deterministic query variants, excluding the original query."""
     normalized_query = _normalize_space(query)
@@ -65,7 +98,8 @@ def build_query_variants(
     variants: list[str] = []
     technical_terms = _extract_technical_terms(normalized_query)
     phrase_terms = _matched_phrase_terms(normalized_query)
-    type_hint = QUERY_TYPE_HINTS.get((query_type or "").strip().lower(), "")
+    resolved_type = infer_query_type(normalized_query, query_type=query_type)
+    type_hint = QUERY_TYPE_HINTS.get(resolved_type, "")
 
     if technical_terms or phrase_terms:
         variants.append(_join_unique([*technical_terms, *phrase_terms]))
@@ -79,6 +113,9 @@ def build_query_variants(
     if symbol_variant:
         variants.append(symbol_variant)
 
+    if enable_routes:
+        variants.extend(_route_variants(resolved_type, technical_terms, phrase_terms))
+
     return _dedupe_preserve_order(
         variant
         for variant in variants
@@ -90,6 +127,7 @@ def build_query_variant_map(
     queries: Iterable[Mapping],
     *,
     max_variants: int = 3,
+    enable_routes: bool = False,
 ) -> dict[str, list[str]]:
     """Build a query-text keyed variant map compatible with QueryRewriteRetriever."""
     result: dict[str, list[str]] = {}
@@ -99,6 +137,7 @@ def build_query_variant_map(
             query_text,
             query_type=str(query.get("query_type", "")),
             max_variants=max_variants,
+            enable_routes=enable_routes,
         )
         if variants:
             result[query_text] = variants
@@ -124,6 +163,39 @@ def merge_query_expansions(*maps: Mapping[str, Iterable[str]] | None) -> dict[st
 def _extract_technical_terms(query: str) -> list[str]:
     terms = [match.group(0) for match in TECH_TOKEN_RE.finditer(query)]
     return _dedupe_preserve_order(terms)
+
+
+def infer_query_type(query: str, *, query_type: str = "") -> str:
+    explicit = (query_type or "").strip().lower()
+    if explicit:
+        return explicit
+    lowered = query.lower()
+    if any(marker in lowered for marker in TROUBLESHOOTING_MARKERS):
+        return "troubleshooting"
+    if any(marker in lowered for marker in PROCEDURAL_MARKERS):
+        return "procedural"
+    return ""
+
+
+def _route_variants(
+    query_type: str,
+    technical_terms: list[str],
+    phrase_terms: list[str],
+) -> list[str]:
+    core_terms = [*technical_terms, *phrase_terms[:4]]
+    if query_type == "procedural":
+        return [
+            _join_unique([*core_terms, "step by step guide tutorial example"]),
+            _join_unique([*technical_terms, "configuration usage create enable command"]),
+            _join_unique([*technical_terms, "documentation how-to source path title"]),
+        ]
+    if query_type == "troubleshooting":
+        return [
+            _join_unique([*core_terms, "troubleshooting root cause fix solution"]),
+            _join_unique([*technical_terms, "error message exception failure diagnose"]),
+            _join_unique([*technical_terms, "known issue workaround debug logs"]),
+        ]
+    return []
 
 
 def _matched_phrase_terms(query: str) -> list[str]:

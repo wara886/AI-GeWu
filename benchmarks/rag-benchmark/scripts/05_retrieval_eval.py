@@ -88,10 +88,18 @@ def _build_query_rewrite_map(
     return rewrites_by_query
 
 
-def _build_query_variant_map(queries, max_variants: int) -> dict[str, list[str]]:
+def _build_query_variant_map(
+    queries,
+    max_variants: int,
+    enable_routes: bool = False,
+) -> dict[str, list[str]]:
     from retrieval.query_variants import build_query_variant_map
 
-    return build_query_variant_map(queries, max_variants=max_variants)
+    return build_query_variant_map(
+        queries,
+        max_variants=max_variants,
+        enable_routes=enable_routes,
+    )
 
 
 def _merge_query_expansions(*maps: dict[str, list[str]] | None) -> dict[str, list[str]]:
@@ -206,6 +214,7 @@ def main() -> None:
     parser.add_argument("--candidate-grid", action="store_true")
     parser.add_argument("--enable-query-rewrite", action="store_true")
     parser.add_argument("--enable-query-variants", action="store_true")
+    parser.add_argument("--enable-query-routes", action="store_true")
     parser.add_argument("--rewrite-only", action="store_true")
     parser.add_argument("--query-rewrite-cache")
     parser.add_argument("--query-rewrite-limit", type=int, default=0)
@@ -297,10 +306,11 @@ def main() -> None:
         query_variants = _build_query_variant_map(
             queries=queries,
             max_variants=args.max_query_variants,
+            enable_routes=args.enable_query_routes,
         )
         print(
             f"Query variants enabled: {len(query_variants)}/{len(queries)} queries, "
-            f"max={args.max_query_variants}"
+            f"max={args.max_query_variants}, routes={args.enable_query_routes}"
         )
 
     query_expansions = _merge_query_expansions(query_rewrites, query_variants)
@@ -451,6 +461,7 @@ def main() -> None:
                 else None,
                 "query_variants_enabled": bool(query_variants),
                 "query_variants_count": len(query_variants or {}),
+                "query_routes_enabled": bool(args.enable_query_routes),
                 "query_expansions_count": len(query_expansions or {}),
                 "candidate_context_mode": args.candidate_context_mode,
                 "candidate_neighbor_window": args.candidate_neighbor_window,
@@ -571,6 +582,7 @@ def main() -> None:
             "enabled": bool(args.enable_query_variants),
             "queries_with_variants": len(query_variants or {}),
             "max_query_variants": args.max_query_variants,
+            "routes_enabled": bool(args.enable_query_routes),
             "query_expansions_count": len(query_expansions or {}),
         },
         "candidate_grid": {

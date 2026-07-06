@@ -1010,6 +1010,30 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertIn("transport", joined)
         self.assertIn("Go", joined)
 
+    def test_query_routes_add_procedural_and_troubleshooting_variants(self):
+        from retrieval.query_variants import build_query_variants, infer_query_type
+
+        procedural = build_query_variants(
+            "如何配置 Milvus collection 加载状态？",
+            query_type="procedural",
+            max_variants=5,
+            enable_routes=True,
+        )
+        troubleshooting = build_query_variants(
+            "MCP stdio transport 启动失败怎么排查？",
+            max_variants=5,
+            enable_routes=True,
+        )
+
+        self.assertIn("guide tutorial example", " ".join(procedural))
+        self.assertIn("source path title", " ".join(procedural))
+        self.assertEqual(
+            infer_query_type("MCP stdio transport 启动失败怎么排查？"),
+            "troubleshooting",
+        )
+        self.assertIn("root cause fix", " ".join(troubleshooting))
+        self.assertIn("error message exception failure diagnose", " ".join(troubleshooting))
+
     def test_retrieval_eval_script_builds_query_rewrite_map_from_cache(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
         spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
@@ -1054,6 +1078,26 @@ class P0BenchmarkTests(unittest.TestCase):
             "stdio",
             " ".join(variant_map["Go语言如何通过标准输入输出启动MCP服务器？"]),
         )
+
+    def test_retrieval_eval_script_can_enable_query_routes(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        variant_map = module._build_query_variant_map(
+            queries=[{
+                "qid": "q1",
+                "query": "MCP stdio transport 启动失败怎么排查？",
+                "query_type": "troubleshooting",
+            }],
+            max_variants=5,
+            enable_routes=True,
+        )
+
+        joined = " ".join(variant_map["MCP stdio transport 启动失败怎么排查？"])
+        self.assertIn("root cause fix", joined)
+        self.assertIn("error message exception failure diagnose", joined)
 
     def test_retrieval_eval_merges_rewrites_and_query_variants(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
