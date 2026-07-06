@@ -59,13 +59,32 @@ class DenseRetriever:
             if idx < 0 or idx >= len(self._chunks):
                 continue
             chunk = self._chunks[idx]
-            results.append({
+            row = {
                 "chunk_id": chunk["chunk_id"],
                 "doc_id": chunk["doc_id"],
                 "text": chunk["text"],
                 "source": chunk.get("source", ""),
                 "score": float(score),
                 "rank": rank + 1,
-            })
+            }
+            _copy_optional_metadata(chunk, row)
+            results.append(row)
 
         return results
+
+
+def _copy_optional_metadata(chunk: Dict, row: Dict) -> None:
+    for field_name in (
+        "title",
+        "source_path",
+        "source_url",
+        "language",
+        "domain",
+        "parent_content",
+        "parent_chunk_idx",
+        "section_title_path",
+        "section_heading",
+        "metadata",
+    ):
+        if field_name in chunk:
+            row[field_name] = chunk[field_name]

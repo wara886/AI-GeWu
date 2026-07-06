@@ -5,6 +5,8 @@
 chunking:
   chunk_size: 200        # 每块字符数
   chunk_overlap: 50      # 重叠字符数
+  parent_chunk_size: 1200
+  parent_chunk_overlap: 120
 
 # 检索参数
 retrieval:

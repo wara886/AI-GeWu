@@ -239,6 +239,71 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertEqual(chunks[0]["license_spdx"], "Apache-2.0")
         self.assertEqual(chunks[0]["content_sha256"], document["content_sha256"])
 
+    def test_heading_parent_sections_annotate_child_chunks(self):
+        from retrieval.chunker import chunk_text_with_parent_sections
+
+        document = {
+            **self._formal_document(),
+            "title": "Docker Guide",
+        }
+        text = (
+            "# Organizations\n"
+            "Invite members via CSV file. " * 8
+            + "\n\n## CSV import\n"
+            + "Upload a CSV containing email addresses and roles. " * 8
+        )
+
+        chunks = chunk_text_with_parent_sections(
+            text,
+            document["doc_id"],
+            chunk_size=90,
+            chunk_overlap=10,
+            parent_chunk_size=500,
+            parent_chunk_overlap=50,
+            source=document["source"],
+            document=document,
+        )
+
+        self.assertGreater(len(chunks), 1)
+        csv_chunks = [
+            chunk for chunk in chunks
+            if "CSV import" in chunk.get("section_title_path", [])
+        ]
+        self.assertTrue(csv_chunks)
+        first = csv_chunks[0]
+        self.assertIn("parent_content", first)
+        self.assertIn("Upload a CSV", first["parent_content"])
+        self.assertEqual(first["section_heading"], "CSV import")
+        self.assertIn("section_title_path", first["metadata"])
+        self.assertIn("parent_content", first["metadata"])
+
+    def test_chunk_record_preserves_parent_section_fields(self):
+        from benchmark_data import ChunkRecord
+
+        base = self._formal_document()
+        record = {
+            **base,
+            "chunk_id": f"{base['doc_id']}_000000",
+            "doc_id": base["doc_id"],
+            "text": "child",
+            "parent_content": "parent section",
+            "parent_chunk_idx": 3,
+            "section_title_path": ["Guide", "Install"],
+            "section_heading": "Install",
+            "metadata": {
+                "chunk_start": 0,
+                "chunk_end": 5,
+                "section_title_path": ["Guide", "Install"],
+            },
+        }
+
+        parsed = ChunkRecord.from_dict(record, formal=True).to_dict()
+
+        self.assertEqual(parsed["parent_content"], "parent section")
+        self.assertEqual(parsed["parent_chunk_idx"], 3)
+        self.assertEqual(parsed["section_title_path"], ["Guide", "Install"])
+        self.assertEqual(parsed["section_heading"], "Install")
+
     def test_repository_glob_matches_direct_and_nested_files(self):
         patterns = ["Doc/tutorial/**/*.rst"]
         self.assertTrue(_matches("Doc/tutorial/classes.rst", patterns))
@@ -724,6 +789,8 @@ class P0BenchmarkTests(unittest.TestCase):
                 "language": "en",
                 "domain": "event-streaming",
                 "text": "target chunk",
+                "parent_content": "Parent section explaining get latency metrics",
+                "section_title_path": ["Kafka Streams Guide", "Monitoring"],
                 "metadata": {"chunk_start": 100},
             },
             {
@@ -757,6 +824,8 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertIn("docs/streams.md", scored_text)
         self.assertIn("previous context", scored_text)
         self.assertIn("next context", scored_text)
+        self.assertIn("Section: Kafka Streams Guide > Monitoring", scored_text)
+        self.assertIn("Parent section explaining get latency metrics", scored_text)
         self.assertEqual(results[0]["text"], "target chunk")
         self.assertEqual(results[0]["chunk_id"], "c1")
         self.assertEqual(results[0]["rerank_input_mode"], "metadata_context")

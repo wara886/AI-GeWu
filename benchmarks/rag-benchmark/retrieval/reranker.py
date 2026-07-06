@@ -447,6 +447,9 @@ def _metadata_context_text(
         f"Language: {chunk.get('language') or candidate.get('language') or ''}",
         f"Domain: {chunk.get('domain') or candidate.get('domain') or ''}",
     ]
+    section_path = chunk.get("section_title_path") or candidate.get("section_title_path") or []
+    if section_path:
+        lines.append("Section: " + " > ".join(str(item) for item in section_path))
     lines = [line for line in lines if not line.endswith(": ")]
 
     doc_chunks = chunks_by_doc.get(doc_id) or []
@@ -466,6 +469,9 @@ def _metadata_context_text(
             if neighbor_text:
                 lines.append(f"Neighbor {offset}: {neighbor_text}")
 
+    parent_content = str(chunk.get("parent_content") or candidate.get("parent_content") or "")
+    if parent_content:
+        lines.append(f"Parent section: {parent_content[:neighbor_chars * 3]}")
     main_text = str(chunk.get("text") or candidate.get("text") or "")
     lines.append(f"Chunk: {main_text}")
     return "\n".join(lines)

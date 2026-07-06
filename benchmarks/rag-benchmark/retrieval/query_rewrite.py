@@ -51,6 +51,7 @@ class QueryRewriteRetriever:
                         "variant_scores": {},
                         "matched_queries": [],
                     }
+                    _copy_optional_metadata(result, fused[cid])
                 fused[cid]["rewrite_rrf_score"] += contribution
                 fused[cid]["variant_scores"][source_key] = result.get("score", 0.0)
                 fused[cid]["matched_queries"].append(variant)
@@ -82,3 +83,20 @@ def _dedupe_preserve_order(items: Iterable[str]) -> List[str]:
         seen.add(normalized)
         deduped.append(normalized)
     return deduped
+
+
+def _copy_optional_metadata(source: Dict, target: Dict) -> None:
+    for field_name in (
+        "title",
+        "source_path",
+        "source_url",
+        "language",
+        "domain",
+        "parent_content",
+        "parent_chunk_idx",
+        "section_title_path",
+        "section_heading",
+        "metadata",
+    ):
+        if field_name in source and source[field_name] and not target.get(field_name):
+            target[field_name] = source[field_name]

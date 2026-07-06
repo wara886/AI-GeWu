@@ -1,10 +1,10 @@
-"""
-Text chunker — fixed-size sliding window with overlap.
+"""Text chunker utilities for benchmark documents."""
 
-Matches AGI-saber's chunking strategy for benchmark consistency.
-"""
-
+import re
 from typing import Any, Dict, List, Mapping
+
+
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", flags=re.MULTILINE)
 
 
 def chunk_text(
@@ -73,10 +73,70 @@ def chunk_text(
     return chunks
 
 
+def chunk_text_with_parent_sections(
+    text: str,
+    doc_id: str,
+    *,
+    chunk_size: int = 200,
+    chunk_overlap: int = 50,
+    parent_chunk_size: int = 1200,
+    parent_chunk_overlap: int = 120,
+    source: str = "",
+    document: Mapping[str, Any] = None,
+) -> List[Dict]:
+    """Split text into child chunks annotated with heading-aware parent context."""
+    document = dict(document or {})
+    parents = _parent_sections(
+        text,
+        parent_chunk_size=parent_chunk_size,
+        parent_chunk_overlap=parent_chunk_overlap,
+        fallback_title=str(document.get("title") or ""),
+    )
+    chunks: List[Dict] = []
+    for parent_idx, parent in enumerate(parents):
+        child_chunks = chunk_text(
+            text=parent["text"],
+            doc_id=doc_id,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            source=source,
+            document=document,
+        )
+        for child_index, child in enumerate(child_chunks):
+            metadata = dict(child.get("metadata") or {})
+            child_start = int(metadata.get("chunk_start", 0) or 0)
+            child_end = int(metadata.get("chunk_end", 0) or 0)
+            metadata.update({
+                "chunk_start": parent["start"] + child_start,
+                "chunk_end": parent["start"] + child_end,
+                "parent_chunk_idx": parent_idx,
+                "parent_start": parent["start"],
+                "parent_end": parent["end"],
+                "parent_content": parent["text"],
+                "section_title_path": parent["section_title_path"],
+                "section_heading": parent["section_heading"],
+            })
+            child.update({
+                "chunk_id": f"{doc_id}_{parent['start'] + child_start:06d}",
+                "parent_content": parent["text"],
+                "parent_chunk_idx": parent_idx,
+                "section_title_path": parent["section_title_path"],
+                "section_heading": parent["section_heading"],
+                "metadata": metadata,
+            })
+            chunks.append(child)
+    chunks.sort(key=lambda item: item["metadata"]["chunk_start"])
+    return chunks
+
+
 def chunk_all_documents(
     documents: List[Dict],
     chunk_size: int = 200,
     chunk_overlap: int = 50,
+    *,
+    parent_sections: bool = False,
+    parent_chunk_size: int = 1200,
+    parent_chunk_overlap: int = 120,
 ) -> List[Dict]:
     """
     Chunk a list of documents.
@@ -90,13 +150,125 @@ def chunk_all_documents(
     """
     all_chunks = []
     for doc in documents:
-        chunks = chunk_text(
-            text=doc["text"],
-            doc_id=doc["doc_id"],
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-            source=doc.get("source", ""),
-            document=doc,
-        )
+        if parent_sections:
+            chunks = chunk_text_with_parent_sections(
+                text=doc["text"],
+                doc_id=doc["doc_id"],
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
+                parent_chunk_size=parent_chunk_size,
+                parent_chunk_overlap=parent_chunk_overlap,
+                source=doc.get("source", ""),
+                document=doc,
+            )
+        else:
+            chunks = chunk_text(
+                text=doc["text"],
+                doc_id=doc["doc_id"],
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
+                source=doc.get("source", ""),
+                document=doc,
+            )
         all_chunks.extend(chunks)
     return all_chunks
+
+
+def _parent_sections(
+    text: str,
+    *,
+    parent_chunk_size: int,
+    parent_chunk_overlap: int,
+    fallback_title: str = "",
+) -> List[Dict[str, Any]]:
+    heading_ranges = _heading_ranges(text, fallback_title=fallback_title)
+    parents: List[Dict[str, Any]] = []
+    for section in heading_ranges:
+        section_text = section["text"]
+        if len(section_text) <= parent_chunk_size:
+            parents.append(section)
+            continue
+        for part_start, part_end in _window_ranges(
+            len(section_text),
+            chunk_size=parent_chunk_size,
+            chunk_overlap=parent_chunk_overlap,
+        ):
+            part_text = section_text[part_start:part_end]
+            if part_text.strip():
+                parent = dict(section)
+                parent.update({
+                    "start": section["start"] + part_start,
+                    "end": section["start"] + part_end,
+                    "text": part_text,
+                })
+                parents.append(parent)
+    if not parents and text.strip():
+        parents.append({
+            "start": 0,
+            "end": len(text),
+            "text": text,
+            "section_title_path": [fallback_title] if fallback_title else [],
+            "section_heading": fallback_title,
+        })
+    return parents
+
+
+def _heading_ranges(text: str, *, fallback_title: str = "") -> List[Dict[str, Any]]:
+    headings: List[Dict[str, Any]] = []
+    stack: List[str] = []
+    for match in HEADING_RE.finditer(text):
+        level = len(match.group(1))
+        title = re.sub(r"[`*_]", "", match.group(2)).strip()
+        stack = stack[: level - 1]
+        stack.append(title)
+        headings.append({
+            "start": match.start(),
+            "level": level,
+            "title": title,
+            "path": list(stack),
+        })
+
+    if not headings:
+        return [{
+            "start": 0,
+            "end": len(text),
+            "text": text,
+            "section_title_path": [fallback_title] if fallback_title else [],
+            "section_heading": fallback_title,
+        }]
+
+    ranges: List[Dict[str, Any]] = []
+    if headings[0]["start"] > 0 and text[: headings[0]["start"]].strip():
+        ranges.append({
+            "start": 0,
+            "end": headings[0]["start"],
+            "text": text[: headings[0]["start"]],
+            "section_title_path": [fallback_title] if fallback_title else [],
+            "section_heading": fallback_title,
+        })
+    for index, heading in enumerate(headings):
+        end = headings[index + 1]["start"] if index + 1 < len(headings) else len(text)
+        section_text = text[heading["start"]:end]
+        if not section_text.strip():
+            continue
+        ranges.append({
+            "start": heading["start"],
+            "end": end,
+            "text": section_text,
+            "section_title_path": heading["path"],
+            "section_heading": heading["title"],
+        })
+    return ranges
+
+
+def _window_ranges(length: int, *, chunk_size: int, chunk_overlap: int) -> List[tuple[int, int]]:
+    step = chunk_size - chunk_overlap
+    if step <= 0:
+        raise ValueError("parent_chunk_size must be > parent_chunk_overlap")
+    ranges: List[tuple[int, int]] = []
+    for start in range(0, max(length, 1), step):
+        if start > 0 and start + chunk_overlap >= length:
+            break
+        end = min(start + chunk_size, length)
+        ranges.append((start, end))
+    return ranges
