@@ -23,6 +23,11 @@
   rrf_k=20、fetch_multiplier=5。
 - v2 生成评测使用 Weighted Hybrid RRF 重跑 RAGAS 三项：faithfulness=0.6439，
   context_precision=0.5172，context_recall=0.3684。
+- v2.3 retrieval-only candidate-grid rerank 是当前最佳严格检索实验：
+  NDCG@10=0.6163，Recall@10=0.5310，Hit@10=0.9133。
+- v2.4 deterministic variants/routes 已做 no-rerank 诊断：plain weighted
+  hybrid NDCG@10=0.4383，而 variants/routes 路径降到 0.2665，因此 routes
+  不应作为默认检索策略。
 - Python 3.12.13、PyTorch 2.12、Transformers 4.57、FAISS 1.14 已验证。
 - 同一 `sources.lock.yaml` 连续构建，文档和 Chunk 哈希一致。
 
@@ -180,5 +185,6 @@ v2 查询类型固定为事实型 40、操作型 45、比较型 30、故障排�
 Golden Queries、v2 150 条 Golden Queries、BM25/BGE-M3/Hybrid 检索评测和
 RAGAS 三项生成评测。不能再声称 NDCG@10=0.86 或 0.87；当前真实 v1 结果中
 最佳检索项为 BGE-M3 Dense NDCG@10=0.4045，最新 v2 结果中最佳检索项为
-Weighted Hybrid RRF NDCG@10=0.4338。v2 review 是 Codex-assisted，一旦用于
-简历或正式对外材料，建议再补一次人工抽检。
+Weighted Hybrid RRF NDCG@10=0.4338；当前最佳 retrieval-only 实验为 v2.3
+candidate-grid rerank NDCG@10=0.6163。v2.4 routes 诊断是负向结果，不能写成
+效果提升。v2 review 是 Codex-assisted，一旦用于简历或正式对外材料，建议再补一次人工抽检。

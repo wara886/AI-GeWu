@@ -111,6 +111,7 @@ Latest retrieval-only experiments:
 | v2.1 | Weighted Hybrid + BGE reranker | 0.5901 | 0.5009 | Retrieval-only, provisional generation/RAGAS was run separately |
 | v2.2 | Weighted Hybrid + doc-window + BGE reranker | 0.6120 | 0.5275 | Retrieval-only, generation not rerun |
 | v2.3 | Candidate grid best: Weighted Hybrid + doc-window + BGE reranker | 0.6163 | 0.5310 | Retrieval-only, generation/RAGAS not rerun |
+| v2.4 | Deterministic variants/routes no-rerank check | 0.4383 best plain weighted hybrid; routes path 0.2665 | 0.3858 best plain weighted hybrid; routes path 0.2649 | Routes were evaluated and should not be a default strategy |
 
 Metric interpretation:
 
@@ -122,9 +123,11 @@ Metric interpretation:
 
 The current bottleneck is candidate acquisition. v2.3 candidate-grid analysis shows that wider
 neighbor windows and larger rerank pools produce only a small gain over v2.2. Low-ceiling failures
-are concentrated in procedural, document-origin, and English-document queries. The next benchmark
-work should focus on query rewrite/translation, heading-aware parent sections, and procedural
-multi-search routes before claiming higher NDCG/Recall levels.
+are concentrated in procedural, document-origin, and English-document queries. v2.4 shows that
+broad deterministic query routes add too much noise, so they stay behind explicit config. The next
+benchmark work should focus on narrower exact metadata/API-symbol boosts, better heading-aware
+indexing, graph/path-aware recall, and low-ceiling label review before claiming higher NDCG/Recall
+levels.
 
 ## Run The Python Agent
 
