@@ -836,10 +836,11 @@ async function loadStatus() {
   try {
     const s = await fetch('/api/status').then(r => r.json());
     const rewrite = s.rag_rewrite_enabled ? 'rewrite on' : 'rewrite off';
+    const variants = s.rag_query_variants_enabled ? 'variants on' : 'variants off';
     const kg = s.neo4j === 'connected' && s.neo4j_enabled ? 'kg on' : 'kg off';
     const uploadBoost = s.rag_upload_boost_enabled ? 'upload boost' : 'upload normal';
     document.getElementById('runtimeStatus').innerHTML =
-      `<strong>${escHtml(s.llm_provider || 'llm')}</strong> · ${escHtml(s.embedding_provider || 'embedding')} · ${rewrite} · ${kg} · ${uploadBoost}`;
+      `<strong>${escHtml(s.llm_provider || 'llm')}</strong> · ${escHtml(s.embedding_provider || 'embedding')} · ${rewrite} · ${variants} · ${kg} · ${uploadBoost}`;
   } catch(e) {
     document.getElementById('runtimeStatus').textContent = '状态不可用';
   }

@@ -12,6 +12,7 @@ from internal.infra.infra import Infrastructure
 from internal.llm.llm import Client as LLMClient
 from internal.llm.llm import Message
 from internal.rag.kg import KGStore
+from internal.rag.query_variants import build_query_variants
 from internal.rag.reranker import (
     LocalCrossEncoderReranker,
     LocalRerankerError,
@@ -438,11 +439,22 @@ class Engine:
 
     def _rewrite_queries(self, question: str) -> List[str]:
         queries = [question]
+        target = max(1, int(getattr(self.cfg, "rag_rewrite_num_queries", 3) or 3))
+        if getattr(self.cfg, "rag_query_variants_enabled", False):
+            max_variants = max(1, int(getattr(self.cfg, "rag_query_variants_max", 3) or 3))
+            for item in build_query_variants(
+                question,
+                max_variants=max_variants,
+                enable_routes=bool(getattr(self.cfg, "rag_query_routes_enabled", False)),
+            ):
+                if item and item not in queries:
+                    queries.append(item)
+                if len(queries) >= target:
+                    return queries
         if not getattr(self.cfg, "rag_rewrite_enabled", False):
             return queries
         if not self._llm.cfg.is_real_llm():
             return queries
-        target = max(1, int(getattr(self.cfg, "rag_rewrite_num_queries", 3) or 3))
         if target <= 1:
             return queries
         try:

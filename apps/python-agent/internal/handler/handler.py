@@ -220,6 +220,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "embedding_dim": cfg.rag_milvus_dim,
             "rag_rewrite_enabled": cfg.rag_rewrite_enabled,
             "rag_rewrite_timeout_ms": cfg.rag_rewrite_timeout_ms,
+            "rag_query_variants_enabled": cfg.rag_query_variants_enabled,
+            "rag_query_routes_enabled": cfg.rag_query_routes_enabled,
             "rag_search_timeout_ms": cfg.rag_search_timeout_ms,
             "kg_search_timeout_ms": cfg.kg_search_timeout_ms,
             "rag_generation_timeout_ms": cfg.rag_generation_timeout_ms,

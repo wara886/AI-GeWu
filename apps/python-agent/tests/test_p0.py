@@ -284,10 +284,57 @@ class P0BaselineTests(unittest.TestCase):
 
     def test_query_rewrite_falls_back_to_original_when_llm_unavailable(self):
         engine = Engine.__new__(Engine)
-        engine.cfg = SimpleNamespace(rag_rewrite_enabled=True, rag_rewrite_num_queries=3)
+        engine.cfg = SimpleNamespace(
+            rag_rewrite_enabled=True,
+            rag_rewrite_num_queries=3,
+            rag_query_variants_enabled=False,
+        )
         engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_llm=lambda: False))
 
         self.assertEqual(engine._rewrite_queries("原始问题"), ["原始问题"])
+
+    def test_query_variants_are_config_gated_and_deduped(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rewrite_enabled=False,
+            rag_rewrite_num_queries=3,
+            rag_query_variants_enabled=True,
+            rag_query_variants_max=3,
+            rag_query_routes_enabled=False,
+        )
+        engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_llm=lambda: False))
+
+        queries = engine._rewrite_queries("如何通过CSV文件为Docker组织邀请多名成员？")
+
+        self.assertEqual(queries[0], "如何通过CSV文件为Docker组织邀请多名成员？")
+        self.assertEqual(len(queries), 3)
+        self.assertTrue(any("invite" in item.lower() for item in queries[1:]))
+
+    def test_query_variants_survive_llm_rewrite_timeout(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rewrite_enabled=True,
+            rag_rewrite_num_queries=3,
+            rag_rewrite_timeout_ms=1,
+            rag_query_variants_enabled=True,
+            rag_query_variants_max=2,
+            rag_query_routes_enabled=False,
+        )
+        engine._executor = ThreadPoolExecutor(max_workers=1)
+        engine._llm = SimpleNamespace(
+            cfg=SimpleNamespace(is_real_llm=lambda: True),
+            chat=lambda *_args, **_kwargs: (time.sleep(0.05) or '{"rewrites":["slow"]}'),
+        )
+        try:
+            queries = engine._rewrite_queries("如何通过CSV文件为Docker组织邀请多名成员？")
+        finally:
+            engine._executor.shutdown(wait=False)
+
+        self.assertEqual(queries[0], "如何通过CSV文件为Docker组织邀请多名成员？")
+        self.assertTrue(any("invite" in item.lower() for item in queries[1:]))
+        self.assertNotIn("slow", queries)
 
     def test_query_rewrite_timeout_falls_back_to_original(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -297,6 +344,7 @@ class P0BaselineTests(unittest.TestCase):
             rag_rewrite_enabled=True,
             rag_rewrite_num_queries=3,
             rag_rewrite_timeout_ms=1,
+            rag_query_variants_enabled=False,
         )
         engine._executor = ThreadPoolExecutor(max_workers=1)
         engine._llm = SimpleNamespace(
@@ -307,6 +355,19 @@ class P0BaselineTests(unittest.TestCase):
             self.assertEqual(engine._rewrite_queries("原始问题"), ["原始问题"])
         finally:
             engine._executor.shutdown(wait=False)
+
+    def test_query_variants_config_can_be_overridden_by_env(self):
+        env = {
+            "AGI_RAG_QUERY_VARIANTS_ENABLED": "true",
+            "AGI_RAG_QUERY_VARIANTS_MAX": "5",
+            "AGI_RAG_QUERY_ROUTES_ENABLED": "true",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            cfg = default_config()
+
+        self.assertTrue(cfg.rag_query_variants_enabled)
+        self.assertEqual(cfg.rag_query_variants_max, 5)
+        self.assertTrue(cfg.rag_query_routes_enabled)
 
     def test_generation_timeout_returns_context_fallback(self):
         from concurrent.futures import ThreadPoolExecutor

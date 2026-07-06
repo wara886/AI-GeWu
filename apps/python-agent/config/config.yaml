@@ -66,6 +66,10 @@ rag:
     enabled: true
     num_queries: 3
     timeout_ms: 3000
+  query_variants:
+    enabled: false
+    max_variants: 3
+    routes_enabled: false
   upload_boost:
     enabled: true
     recent_docs: 3
