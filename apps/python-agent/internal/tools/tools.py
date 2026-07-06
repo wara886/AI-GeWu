@@ -1,4 +1,5 @@
 # tools — 工具定义与调用（time / weather / search）
+import json
 import logging
 import os
 import time
@@ -24,6 +25,38 @@ class CallResult:
     success: bool
     content: str
     error: Optional[str] = None
+    duration_ms: int = 0
+    error_code: str = ""
+    retryable: bool = False
+    metadata: Optional[Dict[str, str]] = None
+
+
+@dataclass
+class ToolError:
+    code: str
+    message: str
+    retryable: bool = False
+
+
+@dataclass
+class ToolResult:
+    success: bool
+    payload: str = ""
+    payload_json: Optional[Dict[str, Any]] = None
+    error: Optional[ToolError] = None
+    duration_ms: int = 0
+    metadata: Optional[Dict[str, str]] = None
+
+    def to_call_result(self) -> CallResult:
+        return CallResult(
+            success=self.success,
+            content=self.payload,
+            error=self.error.message if self.error else None,
+            duration_ms=self.duration_ms,
+            error_code=self.error.code if self.error else "",
+            retryable=self.error.retryable if self.error else False,
+            metadata=self.metadata,
+        )
 
 
 # ─────────────────────────────── 内置工具 ────────────────────────────────
@@ -158,16 +191,46 @@ class ToolExecutor:
         self._tool_map = {t.name: t for t in self.tools}
 
     def call(self, tool_name: str, args: Dict[str, str]) -> CallResult:
+        return self.call_structured(tool_name, args).to_call_result()
+
+    def call_structured(self, tool_name: str, args: Dict[str, str]) -> ToolResult:
+        started = time.monotonic()
         if tool_name not in self._tool_map:
-            return CallResult(success=False, content="", error=f"工具 {tool_name} 不存在")
+            return ToolResult(
+                success=False,
+                error=ToolError(code="not_found", message=f"工具 {tool_name} 不存在", retryable=False),
+                duration_ms=int((time.monotonic() - started) * 1000),
+                metadata={"tool_name": tool_name},
+            )
 
         tool = self._tool_map[tool_name]
         try:
             result = tool.func(args)
-            return CallResult(success=True, content=str(result))
+            payload = str(result)
+            payload_json = None
+            stripped = payload.strip()
+            if stripped.startswith("{") and stripped.endswith("}"):
+                try:
+                    parsed = json.loads(stripped)
+                    if isinstance(parsed, dict):
+                        payload_json = parsed
+                except Exception:
+                    payload_json = None
+            return ToolResult(
+                success=True,
+                payload=payload,
+                payload_json=payload_json,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                metadata={"tool_name": tool_name, "is_mcp": str(tool.is_mcp).lower()},
+            )
         except Exception as e:
             logger.error("工具调用失败: %s", e)
-            return CallResult(success=False, content="", error=str(e))
+            return ToolResult(
+                success=False,
+                error=ToolError(code="internal", message=str(e), retryable=True),
+                duration_ms=int((time.monotonic() - started) * 1000),
+                metadata={"tool_name": tool_name, "is_mcp": str(tool.is_mcp).lower()},
+            )
 
     def get_tool_descriptions(self) -> List[Dict[str, Any]]:
         descriptions = []

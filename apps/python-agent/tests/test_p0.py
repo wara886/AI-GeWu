@@ -16,7 +16,16 @@ if FINAL_ROOT not in sys.path:
 
 from config.config import default_config
 from internal.agent.agent import ChatOptions, UnifiedAgent
+from internal.promptctx.promptctx import (
+    ContextQuery,
+    StepObservation,
+    TaskMemBuffer,
+    ToolCallTrace,
+    ToolStateTracker,
+    build_default_assembler,
+)
 from internal.rag import Engine, TextSplitter
+from internal.runtime.runtime import RuntimeState
 from internal.tools.tools import ToolExecutor, default_tools
 
 
@@ -738,6 +747,99 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(resp.mode, "tool")
         self.assertEqual(resp.tool_call["tool_name"], "get_time")
+
+    def test_tool_executor_returns_structured_tool_result(self):
+        executor = ToolExecutor(default_tools())
+
+        result = executor.call_structured("get_time", {})
+
+        self.assertTrue(result.success)
+        self.assertTrue(result.payload)
+        self.assertGreaterEqual(result.duration_ms, 0)
+        self.assertEqual(result.metadata["tool_name"], "get_time")
+
+    def test_tool_executor_structured_error_is_retry_aware(self):
+        executor = ToolExecutor(default_tools())
+
+        result = executor.call_structured("missing_tool", {})
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.error.code, "not_found")
+        self.assertFalse(result.error.retryable)
+
+    def test_context_assembler_renders_schema_slots_and_traces(self):
+        task_mem = TaskMemBuffer()
+        task_mem.push(StepObservation(step_id=1, tool_name="search_web", result="result body"))
+        tool_tracker = ToolStateTracker()
+        tool_tracker.record(ToolCallTrace(tool_name="search_web", success=True, summary="result body"))
+        assembler = build_default_assembler(
+            preference_provider=lambda user_id: {"语言": "中文"} if user_id else {},
+            recall_fn=lambda text, top_k: [SimpleNamespace(content="长期记忆", importance=0.9)],
+            tool_provider=lambda: {"search_web": default_tools()[2]},
+            planner_provider=lambda: SimpleNamespace(
+                task_id="task-1",
+                query="查资料",
+                status="running",
+                phase="executing",
+                total_steps=2,
+                current_step=0,
+                interrupted_at=0,
+                next_step_name="search",
+                next_step_tool="search_web",
+            ),
+            task_mem=task_mem,
+            tool_tracker=tool_tracker,
+        )
+
+        rendered = assembler.assemble(ContextQuery(text="查资料", mode="react", task_id="task-1")).render()
+
+        self.assertIn("【硬性约束】", rendered)
+        self.assertIn("【任务规划】", rendered)
+        self.assertIn("【任务记忆】", rendered)
+        self.assertIn("【可用工具】", rendered)
+        self.assertIn("语言: 中文", rendered)
+        self.assertIn("长期记忆", rendered)
+
+    def test_runtime_state_tracks_status_and_snapshot(self):
+        runtime = RuntimeState(task_id="task-1", query="hello")
+
+        runtime.start("tool")
+        runtime.step(name="调用工具", tool="get_time")
+        runtime.complete()
+        snapshot = runtime.snapshot()
+
+        self.assertEqual(snapshot["status"], "completed")
+        self.assertEqual(snapshot["phase"], "done")
+        self.assertEqual(snapshot["mode"], "tool")
+        self.assertEqual(snapshot["current_step"], 1)
+        self.assertTrue(any(event["event"] == "complete" for event in snapshot["events"]))
+
+    def test_agent_tool_response_contains_runtime_and_structured_tool_fields(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content: None,
+            publish_event=lambda event_type, payload: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options("现在几点？", ChatOptions(explicit=False))
+
+        self.assertEqual(resp.mode, "tool")
+        self.assertEqual(resp.task["status"], "completed")
+        self.assertEqual(resp.task["mode"], "tool")
+        self.assertIn("duration_ms", resp.tool_call)
+        self.assertIn("metadata", resp.tool_call)
 
     def test_identity_prompt_uses_current_model_config(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
