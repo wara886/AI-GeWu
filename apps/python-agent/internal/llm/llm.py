@@ -8,6 +8,7 @@ from typing import Dict, List, Optional
 import requests
 
 from config.config import APIConfig
+from internal.llm.local_embedding import LocalBGEEmbedder
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ class Client:
     def __init__(self, cfg: APIConfig):
         self.cfg = cfg
         self._timeout = 60
+        self._local_embedder: Optional[LocalBGEEmbedder] = None
         self._mock_responses = {
             "你是谁": "我是一个全能 AI 助手，具备知识库、工具调用、推理、记忆和稳定执行能力。",
             "后端工程师": "后端工程师负责服务器端逻辑开发：API 设计、数据库、业务逻辑、系统架构、性能优化。",
@@ -79,15 +81,28 @@ class Client:
 
     # ── Embedding ───────────────────────────────────────────────────────────
 
-    def embed(self, text: str) -> List[float]:
-        """文本向量化；未配置或调用失败时返回 Mock 向量。"""
-        if not self.cfg.is_real_embedding():
+    def embed(self, text: str, purpose: str = "document") -> List[float]:
+        """文本向量化；未配置时返回 Mock，本地模型配置错误时显式抛错。"""
+        if self.cfg.embedding_provider == "local":
+            return self._call_local_embed(text, purpose=purpose)
+        if self.cfg.embedding_provider == "mock" or not self.cfg.is_real_embedding():
             return self._mock_embed(text)
         try:
             return self._call_embed(text)
         except Exception as e:
             logger.error("Embedding API 调用失败: %s，回退到 Mock", e)
             return self._mock_embed(text)
+
+    def _call_local_embed(self, text: str, purpose: str = "document") -> List[float]:
+        if self._local_embedder is None:
+            self._local_embedder = LocalBGEEmbedder(
+                model_path=self.cfg.embedding_model_path,
+                device=self.cfg.embedding_device,
+                batch_size=self.cfg.embedding_batch_size,
+            )
+        if purpose == "query":
+            return self._local_embedder.embed_query(text)
+        return self._local_embedder.embed_documents([text])[0]
 
     def _call_embed(self, text: str) -> List[float]:
         api_url = self.cfg.embedding_api_url

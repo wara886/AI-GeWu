@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Dict, Iterable, Optional
+from typing import Dict, Iterable, List, Optional
 
 
 def iter_jsonl(path: str | Path) -> Iterable[Dict]:
@@ -53,6 +53,24 @@ def format_benchmark_chunk_content(chunk: Dict) -> str:
     return text
 
 
+def _with_parent_content(chunks: List[Dict], parent_size: int = 4, parent_overlap: int = 1) -> List[Dict]:
+    by_doc: Dict[str, List[Dict]] = {}
+    for chunk in chunks:
+        doc_id = str(chunk.get("doc_id") or chunk.get("chunk_id") or "")
+        by_doc.setdefault(doc_id, []).append(chunk)
+    step = max(1, parent_size - max(0, parent_overlap))
+    for doc_chunks in by_doc.values():
+        doc_chunks.sort(key=benchmark_chunk_index)
+        for start in range(0, len(doc_chunks), step):
+            parent_idx = start // step
+            group = doc_chunks[start : start + parent_size]
+            parent_content = "\n\n".join(format_benchmark_chunk_content(item) for item in group)
+            for item in group:
+                item.setdefault("parent_content", parent_content)
+                item.setdefault("parent_chunk_idx", parent_idx)
+    return chunks
+
+
 def import_benchmark_chunks(
     chunks_path: str | Path,
     inf,
@@ -68,7 +86,12 @@ def import_benchmark_chunks(
     embedded = 0
     milvus_inserted = 0
 
-    for chunk in iter_jsonl(chunks_path):
+    chunks = list(iter_jsonl(chunks_path))
+    if limit:
+        chunks = chunks[:limit]
+    chunks = _with_parent_content(chunks)
+
+    for chunk in chunks:
         if limit and imported >= limit:
             break
 
@@ -101,6 +124,8 @@ def import_benchmark_chunks(
             source_url=str(chunk.get("source_url") or ""),
             language=str(chunk.get("language") or ""),
             domain=str(chunk.get("domain") or ""),
+            parent_content=str(chunk.get("parent_text") or chunk.get("parent_content") or ""),
+            parent_chunk_idx=chunk.get("parent_chunk_idx"),
             metadata_json=metadata_json,
         )
         if pg_id <= 0:

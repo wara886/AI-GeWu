@@ -53,6 +53,12 @@ def build_rag_search_body(query: str, top_k: int) -> Dict:
     return {
         "query": {
             "bool": {
+                "filter": [
+                    {"exists": {"field": "external_chunk_id"}},
+                ],
+                "must_not": [
+                    {"term": {"external_chunk_id.keyword": ""}},
+                ],
                 "should": should,
                 "minimum_should_match": 1,
             }
@@ -85,6 +91,13 @@ try:
 except ImportError:
     _HAS_MILVUS = False
 
+try:
+    from neo4j import GraphDatabase
+    _HAS_NEO4J = True
+except ImportError:
+    GraphDatabase = None
+    _HAS_NEO4J = False
+
 
 @dataclass
 class Status:
@@ -92,6 +105,7 @@ class Status:
     postgresql: str = "disconnected"
     elasticsearch: str = "disconnected"
     kafka: str = "disconnected"
+    neo4j: str = "disabled"
 
 
 @dataclass
@@ -112,11 +126,13 @@ class Infrastructure:
         self._es = None
         self._kafka_producer = None
         self._milvus = None
+        self._neo4j = None
 
         self._connect_postgres()
         self._connect_es()
         self._connect_kafka()
         self._connect_milvus()
+        self._connect_neo4j()
 
     # ─────────────────────────────── PostgreSQL ───────────────────────────────
 
@@ -185,19 +201,31 @@ class Infrastructure:
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS source_url TEXT",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS language TEXT",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS domain TEXT",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS parent_content TEXT",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS parent_chunk_idx INT",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS metadata JSONB",
             "CREATE UNIQUE INDEX IF NOT EXISTS rag_chunks_external_chunk_id_uidx ON rag_chunks (external_chunk_id)",
+            "CREATE INDEX IF NOT EXISTS rag_chunks_source_created_idx ON rag_chunks (source_path, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS rag_chunks_doc_chunk_idx ON rag_chunks (doc_id, chunk_idx)",
         ]
         with self._pg.cursor() as cur:
             for ddl in ddls:
                 try:
                     cur.execute(ddl)
                 except Exception as e:
+                    try:
+                        self._pg.rollback()
+                    except Exception:
+                        pass
                     logger.warning("⚠️  PG 建表失败: %s", e)
             for ddl in rag_chunk_alters:
                 try:
                     cur.execute(ddl)
                 except Exception as e:
+                    try:
+                        self._pg.rollback()
+                    except Exception:
+                        pass
                     logger.warning("⚠️  PG rag_chunks 扩展字段初始化失败: %s", e)
         logger.info("✅ PostgreSQL 表结构已初始化")
 
@@ -327,6 +355,8 @@ class Infrastructure:
         source_url: str = "",
         language: str = "",
         domain: str = "",
+        parent_content: str = "",
+        parent_chunk_idx: Optional[int] = None,
         metadata_json: str = "{}",
     ) -> int:
         if not self._pg:
@@ -338,9 +368,10 @@ class Infrastructure:
                         """INSERT INTO rag_chunks (
                                doc_hash, chunk_idx, content, embedding,
                                external_chunk_id, doc_id, title, source_path,
-                               source_url, language, domain, metadata
+                               source_url, language, domain,
+                               parent_content, parent_chunk_idx, metadata
                            )
-                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                            ON CONFLICT (external_chunk_id) DO UPDATE SET
                                doc_hash = EXCLUDED.doc_hash,
                                chunk_idx = EXCLUDED.chunk_idx,
@@ -352,6 +383,8 @@ class Infrastructure:
                                source_url = EXCLUDED.source_url,
                                language = EXCLUDED.language,
                                domain = EXCLUDED.domain,
+                               parent_content = EXCLUDED.parent_content,
+                               parent_chunk_idx = EXCLUDED.parent_chunk_idx,
                                metadata = EXCLUDED.metadata
                            RETURNING id""",
                         (
@@ -366,13 +399,17 @@ class Infrastructure:
                             source_url,
                             language,
                             domain,
+                            parent_content,
+                            parent_chunk_idx,
                             metadata_json,
                         ),
                     )
                 else:
                     cur.execute(
-                        "INSERT INTO rag_chunks (doc_hash, chunk_idx, content, embedding) VALUES (%s, %s, %s, %s) RETURNING id",
-                        (doc_hash, chunk_idx, content, embedding_json),
+                        """INSERT INTO rag_chunks
+                              (doc_hash, chunk_idx, content, embedding, parent_content, parent_chunk_idx)
+                           VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
+                        (doc_hash, chunk_idx, content, embedding_json, parent_content, parent_chunk_idx),
                     )
                 row = cur.fetchone()
                 return row[0] if row else -1
@@ -401,14 +438,30 @@ class Infrastructure:
                 placeholders = ",".join(["%s"] * len(ids))
                 cur.execute(
                     f"""SELECT id, content, external_chunk_id, doc_id, title,
-                               source_path, source_url, language, domain
+                               source_path, source_url, language, domain,
+                               chunk_idx, parent_content, parent_chunk_idx, metadata
                         FROM rag_chunks WHERE id IN ({placeholders})""",
                     tuple(ids),
                 )
                 rows = []
-                for rid, content, external_chunk_id, doc_id, title, source_path, source_url, language, domain in cur.fetchall():
+                for (
+                    rid,
+                    content,
+                    external_chunk_id,
+                    doc_id,
+                    title,
+                    source_path,
+                    source_url,
+                    language,
+                    domain,
+                    chunk_idx,
+                    parent_content,
+                    parent_chunk_idx,
+                    metadata,
+                ) in cur.fetchall():
                     rows.append({
                         "id": rid,
+                        "pg_id": rid,
                         "content": content,
                         "external_chunk_id": external_chunk_id,
                         "doc_id": doc_id,
@@ -417,10 +470,256 @@ class Infrastructure:
                         "source_url": source_url,
                         "language": language,
                         "domain": domain,
+                        "chunk_idx": chunk_idx,
+                        "parent_content": parent_content,
+                        "parent_chunk_idx": parent_chunk_idx,
+                        "metadata": metadata or {},
                     })
                 return rows
         except Exception as e:
             logger.warning("⚠️  加载 RAG chunks 失败: %s", e)
+            return []
+
+    def load_recent_upload_doc_ids(self, limit: int = 3) -> List[str]:
+        if not self._pg:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT doc_id
+                       FROM rag_chunks
+                       WHERE source_path = 'upload'
+                         AND NULLIF(doc_id, '') IS NOT NULL
+                       GROUP BY doc_id
+                       ORDER BY MAX(created_at) DESC
+                       LIMIT %s""",
+                    (max(1, int(limit)),),
+                )
+                return [str(row[0]) for row in cur.fetchall() if row and row[0]]
+        except Exception as e:
+            logger.warning("⚠️  加载最近上传文档失败: %s", e)
+            return []
+
+    def load_rag_chunks_by_doc_ids(self, doc_ids: List[str], limit: int = 20) -> List[dict]:
+        if not self._pg or not doc_ids:
+            return []
+        clean_doc_ids = [str(doc_id) for doc_id in doc_ids if str(doc_id or "").strip()]
+        if not clean_doc_ids:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                placeholders = ",".join(["%s"] * len(clean_doc_ids))
+                cur.execute(
+                    f"""SELECT id, content, external_chunk_id, doc_id, title,
+                               source_path, source_url, language, domain,
+                               chunk_idx, parent_content, parent_chunk_idx, metadata
+                        FROM rag_chunks
+                        WHERE doc_id IN ({placeholders})
+                          AND NULLIF(external_chunk_id, '') IS NOT NULL
+                        ORDER BY created_at DESC, chunk_idx
+                        LIMIT %s""",
+                    tuple(clean_doc_ids) + (max(1, int(limit)),),
+                )
+                rows = []
+                for (
+                    rid,
+                    content,
+                    external_chunk_id,
+                    doc_id,
+                    title,
+                    source_path,
+                    source_url,
+                    language,
+                    domain,
+                    chunk_idx,
+                    parent_content,
+                    parent_chunk_idx,
+                    metadata,
+                ) in cur.fetchall():
+                    rows.append({
+                        "id": int(rid),
+                        "pg_id": int(rid),
+                        "content": content,
+                        "external_chunk_id": external_chunk_id,
+                        "doc_id": doc_id,
+                        "title": title,
+                        "source_path": source_path,
+                        "source_url": source_url,
+                        "language": language,
+                        "domain": domain,
+                        "chunk_idx": chunk_idx,
+                        "parent_content": parent_content,
+                        "parent_chunk_idx": parent_chunk_idx,
+                        "metadata": metadata or {},
+                    })
+                return rows
+        except Exception as e:
+            logger.warning("⚠️  按 doc_id 加载 RAG chunks 失败: %s", e)
+            return []
+
+    def update_rag_parent_content(self, updates: List[dict]) -> int:
+        if not self._pg or not updates:
+            return 0
+        updated = 0
+        try:
+            with self._pg.cursor() as cur:
+                for item in updates:
+                    pg_id = item.get("pg_id") or item.get("id")
+                    if not pg_id:
+                        continue
+                    cur.execute(
+                        """UPDATE rag_chunks
+                           SET parent_content = %s,
+                               parent_chunk_idx = %s
+                           WHERE id = %s""",
+                        (
+                            item.get("parent_content", ""),
+                            item.get("parent_chunk_idx"),
+                            int(pg_id),
+                        ),
+                    )
+                    updated += cur.rowcount
+            return updated
+        except Exception as e:
+            logger.warning("⚠️  回填 parent_content 失败: %s", e)
+            return updated
+
+    def iter_rag_chunks_for_backfill(self, *, limit: int = 0, missing_parent_only: bool = False, offset: int = 0):
+        if not self._pg:
+            return
+        where = "WHERE NULLIF(external_chunk_id, '') IS NOT NULL"
+        if missing_parent_only:
+            where += " AND COALESCE(parent_content, '') = ''"
+        sql = f"""SELECT id, content, external_chunk_id, doc_id, title,
+                         source_path, source_url, language, domain,
+                         chunk_idx, parent_content, parent_chunk_idx, metadata
+                  FROM rag_chunks
+                  {where}
+                  ORDER BY doc_id, chunk_idx, id"""
+        params = []
+        if limit and limit > 0:
+            sql += " LIMIT %s"
+            params.append(int(limit))
+        if offset and offset > 0:
+            sql += " OFFSET %s"
+            params.append(int(offset))
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(sql, tuple(params))
+                for (
+                    rid,
+                    content,
+                    external_chunk_id,
+                    doc_id,
+                    title,
+                    source_path,
+                    source_url,
+                    language,
+                    domain,
+                    chunk_idx,
+                    parent_content,
+                    parent_chunk_idx,
+                    metadata,
+                ) in cur.fetchall():
+                    yield {
+                        "id": int(rid),
+                        "pg_id": int(rid),
+                        "content": content,
+                        "external_chunk_id": external_chunk_id,
+                        "doc_id": doc_id,
+                        "title": title,
+                        "source_path": source_path,
+                        "source_url": source_url,
+                        "language": language,
+                        "domain": domain,
+                        "chunk_idx": chunk_idx,
+                        "parent_content": parent_content,
+                        "parent_chunk_idx": parent_chunk_idx,
+                        "metadata": metadata or {},
+                    }
+        except Exception as e:
+            logger.warning("⚠️  遍历 RAG chunks 失败: %s", e)
+            return
+
+    def hydrate_rag_results(self, hits: List[dict], *, require_external_chunk_id: bool = True) -> List[dict]:
+        """Use PostgreSQL as the source of truth for RAG chunk metadata."""
+        pg_ids = [int(hit["pg_id"]) for hit in hits if hit.get("pg_id") is not None]
+        rows = {row["pg_id"]: row for row in self.load_rag_chunks_by_ids(pg_ids)}
+        hydrated = []
+        for hit in hits:
+            pg_id = hit.get("pg_id")
+            meta = rows.get(int(pg_id)) if pg_id is not None else None
+            if not meta:
+                continue
+            if require_external_chunk_id and not meta.get("external_chunk_id"):
+                continue
+            row = dict(hit)
+            row.update({key: value for key, value in meta.items() if value is not None})
+            if not row.get("content"):
+                row["content"] = meta.get("content", "")
+            hydrated.append(row)
+        return hydrated
+
+    def load_rag_chunk_neighbors(self, rows: List[dict], window: int = 1, limit: int = 100) -> List[dict]:
+        if not self._pg or not rows or window <= 0:
+            return []
+        seeds = [
+            (str(row.get("doc_id") or ""), int(row.get("chunk_idx") or 0))
+            for row in rows
+            if row.get("doc_id") and row.get("chunk_idx") is not None
+        ]
+        if not seeds:
+            return []
+        try:
+            loaded: Dict[int, dict] = {}
+            with self._pg.cursor() as cur:
+                for doc_id, chunk_idx in seeds:
+                    cur.execute(
+                        """SELECT id, content, external_chunk_id, doc_id, title,
+                                  source_path, source_url, language, domain,
+                                  chunk_idx, parent_content, parent_chunk_idx, metadata
+                           FROM rag_chunks
+                           WHERE doc_id = %s AND chunk_idx BETWEEN %s AND %s
+                             AND NULLIF(external_chunk_id, '') IS NOT NULL
+                           ORDER BY chunk_idx""",
+                        (doc_id, chunk_idx - window, chunk_idx + window),
+                    )
+                    for (
+                        rid,
+                        content,
+                        external_chunk_id,
+                        row_doc_id,
+                        title,
+                        source_path,
+                        source_url,
+                        language,
+                        domain,
+                        row_chunk_idx,
+                        parent_content,
+                        parent_chunk_idx,
+                        metadata,
+                    ) in cur.fetchall():
+                        loaded[int(rid)] = {
+                            "id": int(rid),
+                            "pg_id": int(rid),
+                            "content": content,
+                            "external_chunk_id": external_chunk_id,
+                            "doc_id": row_doc_id,
+                            "title": title,
+                            "source_path": source_path,
+                            "source_url": source_url,
+                            "language": language,
+                            "domain": domain,
+                            "chunk_idx": row_chunk_idx,
+                            "parent_content": parent_content,
+                            "parent_chunk_idx": parent_chunk_idx,
+                            "metadata": metadata or {},
+                        }
+                        if len(loaded) >= limit:
+                            return list(loaded.values())
+            return list(loaded.values())
+        except Exception as e:
+            logger.warning("⚠️  加载 RAG 邻居 chunks 失败: %s", e)
             return []
 
     def delete_rag_chunks_by_doc_hash(self, doc_hash: str) -> List[int]:
@@ -528,7 +827,7 @@ class Infrastructure:
                     "language": source.get("language", ""),
                     "domain": source.get("domain", ""),
                 })
-            return hits
+            return self.hydrate_rag_results(hits, require_external_chunk_id=True)
         except Exception as e:
             logger.warning("⚠️  ES 检索失败: %s", e)
             return []
@@ -574,6 +873,50 @@ class Infrastructure:
                 logger.warning("⚠️  Kafka 写入失败: %s", e)
         else:
             logger.info("📋 [Kafka-fallback] %s: %s", event_type, payload)
+
+    # ─────────────────────────────── Neo4j ───────────────────────────────────
+
+    def _connect_neo4j(self):
+        if not getattr(self.cfg, "neo4j_enabled", False):
+            self.ready.neo4j = "disabled"
+            return
+        if not _HAS_NEO4J:
+            logger.warning("⚠️  neo4j driver 未安装，GraphRAG 不可用")
+            self.ready.neo4j = "unavailable"
+            return
+        if not self.cfg.neo4j_uri:
+            logger.warning("⚠️  Neo4j 未配置，GraphRAG 不可用")
+            self.ready.neo4j = "unavailable"
+            return
+        try:
+            self._neo4j = GraphDatabase.driver(
+                self.cfg.neo4j_uri,
+                auth=(self.cfg.neo4j_user, self.cfg.neo4j_password),
+            )
+            with self._neo4j.session() as session:
+                session.run("RETURN 1").consume()
+                for ddl in (
+                    "CREATE CONSTRAINT entity_name IF NOT EXISTS FOR (e:Entity) REQUIRE e.name IS UNIQUE",
+                    "CREATE CONSTRAINT rag_chunk_pg_id IF NOT EXISTS FOR (c:Chunk) REQUIRE c.pg_id IS UNIQUE",
+                ):
+                    try:
+                        session.run(ddl).consume()
+                    except Exception as e:
+                        logger.warning("⚠️  Neo4j 约束初始化跳过: %s", e)
+            self.ready.neo4j = "connected"
+            logger.info("✅ Neo4j 已连接: %s", self.cfg.neo4j_uri)
+        except Exception as e:
+            logger.warning("⚠️  Neo4j 连接失败: %s (GraphRAG 降级)", e)
+            self._neo4j = None
+            self.ready.neo4j = "unavailable"
+
+    def neo4j_available(self) -> bool:
+        return self._neo4j is not None and self.ready.neo4j == "connected"
+
+    def neo4j_session(self):
+        if not self._neo4j:
+            raise RuntimeError("Neo4j not connected")
+        return self._neo4j.session()
 
     # ─────────────────────────────── Milvus ───────────────────────────────────
 
@@ -631,29 +974,50 @@ class Infrastructure:
                     "content": result.get("entity", {}).get("content"),
                     "score": result.get("distance", 0.0),
                 })
-            return hits
+            return self._hydrate_rag_metadata(hits)
         except Exception as e:
             logger.warning("⚠️  Milvus 检索失败: %s", e)
             return []
 
-    def insert_rag_chunks(self, pg_ids: List[int], contents: List[str], embeddings: List[List[float]]):
+    def _hydrate_rag_metadata(self, hits: List[dict]) -> List[dict]:
+        return self.hydrate_rag_results(hits, require_external_chunk_id=True)
+
+    def insert_rag_chunks(self, pg_ids: List[int], contents: List[str], embeddings: List[List[float]], metadata_rows: Optional[List[dict]] = None):
         """插入向量"""
         if not self._milvus:
             return
         try:
             entities = []
-            for pg_id, content, emb in zip(pg_ids, contents, embeddings):
-                entities.append({
+            for index, (pg_id, content, emb) in enumerate(zip(pg_ids, contents, embeddings)):
+                meta = metadata_rows[index] if metadata_rows and index < len(metadata_rows) else {}
+                entity = {
                     "pg_id": pg_id,
                     "content": content,
                     "vector": emb,
-                })
+                }
+                for field in ("external_chunk_id", "doc_id", "title", "source_path", "source_url", "language", "domain"):
+                    if meta.get(field):
+                        entity[field] = meta.get(field)
+                if meta.get("chunk_idx") is not None:
+                    entity["chunk_idx"] = int(meta.get("chunk_idx"))
+                entities.append(entity)
             self._milvus.insert(
                 collection_name="rag_embeddings",
                 data=entities,
             )
         except Exception as e:
             logger.warning("⚠️  Milvus 插入失败: %s", e)
+
+    def recreate_rag_embedding_collection(self):
+        if not self._milvus:
+            return
+        try:
+            if self._milvus.has_collection("rag_embeddings"):
+                self._milvus.drop_collection("rag_embeddings")
+            self._init_milvus_collections()
+        except Exception as e:
+            logger.warning("⚠️  Milvus 重建集合失败: %s", e)
+            raise
 
     def delete_rag_chunks_from_milvus(self, pg_ids: List[int]):
         """删除向量"""
@@ -694,3 +1058,8 @@ class Infrastructure:
                 self._milvus.close()
             except Exception as e:
                 logger.warning("⚠️  Milvus 关闭失败: %s", e)
+        if self._neo4j:
+            try:
+                self._neo4j.close()
+            except Exception as e:
+                logger.warning("⚠️  Neo4j 关闭失败: %s", e)

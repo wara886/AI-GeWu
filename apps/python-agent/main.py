@@ -61,6 +61,7 @@ def print_banner(cfg, inf):
     print(f"[INFO] PostgreSQL    {cfg.pg_host}:{cfg.pg_port}")
     print(f"[INFO] ElasticSearch {inf.ready.elasticsearch}")
     print(f"[INFO] Kafka         {inf.ready.kafka}")
+    print(f"[INFO] Neo4j         {inf.ready.neo4j}")
     print("----------------------------------------")
     print("[READY] 道阻且长，行则将至。")
     print("========================================")

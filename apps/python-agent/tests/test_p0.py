@@ -2,9 +2,10 @@ import os
 import sys
 import json
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import yaml
 
@@ -21,7 +22,18 @@ from internal.tools.tools import ToolExecutor, default_tools
 
 class P0BaselineTests(unittest.TestCase):
     def test_placeholder_keys_are_not_treated_as_real_credentials(self):
-        cfg = default_config()
+        clear = {
+            "AGI_LLM_API_KEY": "",
+            "MIMO_API_KEY": "",
+            "DEEPSEEK_API_KEY": "",
+            "AGI_EMBEDDING_API_KEY": "",
+            "AGI_EMBEDDING_PROVIDER": "",
+            "AGI_EMBEDDING_MODEL_PATH": "",
+        }
+        with patch.dict(os.environ, clear, clear=False):
+            for key in clear:
+                os.environ.pop(key, None)
+            cfg = default_config()
         self.assertFalse(cfg.is_real_llm())
         self.assertFalse(cfg.is_real_embedding())
 
@@ -40,13 +52,133 @@ class P0BaselineTests(unittest.TestCase):
             ["http://elasticsearch:9200", "http://backup:9200"],
         )
 
+    def test_mimo_env_key_enables_real_llm_when_agi_llm_is_unset(self):
+        env = {
+            "MIMO_API_KEY": "sk-mimo",
+        }
+        clear = {
+            "AGI_LLM_API_URL": "",
+            "AGI_LLM_API_KEY": "",
+            "AGI_LLM_MODEL": "",
+            "DEEPSEEK_API_KEY": "",
+        }
+        with patch.dict(os.environ, clear, clear=False):
+            for key in clear:
+                os.environ.pop(key, None)
+            with patch.dict(os.environ, env, clear=False):
+                cfg = default_config()
+
+        self.assertTrue(cfg.is_real_llm())
+        self.assertEqual(cfg.llm_api_url, "https://api.xiaomimimo.com/v1/chat/completions")
+        self.assertEqual(cfg.llm_api_key, "sk-mimo")
+        self.assertEqual(cfg.llm_model, "mimo-v2.5")
+
+    def test_deepseek_env_key_enables_real_llm_when_mimo_is_unset(self):
+        env = {
+            "DEEPSEEK_API_KEY": "sk-deepseek",
+            "DEEPSEEK_BASE_URL": "https://api.deepseek.com/v1",
+            "DEEPSEEK_MODEL": "deepseek-v4-pro",
+        }
+        clear = {
+            "AGI_LLM_API_URL": "",
+            "AGI_LLM_API_KEY": "",
+            "AGI_LLM_MODEL": "",
+            "MIMO_API_KEY": "",
+        }
+        with patch.dict(os.environ, clear, clear=False):
+            for key in clear:
+                os.environ.pop(key, None)
+            with patch.dict(os.environ, env, clear=False):
+                cfg = default_config()
+
+        self.assertTrue(cfg.is_real_llm())
+        self.assertEqual(cfg.llm_api_url, "https://api.deepseek.com/v1/chat/completions")
+        self.assertEqual(cfg.llm_api_key, "sk-deepseek")
+        self.assertEqual(cfg.llm_model, "deepseek-v4-pro")
+
+    def test_explicit_agi_llm_config_takes_precedence_over_provider_fallbacks(self):
+        env = {
+            "AGI_LLM_API_URL": "https://custom.example/v1/chat/completions",
+            "AGI_LLM_API_KEY": "sk-custom",
+            "AGI_LLM_MODEL": "custom-chat",
+            "MIMO_API_KEY": "sk-mimo",
+            "DEEPSEEK_API_KEY": "sk-deepseek",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            cfg = default_config()
+
+        self.assertTrue(cfg.is_real_llm())
+        self.assertEqual(cfg.llm_api_url, "https://custom.example/v1/chat/completions")
+        self.assertEqual(cfg.llm_api_key, "sk-custom")
+        self.assertEqual(cfg.llm_model, "custom-chat")
+
+    def test_local_embedding_provider_is_treated_as_real_embedding(self):
+        env = {
+            "AGI_EMBEDDING_PROVIDER": "local",
+            "AGI_EMBEDDING_MODEL_PATH": "/tmp/bge-m3",
+            "AGI_EMBEDDING_DEVICE": "cpu",
+            "AGI_EMBEDDING_BATCH_SIZE": "2",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            cfg = default_config()
+        self.assertTrue(cfg.is_real_embedding())
+        self.assertEqual(cfg.embedding_provider, "local")
+        self.assertEqual(cfg.embedding_model_path, "/tmp/bge-m3")
+        self.assertEqual(cfg.embedding_device, "cpu")
+        self.assertEqual(cfg.embedding_batch_size, 2)
+
+    def test_local_embedding_provider_missing_model_path_raises_clear_error(self):
+        from internal.llm.local_embedding import LocalBGEEmbedder, LocalEmbeddingError, QUERY_PREFIX
+
+        self.assertIn("检索", QUERY_PREFIX)
+        embedder = LocalBGEEmbedder(model_path="/tmp/definitely-missing-bge-m3")
+        with self.assertRaisesRegex(LocalEmbeddingError, "模型路径不存在"):
+            embedder.embed_documents(["hello"])
+
+    def test_llm_local_embedding_uses_query_and_document_paths(self):
+        from internal.llm import llm as llm_module
+
+        cfg = SimpleNamespace(
+            embedding_provider="local",
+            embedding_model_path="/tmp/bge-m3",
+            embedding_device="cpu",
+            embedding_batch_size=4,
+        )
+
+        class FakeLocalEmbedder:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+            def embed_query(self, text):
+                return [1.0] * 1024
+
+            def embed_documents(self, texts):
+                return [[2.0] * 1024 for _ in texts]
+
+        with patch.object(llm_module, "LocalBGEEmbedder", FakeLocalEmbedder):
+            client = llm_module.Client(cfg)
+            self.assertEqual(client.embed("query", purpose="query")[0], 1.0)
+            self.assertEqual(client.embed("doc")[0], 2.0)
+
+    def test_long_term_memory_can_use_distinct_query_embed_fn(self):
+        from internal.memory.memory import LongTerm
+
+        memory = LongTerm(SimpleNamespace(), SimpleNamespace(load_long_term_items=lambda: []))
+        memory.items = [SimpleNamespace(content="doc", importance=0.5, embedding=[1.0, 0.0])]
+        memory.set_embed_fn(lambda text: [0.0, 1.0])
+        memory.set_query_embed_fn(lambda text: [1.0, 0.0])
+
+        recalled = memory.recall("query", top_k=1)
+
+        self.assertEqual(recalled[0].content, "doc")
+
     def test_text_splitter_preserves_overlap(self):
         chunks = TextSplitter(chunk_size=4, overlap=1).split("abcdefgh")
         self.assertEqual([chunk.content for chunk in chunks], ["abcd", "defg", "gh"])
 
     def test_rrf_uses_one_based_ranks(self):
         engine = Engine.__new__(Engine)
-        engine.cfg = SimpleNamespace(rrf_constant_k=60)
+        engine.cfg = SimpleNamespace(rrf_constant_k=60, semantic_weight=1.0, bm25_weight=1.0)
         fused = engine._rrf_fuse(
             [{"pg_id": 1, "content": "first"}],
             [{"pg_id": 1, "content": "first"}],
@@ -54,6 +186,133 @@ class P0BaselineTests(unittest.TestCase):
         )
         self.assertAlmostEqual(fused[0]["score"], 2 / 61)
         self.assertEqual(fused[0]["source"], "hybrid")
+
+    def test_rrf_can_fuse_kg_with_dense_and_bm25_by_pg_id(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rrf_constant_k=60,
+            semantic_weight=1.0,
+            bm25_weight=1.0,
+            kg_weight=0.5,
+        )
+
+        fused = engine._rrf_fuse(
+            [{"pg_id": 1, "content": "dense", "external_chunk_id": "c1"}],
+            [{"pg_id": 1, "title": "bm25"}],
+            top_k=1,
+            kg_results=[{"pg_id": 1, "source_path": "kg.md"}],
+        )
+
+        self.assertAlmostEqual(fused[0]["score"], 2.5 / 61)
+        self.assertEqual(fused[0]["source"], "hybrid")
+        self.assertEqual(fused[0]["title"], "bm25")
+        self.assertEqual(fused[0]["source_path"], "kg.md")
+
+    def test_rrf_ignores_candidates_without_pg_id(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(rrf_constant_k=60, semantic_weight=1.0, bm25_weight=1.0, kg_weight=0.3)
+
+        fused = engine._rrf_fuse(
+            [{"content": "legacy"}],
+            [{"pg_id": 2, "content": "ok"}],
+            top_k=5,
+        )
+
+        self.assertEqual(len(fused), 1)
+        self.assertEqual(fused[0]["pg_id"], 2)
+
+    def test_parent_child_ingest_writes_parent_content_and_external_id(self):
+        class FakeInfra:
+            ready = SimpleNamespace(milvus="disconnected", postgresql="connected")
+
+            def __init__(self):
+                self.saved = []
+                self.indexed = []
+                self.events = []
+
+            def count_rag_chunks(self):
+                return 0
+
+            def save_rag_chunk(self, doc_hash, chunk_idx, content, embedding_json, **metadata):
+                self.saved.append((doc_hash, chunk_idx, content, metadata))
+                return len(self.saved)
+
+            def index_rag_chunk(self, pg_id, content, doc_hash, chunk_idx, **metadata):
+                self.indexed.append((pg_id, content, doc_hash, chunk_idx, metadata))
+
+            def publish_event(self, event_type, payload):
+                self.events.append((event_type, payload))
+
+            def neo4j_available(self):
+                return False
+
+        cfg = SimpleNamespace(
+            chunk_size=4,
+            chunk_overlap=1,
+            parent_chunk_size=8,
+            parent_chunk_overlap=0,
+            rag_milvus_dim=1024,
+            is_real_embedding=lambda: False,
+        )
+        llm = SimpleNamespace(cfg=cfg, embed=lambda text, purpose="document": [0.1] * 768)
+        engine = Engine(cfg, FakeInfra(), llm)
+
+        count = engine.ingest("abcdefghijkl")
+
+        self.assertGreater(count, 2)
+        first_meta = engine.inf.saved[0][3]
+        self.assertTrue(first_meta["external_chunk_id"])
+        self.assertEqual(first_meta["source_path"], "upload")
+        self.assertEqual(first_meta["parent_content"], "abcdefgh")
+        self.assertEqual(first_meta["parent_chunk_idx"], 0)
+
+    def test_parse_query_rewrites_accepts_json_and_code_fence(self):
+        engine = Engine.__new__(Engine)
+
+        rewrites = engine._parse_rewrites('```json\n{"rewrites":["Milvus active standby","rootCoord config"]}\n```')
+
+        self.assertEqual(rewrites, ["Milvus active standby", "rootCoord config"])
+
+    def test_query_rewrite_falls_back_to_original_when_llm_unavailable(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(rag_rewrite_enabled=True, rag_rewrite_num_queries=3)
+        engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_llm=lambda: False))
+
+        self.assertEqual(engine._rewrite_queries("原始问题"), ["原始问题"])
+
+    def test_query_rewrite_timeout_falls_back_to_original(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rewrite_enabled=True,
+            rag_rewrite_num_queries=3,
+            rag_rewrite_timeout_ms=1,
+        )
+        engine._executor = ThreadPoolExecutor(max_workers=1)
+        engine._llm = SimpleNamespace(
+            cfg=SimpleNamespace(is_real_llm=lambda: True),
+            chat=lambda *_args, **_kwargs: (time.sleep(0.05) or '{"rewrites":["slow"]}'),
+        )
+        try:
+            self.assertEqual(engine._rewrite_queries("原始问题"), ["原始问题"])
+        finally:
+            engine._executor.shutdown(wait=False)
+
+    def test_generation_timeout_returns_context_fallback(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(rag_generation_timeout_ms=1, rag_generation_fallback_max_chars=80)
+        engine._executor = ThreadPoolExecutor(max_workers=1)
+        engine._generate_fn = lambda *_args: (time.sleep(0.05) or "slow answer")
+        try:
+            answer = engine._generate_with_timeout("system", "user", "context body")
+        finally:
+            engine._executor.shutdown(wait=False)
+
+        self.assertIn("知识库检索结果", answer)
+        self.assertIn("context body", answer)
 
     def test_compose_matches_application_port_and_container_hosts(self):
         with open(os.path.join(FINAL_ROOT, "config", "config.yaml"), encoding="utf-8") as handle:
@@ -118,8 +377,61 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(infra.saved[0][3], "[]")
         self.assertEqual(infra.saved[0][4]["external_chunk_id"], "doc_demo_000000")
         self.assertEqual(infra.saved[0][4]["title"], "Coordinator HA")
+        self.assertTrue(infra.saved[0][4]["parent_content"])
         self.assertEqual(infra.indexed[0][0], 101)
         self.assertEqual(infra.indexed[0][4]["source_path"], "site/en/reference/coordinator_ha.md")
+
+    def test_backfill_flush_deletes_old_vectors_and_inserts_embeddings(self):
+        from scripts.backfill_milvus_embeddings import flush_batch
+
+        class FakeInfra:
+            cfg = SimpleNamespace(rag_milvus_dim=3)
+
+            def __init__(self):
+                self.deleted = []
+                self.inserted = []
+
+            def delete_rag_chunks_from_milvus(self, pg_ids):
+                self.deleted.append(pg_ids)
+
+            def insert_rag_chunks(self, pg_ids, contents, embeddings, metadata_rows=None):
+                self.inserted.append((pg_ids, contents, embeddings, metadata_rows))
+
+        class FakeLLM:
+            def embed(self, text, purpose="document"):
+                self.last_purpose = purpose
+                return [float(len(text)), 0.0, 1.0]
+
+        infra = FakeInfra()
+        llm = FakeLLM()
+        count = flush_batch(
+            infra,
+            llm,
+            [
+                (7, "abc", {"external_chunk_id": "c7"}),
+                (8, "defg", {"external_chunk_id": "c8"}),
+            ],
+            dry_run=False,
+        )
+
+        self.assertEqual(count, 2)
+        self.assertEqual(infra.deleted, [[7, 8]])
+        self.assertEqual(infra.inserted[0][0], [7, 8])
+        self.assertEqual(infra.inserted[0][2][0], [3.0, 0.0, 1.0])
+        self.assertEqual(infra.inserted[0][3][0]["external_chunk_id"], "c7")
+        self.assertEqual(llm.last_purpose, "document")
+
+    def test_backfill_flush_dry_run_does_not_write_milvus(self):
+        from scripts.backfill_milvus_embeddings import flush_batch
+
+        inf = MagicMock()
+        llm = MagicMock()
+        count = flush_batch(inf, llm, [(1, "x", {})], dry_run=True)
+
+        self.assertEqual(count, 1)
+        llm.embed.assert_not_called()
+        inf.delete_rag_chunks_from_milvus.assert_not_called()
+        inf.insert_rag_chunks.assert_not_called()
 
     def test_frontend_renders_flat_rag_results_returned_by_backend(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -141,6 +453,207 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("title", serialized)
         self.assertIn("rootCoord.activeStandby.enabled", serialized)
         self.assertGreater(serialized.count("match_phrase"), 1)
+        self.assertIn("external_chunk_id", serialized)
+
+    def test_hydrate_rag_results_filters_rows_without_external_chunk_id(self):
+        from internal.infra.infra import Infrastructure
+
+        inf = Infrastructure.__new__(Infrastructure)
+        inf.load_rag_chunks_by_ids = lambda ids: [
+            {
+                "pg_id": 1,
+                "content": "normative chunk",
+                "external_chunk_id": "doc_demo_000000",
+                "title": "Demo",
+            },
+            {
+                "pg_id": 2,
+                "content": "legacy upload chunk",
+                "external_chunk_id": "",
+            },
+        ]
+
+        rows = inf.hydrate_rag_results(
+            [
+                {"pg_id": 1, "content": "stale", "score": 1.0},
+                {"pg_id": 2, "content": "legacy", "score": 0.9},
+                {"pg_id": 3, "content": "missing", "score": 0.8},
+            ],
+            require_external_chunk_id=True,
+        )
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["external_chunk_id"], "doc_demo_000000")
+        self.assertEqual(rows[0]["content"], "normative chunk")
+
+    def test_hydrate_rag_results_preserves_parent_content(self):
+        from internal.infra.infra import Infrastructure
+
+        inf = Infrastructure.__new__(Infrastructure)
+        inf.load_rag_chunks_by_ids = lambda ids: [
+            {
+                "pg_id": 1,
+                "content": "child",
+                "external_chunk_id": "doc_demo_000001",
+                "parent_content": "larger parent context",
+                "parent_chunk_idx": 0,
+            }
+        ]
+
+        rows = inf.hydrate_rag_results([{"pg_id": 1, "content": "stale", "score": 1.0}])
+
+        self.assertEqual(rows[0]["content"], "child")
+        self.assertEqual(rows[0]["parent_content"], "larger parent context")
+
+    def test_kg_store_indexes_and_searches_with_mock_neo4j(self):
+        from internal.rag.kg import KGStore
+
+        class FakeRecord:
+            def __init__(self, data):
+                self.data = data
+
+            def get(self, key):
+                return self.data.get(key)
+
+        class FakeSession:
+            def __init__(self):
+                self.queries = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def run(self, query, params=None):
+                self.queries.append((query, params or {}))
+                if "RETURN pg_id" in query:
+                    return [FakeRecord({"pg_id": 7, "seeds": ["Milvus"], "neighbors": ["rootCoord"]})]
+                return SimpleNamespace(consume=lambda: None)
+
+        class FakeInfra:
+            def __init__(self):
+                self.session = FakeSession()
+
+            def neo4j_available(self):
+                return True
+
+            def neo4j_session(self):
+                return self.session
+
+            def hydrate_rag_results(self, hits, require_external_chunk_id=True):
+                return [{**hits[0], "content": "chunk", "external_chunk_id": "c7"}]
+
+        store = KGStore(
+            FakeInfra(),
+            SimpleNamespace(neo4j_max_hops=2, kg_weight=0.3),
+            lambda _system, _user: '{"entities":["Milvus","rootCoord"],"relations":[{"from":"Milvus","to":"rootCoord","type":"MENTIONS"}]}',
+        )
+
+        store.index_document("doc", [{"pg_id": 7, "content": "Milvus rootCoord", "chunk_idx": 0}])
+        hits = store.search("Milvus rootCoord", top_k=3)
+
+        self.assertEqual(hits[0]["pg_id"], 7)
+        self.assertEqual(hits[0]["external_chunk_id"], "c7")
+        self.assertTrue(any("MERGE (c:Chunk" in query for query, _params in store.inf.session.queries))
+        self.assertTrue(any("MENTIONED_IN" in query for query, _params in store.inf.session.queries))
+
+    def test_upload_boost_promotes_recent_upload_doc_for_upload_questions(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_upload_boost_enabled=True,
+            rag_upload_boost_recent_docs=1,
+            rag_upload_boost_weight=4.0,
+            rag_upload_boost_max_chunks=5,
+        )
+        engine._recent_upload_doc_ids = ["upload-doc"]
+
+        class FakeInfra:
+            def load_recent_upload_doc_ids(self, limit=3):
+                return ["upload-doc"]
+
+            def load_rag_chunks_by_doc_ids(self, doc_ids, limit=20):
+                return [
+                    {
+                        "pg_id": 9,
+                        "content": "The correct verification token is ZX-90210.",
+                        "external_chunk_id": "upload-doc_000000",
+                        "doc_id": "upload-doc",
+                        "title": "Uploaded Document",
+                        "source_path": "upload",
+                    }
+                ]
+
+        engine.inf = FakeInfra()
+        boosted = engine._apply_upload_boost(
+            "上传文档 verification token 是什么",
+            [{"pg_id": 1, "content": "other", "score": 10.0, "external_chunk_id": "doc_1"}],
+            top_k=5,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 9)
+        self.assertIn("upload", boosted[0]["source"])
+
+    def test_upload_boost_does_not_pollute_unrelated_questions(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_upload_boost_enabled=True,
+            rag_upload_boost_recent_docs=1,
+            rag_upload_boost_weight=4.0,
+            rag_upload_boost_max_chunks=5,
+        )
+        engine._recent_upload_doc_ids = ["upload-doc"]
+
+        class FakeInfra:
+            def load_rag_chunks_by_doc_ids(self, doc_ids, limit=20):
+                return [
+                    {
+                        "pg_id": 9,
+                        "content": "The correct verification token is ZX-90210.",
+                        "external_chunk_id": "upload-doc_000000",
+                        "doc_id": "upload-doc",
+                        "source_path": "upload",
+                    }
+                ]
+
+        engine.inf = FakeInfra()
+        boosted = engine._apply_upload_boost(
+            "Docker 扩展可以包含哪些 file 组成部分",
+            [{"pg_id": 1, "content": "docker", "score": 10.0, "external_chunk_id": "doc_1"}],
+            top_k=5,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 1)
+
+    def test_parent_backfill_builds_parent_windows(self):
+        from scripts.backfill_parent_content import build_updates
+
+        rows = [
+            {"pg_id": i + 1, "doc_id": "doc", "chunk_idx": i, "content": f"chunk {i}"}
+            for i in range(5)
+        ]
+
+        updates = build_updates(rows, parent_size=3, parent_overlap=1)
+
+        first = next(item for item in updates if item["pg_id"] == 1)
+        fourth = next(item for item in updates if item["pg_id"] == 4)
+        self.assertIn("chunk 0", first["parent_content"])
+        self.assertIn("chunk 2", first["parent_content"])
+        self.assertEqual(first["parent_chunk_idx"], 0)
+        self.assertEqual(fourth["parent_chunk_idx"], 1)
+
+    def test_neo4j_disabled_does_not_connect_or_crash(self):
+        from internal.infra import infra as infra_module
+        from internal.infra.infra import Infrastructure, Status
+
+        inf = Infrastructure.__new__(Infrastructure)
+        inf.cfg = SimpleNamespace(neo4j_enabled=False)
+        inf.ready = Status()
+        inf._neo4j = object()
+
+        inf._connect_neo4j()
+
+        self.assertEqual(inf.ready.neo4j, "disabled")
 
     def test_infrastructure_chat_history_is_safe_when_pg_unavailable(self):
         from internal.infra.infra import Infrastructure
@@ -149,7 +662,7 @@ class P0BaselineTests(unittest.TestCase):
         inf._pg = None
         self.assertIsNone(inf.save_chat_history("user", "hello"))
 
-    def test_explicit_rag_mode_routes_realtime_questions_to_tools_first(self):
+    def test_explicit_rag_mode_prioritizes_rag_when_no_tool_is_selected(self):
         from internal.memory.memory import ShortTerm
 
         class FakeInfra:
@@ -175,7 +688,7 @@ class P0BaselineTests(unittest.TestCase):
 
             def query(self, question):
                 self.called = True
-                return "RAG should not answer realtime tool questions", []
+                return "RAG answer", []
 
         agent = UnifiedAgent.__new__(UnifiedAgent)
         agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
@@ -195,9 +708,46 @@ class P0BaselineTests(unittest.TestCase):
             ChatOptions(use_rag=True, selected_tools=[], explicit=True),
         )
 
+        self.assertEqual(resp.mode, "rag")
+        self.assertEqual(resp.answer, "RAG answer")
+        self.assertTrue(agent.rag.called)
+
+    def test_selected_tool_still_takes_precedence_over_rag(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content: None,
+            publish_event=lambda event_type, payload: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=True, query=lambda question: ("RAG answer", []))
+        agent.ltm = SimpleNamespace(items=[])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options(
+            "现在几点？",
+            ChatOptions(use_rag=True, selected_tools=["get_time"], explicit=True),
+        )
+
         self.assertEqual(resp.mode, "tool")
         self.assertEqual(resp.tool_call["tool_name"], "get_time")
-        self.assertFalse(agent.rag.called)
+
+    def test_identity_prompt_uses_current_model_config(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(llm_provider="mimo", llm_model="mimo-v2.5")
+
+        prompt = agent._identity_system_prompt()
+
+        self.assertIn("provider=mimo", prompt)
+        self.assertIn("model=mimo-v2.5", prompt)
+        self.assertIn("不要使用用户偏好", prompt)
 
     def test_rag_generation_context_keeps_near_miss_answer_chunk(self):
         class FakeInfra:
@@ -224,8 +774,21 @@ class P0BaselineTests(unittest.TestCase):
                     })
                 return rows
 
+            def load_rag_chunk_neighbors(self, rows, window=1, limit=100):
+                return []
+
         engine = Engine.__new__(Engine)
-        engine.cfg = SimpleNamespace(top_k=3, rrf_constant_k=60, rag_milvus_dim=1024)
+        engine.cfg = SimpleNamespace(
+            top_k=3,
+            rrf_constant_k=60,
+            rag_milvus_dim=1024,
+            semantic_weight=1.0,
+            bm25_weight=1.0,
+            rag_context_top_k=8,
+            rag_fetch_multiplier=2,
+            rag_neighbor_window=0,
+            rag_max_context_chars=12000,
+        )
         engine.inf = FakeInfra()
         engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_embedding=lambda: False))
         engine._generate_fn = lambda _system_prompt, user_msg: user_msg
@@ -234,6 +797,123 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertIn("encode_queries", answer)
         self.assertGreaterEqual(len(results), 4)
+
+    def test_rag_metadata_context_rerank_input_includes_neighbors(self):
+        captured = {}
+
+        class FakeReranker:
+            def score(self, query, pairs):
+                captured["pairs"] = list(pairs)
+                return [1.0]
+
+        class FakeInfra:
+            def load_rag_chunk_neighbors(self, rows, window=1, limit=100):
+                return [
+                    {
+                        "pg_id": 1,
+                        "doc_id": "doc-a",
+                        "chunk_idx": 0,
+                        "content": "previous context",
+                    },
+                    {
+                        "pg_id": 2,
+                        "doc_id": "doc-a",
+                        "chunk_idx": 1,
+                        "content": "target chunk",
+                    },
+                    {
+                        "pg_id": 3,
+                        "doc_id": "doc-a",
+                        "chunk_idx": 2,
+                        "content": "next context",
+                    },
+                ]
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rerank_enabled=True,
+            rag_reranker_provider="local",
+            rag_reranker_input_mode="metadata_context",
+            rag_reranker_input_neighbor_window=1,
+        )
+        engine.inf = FakeInfra()
+        engine._reranker = FakeReranker()
+
+        rows = [
+            {
+                "pg_id": 2,
+                "doc_id": "doc-a",
+                "chunk_idx": 1,
+                "content": "target chunk",
+                "title": "Kafka Streams Guide",
+                "source_path": "docs/streams.md",
+                "score": 0.5,
+            }
+        ]
+        result = engine._rerank("query", rows, top_k=1)
+
+        scored_text = captured["pairs"][0]["text"]
+        self.assertIn("Kafka Streams Guide", scored_text)
+        self.assertIn("docs/streams.md", scored_text)
+        self.assertIn("previous context", scored_text)
+        self.assertIn("next context", scored_text)
+        self.assertEqual(result[0]["content"], "target chunk")
+        self.assertEqual(result[0]["rerank_input_mode"], "metadata_context")
+
+    def test_rag_reranker_can_promote_larger_candidate_pool(self):
+        class FakeReranker:
+            def score(self, query, pairs):
+                return [10.0 if item["pg_id"] == 4 else 0.1 for item in pairs]
+
+        class FakeInfra:
+            ready = SimpleNamespace(
+                postgresql="connected",
+                elasticsearch="connected",
+                milvus="disconnected",
+            )
+
+            def search_rag_chunks(self, query, top_k):
+                return [
+                    {
+                        "pg_id": i,
+                        "content": f"candidate {i}",
+                        "score": 100 - i,
+                        "external_chunk_id": f"doc_demo_{i:06d}",
+                        "doc_id": "doc_demo",
+                        "chunk_idx": i,
+                    }
+                    for i in range(1, 7)
+                ]
+
+            def load_rag_chunk_neighbors(self, rows, window=1, limit=100):
+                return []
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            top_k=2,
+            rrf_constant_k=60,
+            rag_milvus_dim=1024,
+            semantic_weight=1.0,
+            bm25_weight=1.0,
+            rag_context_top_k=2,
+            rag_fetch_multiplier=3,
+            rag_neighbor_window=0,
+            rag_max_context_chars=12000,
+            rag_rerank_enabled=True,
+            rag_reranker_provider="local",
+            rag_reranker_candidate_top_k=6,
+            rag_reranker_input_mode="raw",
+            rag_reranker_input_neighbor_window=0,
+        )
+        engine.inf = FakeInfra()
+        engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_embedding=lambda: False))
+        engine._generate_fn = None
+        engine._reranker = FakeReranker()
+
+        _answer, results = engine.query("query")
+
+        self.assertEqual(results[0]["pg_id"], 4)
+        self.assertEqual(len(results), 2)
 
 
 if __name__ == "__main__":

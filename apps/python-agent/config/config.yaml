@@ -5,9 +5,13 @@ llm:
   temperature: 0.7
 
 embedding:
+  provider: ""
   api_url: https://api.example.com/v3/embeddings
   api_key: ""
   model: your-embedding-model-name
+  model_path: ""
+  device: auto
+  batch_size: 8
 
 milvus:
   host: localhost
@@ -31,10 +35,52 @@ kafka:
     - localhost:29092
   topic: agent-events
 
+neo4j:
+  enabled: true
+  uri: bolt://localhost:7687
+  user: neo4j
+  password: password123
+  max_hops: 2
+
 rag:
+  parent_chunk_size: 800
+  parent_chunk_overlap: 100
   chunk_size: 200
   chunk_overlap: 50
   top_k: 3
+  rrf_constant_k: 20
+  semantic_weight: 1.2
+  bm25_weight: 1.0
+  kg_weight: 0.3
+  kg_search_timeout_ms: 2000
+  fetch_multiplier: 5
+  context_top_k: 8
+  neighbor_window: 1
+  max_context_chars: 12000
+  search_timeout_ms: 12000
+  generation_timeout_ms: 20000
+  generation_fallback_max_chars: 2400
+  worker_threads: 6
+  parallel_search_enabled: true
+  rewrite:
+    enabled: true
+    num_queries: 3
+    timeout_ms: 3000
+  upload_boost:
+    enabled: true
+    recent_docs: 3
+    weight: 4.0
+    max_chunks: 12
+  rerank_enabled: false
+  reranker_provider: none
+  reranker_model_path: ""
+  reranker_device: auto
+  reranker_batch_size: 4
+  reranker_candidate_top_k: 20
+  reranker_max_length: 512
+  reranker_input_mode: metadata_context
+  reranker_input_neighbor_window: 1
+  rag_milvus_dim: 1024
 
 memory:
   short_term_max_turns: 5
