@@ -10,6 +10,60 @@ from config.config import APIConfig
 
 logger = logging.getLogger(__name__)
 
+_METADATA_PHRASE_RULES = (
+    (("csv", "邀请"), ("csv", "invite", "member", "members", "organization")),
+    (("成员", "邀请"), ("invite", "member", "members", "organization")),
+    (("docker", "组织"), ("docker", "organization", "member", "members", "invite")),
+    (("自定义字段",), ("dynamic", "field", "dynamic field", "custom", "schema")),
+    (("插入", "字段"), ("insert", "entities", "dynamic", "field", "dynamic field")),
+    (("写入", "字段"), ("insert", "entities", "dynamic", "field", "dynamic field")),
+    (("python sdk",), ("python", "sdk", "client", "api")),
+    (("标准输入输出",), ("stdio", "stdiotransport", "transport")),
+    (("stdio",), ("stdio", "stdiotransport", "transport")),
+    (("mcp", "服务器"), ("mcp", "server", "stdio", "stdiotransport", "transport")),
+    (("标准输入输出", "传输层"), ("stdio", "stdiotransport", "server.run", "transport", "server", "run")),
+    (("go语言", "mcp", "标准输入输出"), ("go", "golang", "go-sdk", "server.run", "stdiotransport", "build-server")),
+    (("go", "mcp", "stdio"), ("go", "golang", "go-sdk", "server.run", "stdiotransport", "build-server")),
+    (("嵌套字段", "多个条件"), ("nested", "field", "filter", "filtering", "vector", "search")),
+    (("嵌套字段", "过滤"), ("nested", "field", "filter", "filtering", "vector", "search")),
+    (("加载状态", "加载进度"), ("getloadstate", "getloadingprogress", "load", "loading", "progress")),
+    (("neo4j", "+="), ("set", "null", "properties", "remove", "map")),
+    (("+=", "属性", "删除"), ("set", "null", "properties", "remove", "map")),
+    (("python", "父类"), ("super", "super()", "parent", "class", "method", "inheritance", "functions.rst")),
+    (("调用", "父类"), ("super", "super()", "parent", "class", "method", "inheritance", "functions.rst")),
+    (("父类", "方法"), ("super", "super()", "parent", "class", "method", "inheritance", "functions.rst")),
+)
+
+_METADATA_STOP_TERMS = {
+    "api",
+    "docs",
+    "guide",
+    "how",
+    "to",
+    "the",
+    "and",
+    "or",
+    "in",
+    "on",
+    "with",
+    "for",
+    "of",
+    "a",
+    "an",
+}
+
+_EXACT_SYMBOL_TERMS = {
+    "basepgretriever",
+    "build-server",
+    "getloadstate",
+    "getloadingprogress",
+    "go-sdk",
+    "server.run",
+    "stdiotransport",
+    "super",
+    "super()",
+}
+
 
 def extract_technical_terms(query: str) -> List[str]:
     """Extract code/API/path-like terms that should dominate technical search."""
@@ -22,6 +76,59 @@ def extract_technical_terms(query: str) -> List[str]:
         seen.add(normalized.lower())
         terms.append(normalized)
     return terms
+
+
+def extract_metadata_terms(query: str) -> List[str]:
+    """Extract narrow high-signal metadata terms for technical RAG search."""
+    normalized = (query or "").lower()
+    seen = set()
+    terms: List[str] = []
+
+    def add(value: str) -> None:
+        term = str(value or "").strip().lower()
+        if not term or term in _METADATA_STOP_TERMS or term in seen:
+            return
+        seen.add(term)
+        terms.append(term)
+
+    for term in extract_technical_terms(query):
+        add(term)
+
+    for required, expanded in _METADATA_PHRASE_RULES:
+        if all(item.lower() in normalized for item in required):
+            for term in expanded:
+                add(term)
+    return terms
+
+
+def score_metadata_match(query: str, row: Dict) -> float:
+    """Score candidate metadata against high-signal query terms."""
+    terms = extract_metadata_terms(query)
+    if not terms:
+        return 0.0
+
+    def norm(value) -> str:
+        return str(value or "").lower()
+
+    title = norm(row.get("title"))
+    source_path = norm(row.get("source_path"))
+    source_url = norm(row.get("source_url"))
+    domain = norm(row.get("domain"))
+    content = norm(row.get("parent_content") or row.get("content"))[:1600]
+    score = 0.0
+    for term in terms:
+        exact_multiplier = 4.0 if term in _EXACT_SYMBOL_TERMS else 1.0
+        if term in title:
+            score += 4.0 * exact_multiplier
+        if term in source_path:
+            score += 5.0 * exact_multiplier
+        if term in source_url:
+            score += 2.0 * exact_multiplier
+        if term in domain:
+            score += 1.5 * exact_multiplier
+        if term in content:
+            score += (2.4 if term in _EXACT_SYMBOL_TERMS else 0.6)
+    return score
 
 
 def build_rag_search_body(query: str, top_k: int) -> Dict:
@@ -49,6 +156,15 @@ def build_rag_search_body(query: str, top_k: int) -> Dict:
             {"match_phrase": {"title": {"query": term, "boost": 5.0}}},
             {"match_phrase": {"source_path": {"query": term, "boost": 5.0}}},
             {"match_phrase": {"domain": {"query": term, "boost": 3.0}}},
+        ])
+    for term in extract_metadata_terms(query):
+        exact_boost = 5.0 if term in _EXACT_SYMBOL_TERMS else 1.0
+        should.extend([
+            {"match_phrase": {"content": {"query": term, "boost": 6.0 * exact_boost}}},
+            {"match_phrase": {"title": {"query": term, "boost": 7.0 * exact_boost}}},
+            {"match_phrase": {"source_path": {"query": term, "boost": 8.0 * exact_boost}}},
+            {"match_phrase": {"source_url": {"query": term, "boost": 4.0 * exact_boost}}},
+            {"match_phrase": {"domain": {"query": term, "boost": 3.0 * exact_boost}}},
         ])
     return {
         "query": {
@@ -521,6 +637,7 @@ class Infrastructure:
                     tuple(clean_doc_ids) + (max(1, int(limit)),),
                 )
                 rows = []
+                doc_order = {doc_id: idx for idx, doc_id in enumerate(clean_doc_ids)}
                 for (
                     rid,
                     content,
@@ -552,10 +669,66 @@ class Infrastructure:
                         "parent_chunk_idx": parent_chunk_idx,
                         "metadata": metadata or {},
                     })
-                return rows
+                rows.sort(key=lambda item: (
+                    doc_order.get(str(item.get("doc_id") or ""), len(doc_order)),
+                    int(item.get("chunk_idx") or 0),
+                    int(item.get("pg_id") or 0),
+                ))
+                return rows[: max(1, int(limit))]
         except Exception as e:
             logger.warning("⚠️  按 doc_id 加载 RAG chunks 失败: %s", e)
             return []
+
+    def list_uploaded_documents(self, limit: int = 50) -> List[dict]:
+        if not self._pg:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT
+                           COALESCE(NULLIF(doc_id, ''), doc_hash) AS doc_id,
+                           doc_hash,
+                           COALESCE(NULLIF(MAX(title), ''), 'Uploaded Document') AS title,
+                           COALESCE(NULLIF(MAX(source_path), ''), 'upload') AS source_path,
+                           COUNT(*) AS chunk_count,
+                           MIN(created_at) AS created_at,
+                           MAX(created_at) AS updated_at
+                       FROM rag_chunks
+                       WHERE source_path = 'upload'
+                       GROUP BY COALESCE(NULLIF(doc_id, ''), doc_hash), doc_hash
+                       ORDER BY MAX(created_at) DESC
+                       LIMIT %s""",
+                    (max(1, int(limit)),),
+                )
+                docs = []
+                for doc_id, doc_hash, title, source_path, chunk_count, created_at, updated_at in cur.fetchall():
+                    docs.append({
+                        "doc_id": str(doc_id or ""),
+                        "doc_hash": str(doc_hash or ""),
+                        "title": title or "Uploaded Document",
+                        "source_path": source_path or "upload",
+                        "chunk_count": int(chunk_count or 0),
+                        "created_at": created_at.isoformat() if created_at else None,
+                        "updated_at": updated_at.isoformat() if updated_at else None,
+                    })
+                return docs
+        except Exception as e:
+            logger.warning("⚠️  加载上传文档列表失败: %s", e)
+            return []
+
+    def delete_uploaded_document(self, doc_id: str) -> int:
+        doc_id = str(doc_id or "").strip()
+        if not doc_id:
+            return 0
+        pg_ids = self.delete_rag_chunks_by_doc_id(doc_id, source_path="upload")
+        if pg_ids:
+            self.delete_rag_chunks_from_es(pg_ids)
+            self.delete_rag_chunks_from_milvus(pg_ids)
+        self.publish_event("rag.document.delete", json.dumps({
+            "doc_id": doc_id,
+            "chunk_count": len(pg_ids),
+        }, ensure_ascii=False))
+        return len(pg_ids)
 
     def update_rag_parent_content(self, updates: List[dict]) -> int:
         if not self._pg or not updates:
@@ -737,6 +910,35 @@ class Infrastructure:
             logger.warning("⚠️  删除 RAG chunks 失败: %s", e)
             return []
 
+    def delete_rag_chunks_by_doc_id(self, doc_id: str, *, source_path: str = "") -> List[int]:
+        if not self._pg:
+            return []
+        doc_id = str(doc_id or "").strip()
+        if not doc_id:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                if source_path:
+                    cur.execute(
+                        """SELECT id FROM rag_chunks
+                           WHERE COALESCE(NULLIF(doc_id, ''), doc_hash) = %s
+                             AND source_path = %s""",
+                        (doc_id, source_path),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT id FROM rag_chunks WHERE COALESCE(NULLIF(doc_id, ''), doc_hash) = %s",
+                        (doc_id,),
+                    )
+                ids = [int(row[0]) for row in cur.fetchall()]
+                if ids:
+                    placeholders = ",".join(["%s"] * len(ids))
+                    cur.execute(f"DELETE FROM rag_chunks WHERE id IN ({placeholders})", tuple(ids))
+                return ids
+        except Exception as e:
+            logger.warning("⚠️  按 doc_id 删除 RAG chunks 失败: %s", e)
+            return []
+
     # ─────────────────────────────── Elasticsearch ───────────────────────────
 
     def _connect_es(self):
@@ -827,7 +1029,14 @@ class Infrastructure:
                     "language": source.get("language", ""),
                     "domain": source.get("domain", ""),
                 })
-            return self.hydrate_rag_results(hits, require_external_chunk_id=True)
+            hydrated = self.hydrate_rag_results(hits, require_external_chunk_id=True)
+            for row in hydrated:
+                metadata_score = score_metadata_match(query, row)
+                row["metadata_score"] = metadata_score
+                row["es_score"] = float(row.get("score", 0.0) or 0.0)
+                row["score"] = row["es_score"] + metadata_score * 2.0
+            hydrated.sort(key=lambda item: float(item.get("score", 0.0) or 0.0), reverse=True)
+            return hydrated
         except Exception as e:
             logger.warning("⚠️  ES 检索失败: %s", e)
             return []

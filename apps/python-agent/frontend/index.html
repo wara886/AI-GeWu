@@ -116,6 +116,39 @@ body {
 .doc-item .doc-icon { color: var(--green); font-size: 13px; }
 .doc-item .doc-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-item .doc-chunks { color: var(--text3); font-size: 11px; flex-shrink: 0; }
+.doc-item .doc-del {
+  border: 0;
+  background: transparent;
+  color: var(--text3);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px;
+}
+.doc-item .doc-del:hover { color: #dc2626; }
+.doc-empty {
+  font-size: 11px;
+  color: var(--text3);
+  padding: 6px 2px;
+}
+.app-warning {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.upload-zone.disabled {
+  cursor: not-allowed;
+  opacity: .65;
+}
+.upload-zone.busy {
+  border-color: var(--primary);
+  background: var(--primary-l);
+}
 
 /* ── 近期对话 ── */
 .recent {
@@ -392,6 +425,14 @@ body {
 }
 .typing span:nth-child(2) { animation-delay: .18s; }
 .typing span:nth-child(3) { animation-delay: .36s; }
+.typing-wrap { display: flex; flex-direction: column; gap: 6px; }
+.typing-stage { font-size: 12px; color: var(--text3); }
+.typing-stage.streaming-answer {
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
 @keyframes bounce {
   0%,60%,100% { transform: translateY(0); opacity: .6; }
   30% { transform: translateY(-5px); opacity: 1; }
@@ -517,6 +558,25 @@ body {
   float: right;
   margin-left: 8px;
 }
+.rag-chunk-title { font-weight: 700; color: var(--text); margin-right: 8px; }
+.rag-chunk-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0;
+}
+.rag-chip {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 5px;
+  color: var(--text3);
+  background: var(--bg);
+  font-size: 10px;
+}
+.rag-url {
+  color: var(--primary);
+  overflow-wrap: anywhere;
+}
 
 /* Memory note */
 .memory-note {
@@ -577,6 +637,9 @@ body {
 .send-btn:hover   { opacity: .9; }
 .send-btn:active  { transform: scale(.95); }
 .send-btn:disabled { opacity: .4; cursor: default; }
+.send-btn.stop {
+  background: linear-gradient(135deg, var(--red), var(--amber));
+}
 
 .input-hint { margin-top: 7px; display: flex; gap: 8px; flex-wrap: wrap; }
 .hint-chip {
@@ -614,6 +677,7 @@ body {
       <div class="uz-sub">点击或拖拽到此处</div>
     </div>
     <input type="file" id="fileInput" accept=".txt,.md,.pdf" multiple>
+    <div id="appWarning"></div>
     <div class="doc-list" id="docList"></div>
   </div>
 
@@ -674,7 +738,7 @@ body {
     <div class="input-row">
       <textarea class="input-box" id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行…" rows="1"
         onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
-      <button class="send-btn" id="sendBtn" onclick="send()">↑</button>
+      <button class="send-btn" id="sendBtn" onclick="handleSendBtn()">↑</button>
     </div>
     <div class="input-hint">
       <span class="hint-chip" onclick="qs('你是谁？')">你是谁</span>
@@ -695,8 +759,15 @@ let selectedTools = [];   // names of checked tools
 let availableTools = [];  // [{name, desc}]
 let sessions = JSON.parse(localStorage.getItem('ai_sessions') || '[]');
 let currentId = null;
-let uploadedDocs = JSON.parse(localStorage.getItem('ai_docs') || '[]');
+let uploadedDocs = [];
 let isLoading = false;
+let chatAbortCtrl = null;
+const isFileMode = window.location.protocol === 'file:';
+const appOrigin = isFileMode ? 'http://127.0.0.1:8080' : '';
+
+function apiUrl(path) {
+  return isFileMode ? appOrigin + path : path;
+}
 
 // ══════════════════════════════════════════
 //  Session management
@@ -771,6 +842,11 @@ function renderSessions() {
 //  File upload  (私人黑洞)
 // ══════════════════════════════════════════
 document.getElementById('fileInput').addEventListener('change', async e => {
+  if (isFileMode) {
+    renderAppWarning();
+    e.target.value = '';
+    return;
+  }
   for (const file of e.target.files) await uploadFile(file);
   e.target.value = '';
 });
@@ -780,36 +856,86 @@ zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add(
 zone.addEventListener('dragleave', () => zone.classList.remove('drag'));
 zone.addEventListener('drop', async e => {
   e.preventDefault(); zone.classList.remove('drag');
+  if (isFileMode) {
+    renderAppWarning();
+    return;
+  }
   for (const file of e.dataTransfer.files) await uploadFile(file);
 });
 
 async function uploadFile(file) {
+  const zone = document.getElementById('uploadZone');
   try {
+    zone.classList.add('busy');
+    renderDocs(`正在上传 ${file.name} ...`);
     const formData = new FormData();
     formData.append('file', file);
 
-    const res = await fetch('/api/upload', {
+    const res = await fetch(apiUrl('/api/upload'), {
       method: 'POST',
       body: formData
-    }).then(r => r.json());
+    }).then(async r => {
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || data.message || `上传失败：HTTP ${r.status}`);
+      return data;
+    });
 
-    const doc = { name: file.name, chunks: res.chunk_count, ts: Date.now() };
-    uploadedDocs = uploadedDocs.filter(d => d.name !== file.name);
-    uploadedDocs.unshift(doc);
-    localStorage.setItem('ai_docs', JSON.stringify(uploadedDocs));
-    renderDocs();
+    if (!res.success) {
+      throw new Error(res.message || '上传失败');
+    }
+    renderDocs(`${file.name} 上传成功，正在刷新文档列表...`);
+    await loadDocuments();
   } catch(e) {
     console.error('上传失败', e);
+    renderDocs(`上传失败：${e.message || '请检查后端服务'}`);
+  } finally {
+    zone.classList.remove('busy');
   }
 }
 
-function renderDocs() {
+async function loadDocuments() {
+  if (isFileMode) {
+    uploadedDocs = [];
+    renderDocs('请通过 http://127.0.0.1:8080 打开应用');
+    return;
+  }
+  try {
+    const data = await fetch(apiUrl('/api/documents')).then(r => r.json());
+    uploadedDocs = Array.isArray(data) ? data : (data.documents || []);
+    renderDocs();
+  } catch(e) {
+    uploadedDocs = [];
+    renderDocs('文档列表不可用');
+  }
+}
+
+async function deleteDocument(e, docId) {
+  e.stopPropagation();
+  if (!docId) return;
+  try {
+    await fetch(apiUrl(`/api/documents/${encodeURIComponent(docId)}`), { method: 'DELETE' }).then(r => r.json());
+    await loadDocuments();
+  } catch(e) {
+    console.error('删除失败', e);
+  }
+}
+
+function renderDocs(errorText = '') {
   const el = document.getElementById('docList');
+  if (errorText) {
+    el.innerHTML = `<div class="doc-empty">${escHtml(errorText)}</div>`;
+    return;
+  }
+  if (!uploadedDocs.length) {
+    el.innerHTML = '<div class="doc-empty">暂无上传文档</div>';
+    return;
+  }
   el.innerHTML = uploadedDocs.slice(0, 6).map(d => `
     <div class="doc-item">
       <span class="doc-icon">✓</span>
-      <span class="doc-name" title="${d.name}">${d.name}</span>
-      <span class="doc-chunks">${d.chunks || 0} 块</span>
+      <span class="doc-name" title="${escAttr(d.title || d.name || d.doc_id || 'Uploaded Document')}">${escHtml(d.title || d.name || d.doc_id || 'Uploaded Document')}</span>
+      <span class="doc-chunks">${Number(d.chunk_count ?? d.chunks ?? 0)} 块</span>
+      <button class="doc-del" title="删除" onclick="deleteDocument(event, '${escAttr(escJs(d.doc_id || d.doc_hash || ''))}')">✕</button>
     </div>`).join('');
 }
 
@@ -818,6 +944,11 @@ function renderDocs() {
 // ══════════════════════════════════════════
 function toggleRAG() {
   ragOn = !ragOn;
+  if (ragOn && selectedTools.length > 0) {
+    selectedTools = [];
+    document.querySelectorAll('#pickerItems input:checked').forEach(input => { input.checked = false; });
+    syncToolButton();
+  }
   document.getElementById('ragToggle').classList.toggle('on', ragOn);
   updateModeHint();
 }
@@ -826,21 +957,34 @@ function toggleRAG() {
 //  Tool picker
 // ══════════════════════════════════════════
 async function loadTools() {
-  try {
-    availableTools = await fetch('/api/tools').then(r => r.json()) || [];
+  if (isFileMode) {
+    availableTools = [];
     renderPicker();
-  } catch(e) {}
+    return;
+  }
+  try {
+    const data = await fetch(apiUrl('/api/tools')).then(r => r.json());
+    availableTools = Array.isArray(data) ? data : (data.tools || []);
+    renderPicker();
+  } catch(e) {
+    availableTools = [];
+    renderPicker();
+  }
 }
 
 async function loadStatus() {
+  if (isFileMode) {
+    document.getElementById('runtimeStatus').innerHTML = `请打开 <strong>http://127.0.0.1:8080</strong>`;
+    return;
+  }
   try {
-    const s = await fetch('/api/status').then(r => r.json());
-    const rewrite = s.rag_rewrite_enabled ? 'rewrite on' : 'rewrite off';
-    const variants = s.rag_query_variants_enabled ? 'variants on' : 'variants off';
-    const kg = s.neo4j === 'connected' && s.neo4j_enabled ? 'kg on' : 'kg off';
-    const uploadBoost = s.rag_upload_boost_enabled ? 'upload boost' : 'upload normal';
+    const s = await fetch(apiUrl('/api/status')).then(r => r.json());
+    const model = s.llm_provider ? `${s.llm_provider} ${s.llm || ''}`.trim() : '模型未配置';
+    const retrieval = s.postgresql === 'connected' && s.elasticsearch === 'connected' ? '知识库可用' : '知识库受限';
+    const graph = s.neo4j === 'connected' && s.neo4j_enabled ? '图谱可用' : '图谱关闭';
+    const upload = s.rag_upload_boost_enabled ? '上传文件优先' : '上传文件普通';
     document.getElementById('runtimeStatus').innerHTML =
-      `<strong>${escHtml(s.llm_provider || 'llm')}</strong> · ${escHtml(s.embedding_provider || 'embedding')} · ${rewrite} · ${variants} · ${kg} · ${uploadBoost}`;
+      `<strong>${escHtml(model)}</strong> · ${retrieval} · ${graph} · ${upload}`;
   } catch(e) {
     document.getElementById('runtimeStatus').textContent = '状态不可用';
   }
@@ -869,7 +1013,7 @@ async function submitMCPTool() {
   const endpoint = document.getElementById('mcpEndpoint').value.trim();
   if (!name || !endpoint) { alert('工具名称和端点不能为空'); return; }
   try {
-    const res = await fetch('/api/tools/mcp', {
+    const res = await fetch(apiUrl('/api/tools/mcp'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, description: desc, endpoint, params: [] })
@@ -886,6 +1030,15 @@ async function submitMCPTool() {
 
 function onToolCheck() {
   selectedTools = Array.from(document.querySelectorAll('#pickerItems input:checked')).map(c => c.value);
+  if (selectedTools.length > 0 && ragOn) {
+    ragOn = false;
+    document.getElementById('ragToggle').classList.remove('on');
+  }
+  syncToolButton();
+  updateModeHint();
+}
+
+function syncToolButton() {
   const btn   = document.getElementById('toolsBtn');
   const count = document.getElementById('toolCount');
   btn.classList.toggle('active', selectedTools.length > 0);
@@ -895,7 +1048,6 @@ function onToolCheck() {
   } else {
     count.style.display = 'none';
   }
-  updateModeHint();
 }
 
 function toggleToolPicker() {
@@ -953,7 +1105,23 @@ function appendBubble(role, html, isHtml = false) {
 }
 
 function escHtml(s) {
-  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>');
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>');
+}
+
+function escAttr(s) {
+  return String(s ?? '')
+    .replace(/&/g,'&amp;')
+    .replace(/"/g,'&quot;')
+    .replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;');
+}
+
+function escJs(s) {
+  return String(s ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r');
 }
 
 // ══════════════════════════════════════════
@@ -976,6 +1144,7 @@ function buildReply(data) {
   if (hasSteps || hasTool || hasRAG) {
     const badgeClass = { react:'badge-react', tool:'badge-tool', rag:'badge-rag', memory:'badge-memory' }[mode] || '';
     const badgeText  = { react:'ReAct 推理', tool:'工具调用', rag:'知识检索', memory:'记忆增强' }[mode] || mode;
+    const sectionLabel = mode === 'rag' && !hasSteps && !hasTool ? '检索来源' : '思考过程';
     const thinkId    = 'think_' + Date.now();
 
     let bodyHtml = '';
@@ -1020,8 +1189,20 @@ function buildReply(data) {
         const rawScore = Number(r.score ?? r.similarity ?? 0);
         const score = Number.isFinite(rawScore) ? rawScore.toFixed(4) : '0.0000';
         const preview = (r.content || (r.chunk && r.chunk.content) || '').slice(0, 160);
-        const source = r.source_path || r.title || r.source || 'knowledge-base';
-        bodyHtml += `<div class="rag-chunk"><span class="rag-chunk-score">score ${score}</span><strong>${escHtml(source)}</strong><br>${escHtml(preview)}${preview.length >= 160 ? '…' : ''}</div>`;
+        const title = r.title || r.source_path || r.source || 'knowledge-base';
+        const chips = [];
+        if (r.external_chunk_id) chips.push(`chunk ${escHtml(r.external_chunk_id)}`);
+        if (r.source) chips.push(escHtml(r.source));
+        if (r.doc_id) chips.push(`doc ${escHtml(r.doc_id)}`);
+        if (r.domain) chips.push(escHtml(r.domain));
+        const urlHtml = r.source_url ? `<div class="rag-url">${escHtml(r.source_url)}</div>` : '';
+        bodyHtml += `<div class="rag-chunk">
+          <span class="rag-chunk-score">score ${score}</span>
+          <span class="rag-chunk-title">${escHtml(title)}</span>
+          <div class="rag-chunk-meta">${chips.map(c => `<span class="rag-chip">${c}</span>`).join('')}</div>
+          ${urlHtml}
+          <div>${escHtml(preview)}${preview.length >= 160 ? '…' : ''}</div>
+        </div>`;
       }
       bodyHtml += `</div>`;
     }
@@ -1030,7 +1211,7 @@ function buildReply(data) {
       <div class="think-wrap">
         <div class="think-header" id="${thinkId}_hdr" onclick="toggleThink('${thinkId}')">
           <span class="think-icon">▶</span>
-          <span class="think-label">思考过程</span>
+          <span class="think-label">${sectionLabel}</span>
           <span class="think-badge ${badgeClass}">${badgeText}</span>
         </div>
         <div class="think-body" id="${thinkId}_body">${bodyHtml}</div>
@@ -1043,6 +1224,44 @@ function buildReply(data) {
   return parts.join('');
 }
 
+function buildRagSourcesHtml(searchResults, summary = '') {
+  const rows = Array.isArray(searchResults) ? searchResults : [];
+  if (!rows.length && !summary) return '';
+  let bodyHtml = `<div class="rag-sources">`;
+  for (const r of rows.slice(0, 5)) {
+    const rawScore = Number(r.score ?? r.similarity ?? 0);
+    const score = Number.isFinite(rawScore) ? rawScore.toFixed(4) : '0.0000';
+    const preview = (r.content || (r.chunk && r.chunk.content) || '').slice(0, 160);
+    const title = r.title || r.source_path || r.source || 'knowledge-base';
+    const chips = [];
+    if (r.external_chunk_id) chips.push(`chunk ${escHtml(r.external_chunk_id)}`);
+    if (r.source) chips.push(escHtml(r.source));
+    if (r.doc_id) chips.push(`doc ${escHtml(r.doc_id)}`);
+    if (r.domain) chips.push(escHtml(r.domain));
+    const urlHtml = r.source_url ? `<div class="rag-url">${escHtml(r.source_url)}</div>` : '';
+    bodyHtml += `<div class="rag-chunk">
+      <span class="rag-chunk-score">score ${score}</span>
+      <span class="rag-chunk-title">${escHtml(title)}</span>
+      <div class="rag-chunk-meta">${chips.map(c => `<span class="rag-chip">${c}</span>`).join('')}</div>
+      ${urlHtml}
+      <div>${escHtml(preview)}${preview.length >= 160 ? '…' : ''}</div>
+    </div>`;
+  }
+  if (summary && !rows.length) {
+    bodyHtml += `<div class="rag-chunk">${escHtml(summary)}</div>`;
+  }
+  bodyHtml += `</div>`;
+  return `
+    <div class="think-wrap">
+      <div class="think-header open">
+        <span class="think-icon">▼</span>
+        <span class="think-label">检索来源</span>
+        <span class="think-badge badge-rag">知识检索</span>
+      </div>
+      <div class="think-body open">${bodyHtml}</div>
+    </div>`;
+}
+
 function toggleThink(id) {
   const hdr  = document.getElementById(id + '_hdr');
   const body = document.getElementById(id + '_body');
@@ -1050,9 +1269,131 @@ function toggleThink(id) {
   hdr.classList.toggle('open', open);
 }
 
+function parseSSE(buffer, onEvent) {
+  const parts = buffer.split('\n\n');
+  const rest = parts.pop() || '';
+  for (const part of parts) {
+    let event = 'message';
+    const dataLines = [];
+    for (const line of part.split('\n')) {
+      if (line.startsWith('event:')) event = line.slice(6).trim();
+      if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) continue;
+    try {
+      onEvent(event, JSON.parse(dataLines.join('\n')));
+    } catch(e) {
+      console.warn('SSE event parse failed', e);
+    }
+  }
+  return rest;
+}
+
+async function postChat(body, signal) {
+  return await fetch(apiUrl('/api/chat'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal
+  }).then(r => r.json());
+}
+
+async function streamChat(body, typingRow, signal) {
+  const res = await fetch(apiUrl('/api/chat/stream'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+    body: JSON.stringify(body),
+    signal
+  });
+  if (!res.ok || !res.body) throw new Error(`stream failed: ${res.status}`);
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalData = null;
+  let streamedAnswer = '';
+  let streamedSources = '';
+  const stageEl = typingRow.querySelector('.typing-stage');
+  const dotsEl = typingRow.querySelector('.typing');
+
+  const handleEvent = (event, payload) => {
+    if (event === 'stage' || event === 'heartbeat') {
+      if (stageEl && payload.message) {
+        if (stageEl.classList.contains('streaming-answer') && (streamedSources || streamedAnswer)) {
+          if (!streamedAnswer) {
+            stageEl.innerHTML = streamedSources + `<div class="answer-text">${escHtml(payload.message)}</div>`;
+          }
+        } else {
+          stageEl.textContent = payload.message;
+        }
+      }
+    } else if (event === 'sources') {
+      if (dotsEl) dotsEl.style.display = 'none';
+      streamedSources = buildRagSourcesHtml(payload.search_results || [], payload.summary || '');
+      if (stageEl) {
+        stageEl.classList.add('streaming-answer');
+        stageEl.innerHTML = streamedSources + `<div class="answer-text">${escHtml(streamedAnswer || '正在基于这些来源生成答案…')}</div>`;
+      }
+    } else if (event === 'delta') {
+      if (dotsEl) dotsEl.style.display = 'none';
+      streamedAnswer += payload.text || '';
+      if (stageEl) {
+        stageEl.classList.add('streaming-answer');
+        stageEl.innerHTML = streamedSources + `<div class="answer-text">${escHtml(streamedAnswer)}</div>`;
+      }
+      document.getElementById('messages').scrollTop = 999999;
+    } else if (event === 'final') {
+      finalData = payload;
+    } else if (event === 'error') {
+      throw new Error(payload.message || 'stream error');
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    buffer = parseSSE(buffer, handleEvent);
+  }
+  if (buffer.trim()) parseSSE(buffer + '\n\n', handleEvent);
+  if (!finalData) throw new Error('stream ended without final payload');
+  return finalData;
+}
+
 // ══════════════════════════════════════════
-//  Send
+//  Send / Stop
 // ══════════════════════════════════════════
+function handleSendBtn() {
+  if (isLoading) {
+    stopChat();
+  } else {
+    send();
+  }
+}
+
+function setLoadingState(loading) {
+  isLoading = loading;
+  const btn = document.getElementById('sendBtn');
+  if (loading) {
+    btn.textContent = '■';
+    btn.classList.add('stop');
+    btn.disabled = false;
+  } else {
+    btn.textContent = '↑';
+    btn.classList.remove('stop');
+    btn.disabled = false;
+  }
+}
+
+function stopChat() {
+  if (chatAbortCtrl) {
+    chatAbortCtrl.abort();
+    chatAbortCtrl = null;
+  }
+  fetch(apiUrl('/api/chat/cancel'), { method: 'POST' }).catch(() => {});
+  setLoadingState(false);
+}
+
 async function send() {
   const input = document.getElementById('input');
   const msg = input.value.trim();
@@ -1066,28 +1407,40 @@ async function send() {
   input.value = ''; autoResize(input);
 
   // typing indicator
-  isLoading = true;
-  document.getElementById('sendBtn').disabled = true;
-  const typingRow = appendBubble('ai', '<div class="typing"><span></span><span></span><span></span></div>', true);
+  setLoadingState(true);
+  const stageText = selectedTools.length > 0
+    ? '正在执行工具并整理结果…'
+    : (ragOn ? '正在检索知识库并组织回答…' : '正在组织回答…');
+  const typingRow = appendBubble('ai', `<div class="typing-wrap"><div class="typing"><span></span><span></span><span></span></div><div class="typing-stage">${escHtml(stageText)}</div></div>`, true);
 
   try {
+    chatAbortCtrl = new AbortController();
     const body = {
       message: msg,
       use_rag: ragOn,
       selected_tools: selectedTools,
       explicit: true
     };
-    const data = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    }).then(r => r.json());
+    let data;
+    try {
+      data = await streamChat(body, typingRow, chatAbortCtrl.signal);
+    } catch(streamErr) {
+      if (streamErr.name === 'AbortError') {
+        typingRow.remove();
+        const stopped = '已中断本次请求。';
+        appendBubble('ai', stopped);
+        pushMessage('ai', stopped);
+        return;
+      }
+      console.warn('stream fallback', streamErr);
+      data = await postChat(body, chatAbortCtrl.signal);
+    }
 
     typingRow.remove();
     const replyHtml = buildReply(data);
     const msgEl = appendBubble('ai', replyHtml, true);
-    // 只要有工具参与（tool list 非空），自动展开思考过程
-    if (selectedTools.length > 0 || data.mode === 'react' || data.mode === 'tool' || data.mode === 'rag') {
+    // 工具/多步推理默认展开；RAG 来源默认折叠，避免遮挡最终答案。
+    if (selectedTools.length > 0 || data.mode === 'react' || data.mode === 'tool') {
       const body = msgEl.querySelector('.think-body');
       const hdr  = msgEl.querySelector('.think-header');
       if (body) body.classList.add('open');
@@ -1096,12 +1449,12 @@ async function send() {
     pushMessage('ai', replyHtml);
   } catch(e) {
     typingRow.remove();
-    const err = '❌ 请求失败，请检查服务是否正常运行。';
+    const err = e.name === 'AbortError' ? '已中断本次请求。' : '❌ 请求失败，请检查服务是否正常运行。';
     appendBubble('ai', err);
     pushMessage('ai', err);
   } finally {
-    isLoading = false;
-    document.getElementById('sendBtn').disabled = false;
+    chatAbortCtrl = null;
+    setLoadingState(false);
   }
 }
 
@@ -1122,8 +1475,20 @@ function autoResize(el) {
 // ══════════════════════════════════════════
 //  Init
 // ══════════════════════════════════════════
+function renderAppWarning() {
+  const warning = document.getElementById('appWarning');
+  if (!warning) return;
+  if (!isFileMode) {
+    warning.innerHTML = '';
+    return;
+  }
+  warning.innerHTML = `<div class="app-warning">当前是文件预览模式，上传和知识库接口不可用。请打开 <strong>http://127.0.0.1:8080</strong> 使用客户端。</div>`;
+  document.getElementById('uploadZone').classList.add('disabled');
+}
+
+renderAppWarning();
 renderSessions();
-renderDocs();
+loadDocuments();
 loadTools();
 loadStatus();
 if (sessions.length > 0) {

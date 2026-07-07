@@ -84,6 +84,20 @@ _TOOL_TRIGGERS = [
 ]
 
 _DIRECT_TOOL_NAMES = {"get_time", "get_weather", "search_web"}
+_MEMORY_WRITE_MARKERS = (
+    "记住",
+    "帮我记",
+    "请记",
+    "以后",
+    "我的偏好",
+    "我偏好",
+    "我喜欢",
+    "我爱",
+    "我叫",
+    "我是",
+    "我的名字",
+)
+_QUESTION_MARKERS = ("?", "？", "什么", "多少", "哪", "吗", "如何", "怎么", "为什么")
 _IDENTITY_PREFERENCE_KEYS = {
     "AI名称",
     "AI模型类型",
@@ -100,7 +114,32 @@ _IDENTITY_PREFERENCE_KEYS = {
     "支持上传的文件类型",
     "实时显示时间功能",
     "联网搜索",
+    "搜索主题",
+    "搜索关键词",
+    "不查看历史记忆",
 }
+_IDENTITY_QUERY_MARKERS = (
+    "你是谁",
+    "你是啥",
+    "你是什么",
+    "你叫什么",
+    "是不是mock",
+    "是不是 mock",
+    "是mock吗",
+    "是 mock 吗",
+)
+_IDENTITY_MODEL_MARKERS = (
+    "当前模型",
+    "调用的是哪个模型",
+    "用的是哪个模型",
+    "用的什么模型",
+    "现在调用的是哪个模型",
+    "你用的是",
+    "你调用的是",
+    "你现在是",
+    "provider",
+    "模型配置",
+)
 
 
 class UnifiedAgent:
@@ -128,7 +167,7 @@ class UnifiedAgent:
         self.ltm.load_from_storage()
         self._context_assembler = build_default_assembler(
             preference_provider=lambda _user_id: self._profile_preferences(),
-            recall_fn=lambda text, top_k: self.ltm.recall(text, top_k),
+            recall_fn=lambda text, top_k: self.ltm.recall_lexical(text, top_k),
             tool_provider=lambda: self.tool_executor._tool_map,
             planner_provider=self._planner_snapshot,
             task_mem=self._task_mem,
@@ -182,10 +221,6 @@ class UnifiedAgent:
                         self._activate_runtime(runtime, resp.mode)
                         mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
                         resp.answer, resp.tool_call = self._run_tool_from_set(query, filtered, mem_prefix, hist_msgs)
-                elif opts.use_rag and self.rag.loaded:
-                    resp.mode = "rag"
-                    self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.search_results = self.rag.query(query)
                 elif self._need_direct_tool(query):
                     resp.mode = "tool"
                     self._activate_runtime(runtime, resp.mode)
@@ -196,6 +231,14 @@ class UnifiedAgent:
                         mem_prefix,
                         hist_msgs,
                     )
+                elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
+                    resp.mode = "rag"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.search_results = self.rag.query(query)
+                elif self._is_identity_question(query):
+                    resp.mode = "chat"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer = self._identity_answer()
                 else:
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
@@ -216,6 +259,10 @@ class UnifiedAgent:
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer, resp.search_results = self.rag.query(query)
+                elif self._is_identity_question(query):
+                    resp.mode = "chat"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer = self._identity_answer()
                 else:
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
@@ -243,7 +290,7 @@ class UnifiedAgent:
             resp.task = runtime.snapshot()
         resp.short_term_count = self.stm.count()
         resp.long_term_count = len(self.ltm.items)
-        resp.preferences = self.preference.get_all()
+        resp.preferences = self._profile_preferences()
         return resp
 
     def route(self, user_input: str, use_rag: bool = False) -> str:
@@ -258,8 +305,8 @@ class UnifiedAgent:
     def register_mcp_tool(self, name: str, description: str, params: List[Dict[str, str]], func):
         self.add_tool(new_mcp_tool(name, description, params, func))
 
-    def rag_ingest(self, document: str) -> int:
-        return self.rag.ingest(document)
+    def rag_ingest(self, document: str, *, title: str = "Uploaded Document", source_path: str = "upload") -> int:
+        return self.rag.ingest(document, title=title, source_path=source_path)
 
     def rag_query(self, question: str) -> tuple:
         return self.rag.query(question)
@@ -275,7 +322,7 @@ class UnifiedAgent:
         }
         if prefs:
             parts.append(f"用户偏好: {json.dumps(prefs, ensure_ascii=False)}")
-        memories = self.ltm.recall(query, self.cfg.long_term_top_k) if query else []
+        memories = self.ltm.recall_lexical(query, self.cfg.long_term_top_k) if query else []
         if memories:
             parts.append("相关记忆:\n" + "\n".join(f"- {m.content}" for m in memories))
         return "\n".join(parts)
@@ -356,6 +403,18 @@ class UnifiedAgent:
             "必须依据当前运行模型配置回答；不要使用用户偏好、长期记忆或历史对话中的模型名称覆盖当前身份。"
         )
 
+    def _identity_answer(self) -> str:
+        provider = getattr(self.cfg, "llm_provider", "") or "unknown"
+        model = getattr(self.cfg, "llm_model", "") or "unknown"
+        embedding_provider = getattr(self.cfg, "embedding_provider", "") or "unknown"
+        embedding_model = getattr(self.cfg, "embedding_model", "") or "unknown"
+        return (
+            "我是 AGI-saber Agent 助手，负责知识库问答、工具调用、记忆增强和 Agent 执行流程演示。"
+            f"当前底层对话模型是 {model}（provider={provider}），"
+            f"embedding 使用 {embedding_model}（provider={embedding_provider}）。"
+            "我不是 mock；mock 只会在缺少真实模型配置时作为降级。"
+        )
+
     # ── 路由判断 ────────────────────────────────────────────────────────────
 
     def _need_tool(self, query: str) -> bool:
@@ -367,7 +426,25 @@ class UnifiedAgent:
         return tool_name in _DIRECT_TOOL_NAMES
 
     def _need_rag(self, query: str) -> bool:
-        return self.rag.loaded and not self._need_tool(query) and not self._need_react(query)
+        return (
+            self.rag.loaded
+            and not self._is_identity_question(query)
+            and not self._need_tool(query)
+            and not self._need_react(query)
+        )
+
+    def _is_identity_question(self, query: str) -> bool:
+        text = re.sub(r"\s+", " ", (query or "").strip().lower())
+        if not text:
+            return False
+        compact = text.replace(" ", "")
+        if any(marker in text or marker.replace(" ", "") in compact for marker in _IDENTITY_QUERY_MARKERS):
+            return True
+        if any(marker in text or marker.replace(" ", "") in compact for marker in _IDENTITY_MODEL_MARKERS):
+            return True
+        asks_self = any(marker in compact for marker in ("你", "当前", "现在", "正在", "调用"))
+        asks_model = any(marker in compact for marker in ("模型", "llm", "mock", "mimo", "deepseek", "provider"))
+        return asks_self and asks_model
 
     def _need_react(self, query: str) -> bool:
         q = query.lower()
@@ -623,6 +700,9 @@ class UnifiedAgent:
 
     def _async_update_memory(self, user_input: str, resp: Response):
         """单一入口：抽偏好 + 写长期记忆。结果通过 resp.extracted_info 反馈。"""
+        if not self._should_write_memory(user_input):
+            return
+
         # 同步规则提取（用于即时反馈）
         from internal.llm.llm import _extract_rule_based
         with self._memory_lock:
@@ -642,6 +722,17 @@ class UnifiedAgent:
                 logger.warning("异步更新记忆失败: %s", e)
 
         threading.Thread(target=update, daemon=True).start()
+
+    def _should_write_memory(self, user_input: str) -> bool:
+        text = (user_input or "").strip()
+        if not text:
+            return False
+        if not any(marker in text for marker in _MEMORY_WRITE_MARKERS):
+            return False
+        has_explicit_remember = any(marker in text for marker in ("记住", "帮我记", "请记", "以后"))
+        if has_explicit_remember:
+            return True
+        return not any(marker in text for marker in _QUESTION_MARKERS)
 
     def _maybe_consolidate_memory(self):
         try:
