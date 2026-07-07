@@ -1188,7 +1188,7 @@ async function loadStatus() {
 }
 
 function renderPicker() {
-  const toolIcons = { get_time: '🕐', get_weather: '🌤️', search_web: '🔍', rag_search: '🕳️' };
+  const toolIcons = { get_time: '🕐', get_weather: '🌤️', search_web: '🔍', rag_search: '📚', exec_command: '⌘' };
   document.getElementById('pickerItems').innerHTML = availableTools.map(t => `
     <label class="picker-item">
       <input type="checkbox" value="${t.name}" onchange="onToolCheck()" ${selectedTools.includes(t.name)?'checked':''}>

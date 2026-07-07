@@ -1442,6 +1442,40 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(result.error.code, "not_found")
         self.assertFalse(result.error.retryable)
 
+    def test_exec_command_allows_safe_allowlisted_command(self):
+        executor = ToolExecutor(default_tools())
+
+        result = executor.call_structured("exec_command", {"command": "echo hello"})
+
+        self.assertTrue(result.success)
+        self.assertIn("沙箱后端: local-restricted", result.payload)
+        self.assertIn("hello", result.payload)
+
+    def test_exec_command_blocks_dangerous_command(self):
+        executor = ToolExecutor(default_tools())
+
+        result = executor.call_structured("exec_command", {"command": "sudo cat /etc/passwd"})
+
+        self.assertTrue(result.success)
+        self.assertIn("命令被拒绝", result.payload)
+        self.assertIn("禁止 sudo", result.payload)
+
+    def test_exec_command_warn_requires_confirm(self):
+        executor = ToolExecutor(default_tools())
+
+        result = executor.call_structured("exec_command", {"command": "echo hello | wc"})
+
+        self.assertTrue(result.success)
+        self.assertIn("命令需要确认", result.payload)
+        self.assertIn("confirm=true", result.payload)
+
+    def test_agent_parses_exec_command_params(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+
+        params = agent._parse_tool_params("exec_command", "执行命令: echo hello")
+
+        self.assertEqual(params["command"], "echo hello")
+
     def test_context_assembler_renders_schema_slots_and_traces(self):
         task_mem = TaskMemBuffer()
         task_mem.push(StepObservation(step_id=1, tool_name="search_web", result="result body"))

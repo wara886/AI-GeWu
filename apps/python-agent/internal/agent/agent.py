@@ -82,9 +82,13 @@ _TOOL_TRIGGERS = [
     ("联网", "search_web"),
     ("知识", "rag_search"),
     ("文档", "rag_search"),
+    ("执行命令", "exec_command"),
+    ("运行命令", "exec_command"),
+    ("终端命令", "exec_command"),
+    ("exec", "exec_command"),
 ]
 
-_DIRECT_TOOL_NAMES = {"get_time", "get_weather", "search_web"}
+_DIRECT_TOOL_NAMES = {"get_time", "get_weather", "search_web", "exec_command"}
 _MEMORY_WRITE_MARKERS = (
     "记住",
     "帮我记",
@@ -537,6 +541,9 @@ class UnifiedAgent:
                 params["query"] = match.group(2).strip()
             else:
                 params["query"] = user_input
+        elif tool_name == "exec_command":
+            match = re.search(r"(?:执行命令|运行命令|终端命令|exec)\s*[:：]?\s*(.+)", user_input, re.I | re.S)
+            params["command"] = (match.group(1).strip() if match else user_input.strip())
         return params
 
     def _run_tool_from_set(self, query: str, tools_map: Dict[str, Tool], mem_prefix: str, hist_msgs: List[Message]):
