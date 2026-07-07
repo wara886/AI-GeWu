@@ -651,6 +651,14 @@ class P0BaselineTests(unittest.TestCase):
         self.assertNotIn("rewrite on", html)
         self.assertNotIn("metadata boost", html)
 
+    def test_frontend_has_mobile_layout_guardrails(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("@media (max-width: 760px)", html)
+        self.assertIn("flex-direction: column", html)
+        self.assertIn("width: 100%", html)
+        self.assertIn("个人知识库", html)
+
     def test_sse_helpers_emit_json_events_and_chunk_text(self):
         from internal.handler.handler import (
             _chunk_text,

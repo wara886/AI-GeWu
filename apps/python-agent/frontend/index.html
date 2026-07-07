@@ -82,7 +82,7 @@ body {
   text-transform: uppercase;
 }
 
-/* ── 私人黑洞 ── */
+/* ── 个人知识库 ── */
 .blackhole {
   padding: 0 12px 12px;
   flex-shrink: 0;
@@ -654,6 +654,157 @@ body {
   user-select: none;
 }
 .hint-chip:hover { border-color: var(--primary); color: var(--primary); }
+
+@media (max-width: 760px) {
+  body {
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: hidden;
+  }
+
+  .sidebar {
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    max-height: 250px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .sidebar-logo {
+    padding: 12px 14px;
+  }
+
+  .logo-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+
+  .sec-label {
+    padding: 8px 14px 5px;
+  }
+
+  .blackhole {
+    padding: 0 12px 8px;
+  }
+
+  .upload-zone {
+    padding: 9px 12px;
+  }
+
+  .upload-zone .uz-icon {
+    display: none;
+  }
+
+  .doc-list {
+    max-height: 38px;
+    overflow-y: auto;
+  }
+
+  .blackhole + .sec-label,
+  .recent {
+    display: none;
+  }
+
+  .new-chat-btn {
+    margin: 0 12px 10px;
+  }
+
+  .main {
+    width: 100%;
+    min-height: 0;
+  }
+
+  .controls-bar {
+    padding: 8px 10px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .rag-toggle-wrap,
+  .tools-btn {
+    padding: 6px 10px;
+  }
+
+  .controls-right {
+    margin-left: 0;
+    order: 3;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .runtime-status {
+    order: 4;
+    margin-left: auto;
+    max-width: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tool-picker {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    top: 188px;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .messages {
+    padding: 18px 12px;
+    gap: 14px;
+  }
+
+  .welcome {
+    padding: 24px 18px;
+  }
+
+  .welcome-emoji {
+    font-size: 34px;
+  }
+
+  .welcome-title {
+    font-size: 20px;
+  }
+
+  .welcome-desc {
+    font-size: 13px;
+  }
+
+  .msg-body {
+    max-width: calc(100% - 42px);
+  }
+
+  .bubble {
+    padding: 10px 12px;
+  }
+
+  .step-row,
+  .tool-call-row {
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .input-area {
+    padding: 10px 10px 12px;
+  }
+
+  .input-hint {
+    gap: 6px;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+  }
+
+  .hint-chip {
+    flex-shrink: 0;
+  }
+}
 </style>
 </head>
 <body>
@@ -668,11 +819,11 @@ body {
     </div>
   </div>
 
-  <!-- 私人黑洞 -->
-  <div class="sec-label">私人黑洞</div>
+  <!-- 个人知识库 -->
+  <div class="sec-label">个人知识库</div>
   <div class="blackhole">
     <div class="upload-zone" id="uploadZone" onclick="document.getElementById('fileInput').click()">
-      <div class="uz-icon">🕳️</div>
+      <div class="uz-icon">📄</div>
       <div class="uz-text">上传个人文件</div>
       <div class="uz-sub">点击或拖拽到此处</div>
     </div>
@@ -839,7 +990,7 @@ function renderSessions() {
 }
 
 // ══════════════════════════════════════════
-//  File upload  (私人黑洞)
+//  File upload  (个人知识库)
 // ══════════════════════════════════════════
 document.getElementById('fileInput').addEventListener('change', async e => {
   if (isFileMode) {
