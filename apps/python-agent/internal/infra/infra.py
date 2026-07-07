@@ -289,12 +289,14 @@ class Infrastructure:
             )""",
             """CREATE TABLE IF NOT EXISTS chat_history (
                 id         SERIAL PRIMARY KEY,
+                user_id    TEXT NOT NULL DEFAULT 'default_user',
                 role       TEXT NOT NULL,
                 content    TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT NOW()
             )""",
             """CREATE TABLE IF NOT EXISTS long_term_memory (
                 id          SERIAL PRIMARY KEY,
+                user_id     TEXT NOT NULL DEFAULT 'default_user',
                 content     TEXT NOT NULL,
                 importance  FLOAT NOT NULL DEFAULT 0.5,
                 embedding   JSONB,
@@ -310,6 +312,10 @@ class Infrastructure:
             )""",
         ]
         rag_chunk_alters = [
+            "ALTER TABLE chat_history ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default_user'",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default_user'",
+            "CREATE INDEX IF NOT EXISTS chat_history_user_created_idx ON chat_history (user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS long_term_memory_user_id_idx ON long_term_memory (user_id, id)",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS external_chunk_id TEXT",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS doc_id TEXT",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS title TEXT",
@@ -371,14 +377,14 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  快照保存到 PG 失败: %s", e)
 
-    def save_chat_history(self, role: str, content: str):
+    def save_chat_history(self, role: str, content: str, user_id: str = "default_user"):
         if not self._pg:
             return
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
-                    "INSERT INTO chat_history (role, content) VALUES (%s, %s)",
-                    (role, content),
+                    "INSERT INTO chat_history (user_id, role, content) VALUES (%s, %s, %s)",
+                    (user_id or "default_user", role, content),
                 )
         except Exception as e:
             logger.warning("⚠️  聊天历史保存失败: %s", e)
@@ -422,14 +428,21 @@ class Infrastructure:
             logger.warning("⚠️  加载偏好失败: %s", e)
         return result
 
-    def save_long_term_item(self, content: str, importance: float, embedding_json: str) -> int:
+    def save_long_term_item(
+        self,
+        content: str,
+        importance: float,
+        embedding_json: str,
+        user_id: str = "default_user",
+    ) -> int:
         if not self._pg:
             return -1
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
-                    "INSERT INTO long_term_memory (content, importance, embedding) VALUES (%s, %s, %s) RETURNING id",
-                    (content, importance, embedding_json),
+                    """INSERT INTO long_term_memory (user_id, content, importance, embedding)
+                       VALUES (%s, %s, %s, %s) RETURNING id""",
+                    (user_id or "default_user", content, importance, embedding_json),
                 )
                 row = cur.fetchone()
                 return row[0] if row else -1
@@ -437,12 +450,18 @@ class Infrastructure:
             logger.warning("⚠️  长期记忆保存失败: %s", e)
             return -1
 
-    def load_long_term_items(self) -> List[LongTermRow]:
+    def load_long_term_items(self, user_id: str = "default_user") -> List[LongTermRow]:
         if not self._pg:
             return []
         try:
             with self._pg.cursor() as cur:
-                cur.execute("SELECT id, content, importance, embedding FROM long_term_memory ORDER BY id")
+                cur.execute(
+                    """SELECT id, content, importance, embedding
+                       FROM long_term_memory
+                       WHERE user_id = %s
+                       ORDER BY id""",
+                    (user_id or "default_user",),
+                )
                 rows = []
                 for rid, content, importance, emb_json in cur.fetchall():
                     emb = None

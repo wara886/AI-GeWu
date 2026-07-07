@@ -34,6 +34,7 @@ class ChatRequest(BaseModel):
     use_rag: bool = False
     selected_tools: Optional[List[str]] = None
     explicit: bool = False
+    user_id: str = "default_user"
 
 
 class RAGQueryRequest(BaseModel):
@@ -204,6 +205,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 use_rag=req.use_rag,
                 selected_tools=req.selected_tools,
                 explicit=req.explicit,
+                user_id=req.user_id,
             )
             resp = await asyncio.to_thread(agent.process_with_options, req.message, opts)
             return _response_to_dict(resp)
@@ -231,6 +233,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 use_rag=req.use_rag,
                 selected_tools=req.selected_tools,
                 explicit=req.explicit,
+                user_id=req.user_id,
             )
             task = asyncio.create_task(asyncio.to_thread(agent.process_with_options, req.message, opts))
             stages = _stream_stage_plan(req)
@@ -411,8 +414,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return {"tools": agent.get_tools()}
 
     @app.get("/api/memory")
-    async def memory():
+    async def memory(user_id: str = "default_user"):
+        agent._ensure_user_context(user_id)
         return {
+            "user_id": agent.user_id,
             "short_term_turns": agent.stm.count(),
             "long_term_count": len(agent.ltm.items),
             "preferences": agent.preference.get_all(),

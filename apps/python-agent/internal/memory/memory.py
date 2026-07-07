@@ -67,9 +67,10 @@ def _tokenize_zh(text: str) -> List[str]:
 class LongTerm:
     """长期记忆 - 基于 embedding 的语义记忆。"""
 
-    def __init__(self, cfg: APIConfig, inf: Infrastructure):
+    def __init__(self, cfg: APIConfig, inf: Infrastructure, user_id: str = "default_user"):
         self.cfg = cfg
         self.inf = inf
+        self.user_id = user_id or "default_user"
         self.items: List[Item] = []
         self._embed_fn: Optional[Any] = None
         self._query_embed_fn: Optional[Any] = None
@@ -84,9 +85,12 @@ class LongTerm:
         self._query_embed_fn = fn
 
     def load_from_storage(self):
-        rows = self.inf.load_long_term_items()
+        try:
+            rows = self.inf.load_long_term_items(self.user_id)
+        except TypeError:
+            rows = self.inf.load_long_term_items()
         self.items = [Item(content=r.content, importance=r.importance, embedding=r.embedding) for r in rows]
-        logger.info("✅ 从存储恢复了 %d 条长期记忆", len(self.items))
+        logger.info("✅ 从存储恢复了用户 %s 的 %d 条长期记忆", self.user_id, len(self.items))
 
     def add(self, content: str, importance: float = 0.5):
         embedding = None
@@ -100,7 +104,10 @@ class LongTerm:
         self.items.append(item)
         self._items_since_last += 1
         emb_json = json.dumps(embedding) if embedding else "null"
-        self.inf.save_long_term_item(content, importance, emb_json)
+        try:
+            self.inf.save_long_term_item(content, importance, emb_json, self.user_id)
+        except TypeError:
+            self.inf.save_long_term_item(content, importance, emb_json)
 
     def recall(self, query: str, top_k: int = 3) -> List[Item]:
         if not self.items:

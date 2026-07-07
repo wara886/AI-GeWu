@@ -47,6 +47,7 @@ class ChatOptions:
     use_rag: bool = False
     selected_tools: Optional[List[str]] = None
     explicit: bool = False
+    user_id: str = "default_user"
 
 
 @dataclass
@@ -147,9 +148,11 @@ class UnifiedAgent:
         self.cfg = cfg
         self.inf = inf
         self.llm = LLMClient(cfg)
+        self.user_id = "default_user"
+        self._profiles: Dict[str, Dict[str, Any]] = {}
         self.stm = ShortTerm(cfg.short_term_max_turns)
-        self.ltm = LongTerm(cfg, inf)
-        self.preference = Preference("default_user", inf)
+        self.ltm = LongTerm(cfg, inf, self.user_id)
+        self.preference = Preference(self.user_id, inf)
         self.rag = RAGEngine(cfg, inf, self.llm)
         self.tool_executor = ToolExecutor(default_tools(cfg))
         self.max_iterations = cfg.max_iterations
@@ -176,6 +179,48 @@ class UnifiedAgent:
 
         logger.info("✅ UnifiedAgent 初始化完成")
 
+    def _normalize_user_id(self, user_id: str = "") -> str:
+        cleaned = re.sub(r"[^A-Za-z0-9_.@-]", "_", str(user_id or "").strip())
+        return cleaned[:64] or "default_user"
+
+    def _ensure_user_context(self, user_id: str = "") -> str:
+        target = self._normalize_user_id(user_id)
+        current = getattr(self, "user_id", "default_user")
+        if target == current:
+            return target
+
+        if hasattr(self, "stm") and hasattr(self, "ltm") and hasattr(self, "preference"):
+            self._profiles[current] = {
+                "stm": self.stm,
+                "ltm": self.ltm,
+                "preference": self.preference,
+            }
+
+        profile = self._profiles.get(target)
+        if profile is None:
+            ltm = LongTerm(self.cfg, self.inf, target)
+            ltm.set_embed_fn(self.llm.embed)
+            ltm.set_query_embed_fn(lambda text: self.llm.embed(text, purpose="query"))
+            ltm.load_from_storage()
+            profile = {
+                "stm": ShortTerm(self.cfg.short_term_max_turns),
+                "ltm": ltm,
+                "preference": Preference(target, self.inf),
+            }
+            self._profiles[target] = profile
+
+        self.user_id = target
+        self.stm = profile["stm"]
+        self.ltm = profile["ltm"]
+        self.preference = profile["preference"]
+        return target
+
+    def _save_chat_history(self, role: str, content: str, user_id: str):
+        try:
+            self.inf.save_chat_history(role, content, user_id)
+        except TypeError:
+            self.inf.save_chat_history(role, content)
+
     def _llm_generate(self, system_prompt: str, user_msg: str) -> str:
         return self.llm.chat([Message(role="user", content=user_msg)], system_prompt=system_prompt)
 
@@ -189,11 +234,12 @@ class UnifiedAgent:
         return self.process_with_options(query, ChatOptions(explicit=False))
 
     def process_with_options(self, query: str, opts: ChatOptions) -> Response:
+        user_id = self._ensure_user_context(getattr(opts, "user_id", "default_user"))
         self._reset_cancel()
         resp = Response(query=query)
         runtime = self._start_runtime(query)
         self.stm.add("user", query)
-        self.inf.save_chat_history("user", query)
+        self._save_chat_history("user", query, user_id)
 
         # 偏好提取统一在异步线程做（避免主线程阻塞 + 重复提取）
         self._async_update_memory(query, resp)
@@ -280,7 +326,7 @@ class UnifiedAgent:
             runtime.complete()
 
         self.stm.add("assistant", resp.answer)
-        self.inf.save_chat_history("assistant", resp.answer)
+        self._save_chat_history("assistant", resp.answer, user_id)
         threading.Thread(target=self._maybe_consolidate_memory, daemon=True).start()
 
         self.inf.publish_event("agent.chat", json.dumps({"query": query, "mode": resp.mode}, ensure_ascii=False))
@@ -336,7 +382,7 @@ class UnifiedAgent:
                 text=query,
                 mode=mode,
                 task_id=task_id,
-                user_id="default_user",
+                user_id=getattr(self, "user_id", "default_user"),
             )
         ).render()
         return rendered or self._build_memory_system_prefix(query)

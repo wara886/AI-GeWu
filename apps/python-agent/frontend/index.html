@@ -201,6 +201,34 @@ body {
 }
 .new-chat-btn:hover { background: #ddd6fe; }
 
+.user-switcher {
+  margin: 0 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.user-switcher label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .6px;
+  color: var(--text3);
+}
+.user-input {
+  width: 100%;
+  border: 1.5px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  padding: 7px 9px;
+  outline: none;
+}
+.user-input:focus {
+  border-color: var(--primary);
+  background: #fff;
+}
+
 /* ════════════════════════════════════
    MAIN
 ════════════════════════════════════ */
@@ -712,6 +740,10 @@ body {
     margin: 0 12px 10px;
   }
 
+  .user-switcher {
+    margin-bottom: 8px;
+  }
+
   .main {
     width: 100%;
     min-height: 0;
@@ -839,6 +871,10 @@ body {
   </div>
 
   <button class="new-chat-btn" onclick="newSession()">＋ 新建对话</button>
+  <div class="user-switcher">
+    <label for="userIdInput">当前用户</label>
+    <input class="user-input" id="userIdInput" value="default_user" maxlength="64" oninput="setUserId(this.value)">
+  </div>
 </aside>
 
 <!-- ═══════════════ MAIN ═══════════════ -->
@@ -913,11 +949,21 @@ let currentId = null;
 let uploadedDocs = [];
 let isLoading = false;
 let chatAbortCtrl = null;
+let currentUserId = localStorage.getItem('agi_user_id') || 'default_user';
 const isFileMode = window.location.protocol === 'file:';
 const appOrigin = isFileMode ? 'http://127.0.0.1:8080' : '';
 
 function apiUrl(path) {
   return isFileMode ? appOrigin + path : path;
+}
+
+function normalizeUserId(value) {
+  return String(value || 'default_user').trim().replace(/[^A-Za-z0-9_.@-]/g, '_').slice(0, 64) || 'default_user';
+}
+
+function setUserId(value) {
+  currentUserId = normalizeUserId(value);
+  localStorage.setItem('agi_user_id', currentUserId);
 }
 
 // ══════════════════════════════════════════
@@ -1570,7 +1616,8 @@ async function send() {
       message: msg,
       use_rag: ragOn,
       selected_tools: selectedTools,
-      explicit: true
+      explicit: true,
+      user_id: currentUserId
     };
     let data;
     try {
@@ -1638,6 +1685,7 @@ function renderAppWarning() {
 }
 
 renderAppWarning();
+document.getElementById('userIdInput').value = currentUserId;
 renderSessions();
 loadDocuments();
 loadTools();

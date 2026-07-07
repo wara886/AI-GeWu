@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -199,6 +200,30 @@ class P0BaselineTests(unittest.TestCase):
         embed.assert_not_called()
         self.assertEqual(recalled[0].content, "Python RAG 偏好")
         self.assertIsNone(memory.items[-1].embedding)
+
+    def test_long_term_memory_passes_user_id_to_storage(self):
+        from internal.memory.memory import LongTerm
+
+        class FakeInfra:
+            def __init__(self):
+                self.loaded_user = None
+                self.saved = None
+
+            def load_long_term_items(self, user_id="default_user"):
+                self.loaded_user = user_id
+                return []
+
+            def save_long_term_item(self, content, importance, embedding_json, user_id="default_user"):
+                self.saved = (content, importance, embedding_json, user_id)
+                return 1
+
+        inf = FakeInfra()
+        memory = LongTerm(SimpleNamespace(memory_embedding_enabled=False), inf, user_id="alice")
+        memory.load_from_storage()
+        memory.add("我喜欢 Python")
+
+        self.assertEqual(inf.loaded_user, "alice")
+        self.assertEqual(inf.saved[3], "alice")
 
     def test_text_splitter_preserves_overlap(self):
         chunks = TextSplitter(chunk_size=4, overlap=1).split("abcdefgh")
@@ -658,6 +683,14 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("flex-direction: column", html)
         self.assertIn("width: 100%", html)
         self.assertIn("个人知识库", html)
+
+    def test_frontend_sends_user_id_with_chat_requests(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("currentUserId", html)
+        self.assertIn("localStorage.getItem('agi_user_id')", html)
+        self.assertIn("user_id: currentUserId", html)
+        self.assertIn("当前用户", html)
 
     def test_sse_helpers_emit_json_events_and_chunk_text(self):
         from internal.handler.handler import (
@@ -1534,6 +1567,70 @@ class P0BaselineTests(unittest.TestCase):
         resp = agent.process_with_options("你好", ChatOptions(explicit=False))
 
         self.assertEqual(resp.preferences, {"语言": "中文"})
+
+    def test_agent_switches_user_memory_contexts(self):
+        from internal.memory.memory import LongTerm, Preference, ShortTerm
+
+        class FakeLLM:
+            def embed(self, text, purpose="document"):
+                return [1.0]
+
+            def extract_preferences(self, text):
+                return {}
+
+        class FakeInfra:
+            def __init__(self):
+                self.loaded = []
+                self.saved_history = []
+
+            def load_long_term_items(self, user_id="default_user"):
+                self.loaded.append(user_id)
+                return []
+
+            def load_preferences(self, user_id):
+                return {"用户": user_id}
+
+            def save_chat_history(self, role, content, user_id="default_user"):
+                self.saved_history.append((user_id, role, content))
+
+            def publish_event(self, event_type, payload):
+                pass
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(
+            short_term_max_turns=5,
+            long_term_top_k=3,
+            memory_embedding_enabled=False,
+        )
+        agent.inf = FakeInfra()
+        agent.llm = FakeLLM()
+        agent.user_id = "default_user"
+        agent._profiles = {}
+        agent.stm = ShortTerm(5)
+        agent.ltm = LongTerm(agent.cfg, agent.inf, "default_user")
+        agent.preference = Preference("default_user", agent.inf)
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent._memory_lock = threading.Lock()
+        agent._runtime_lock = threading.RLock()
+        agent._runtime_state = None
+        agent._task_mem = TaskMemBuffer(max_items=20)
+        agent._tool_tracker = ToolStateTracker(max_items=10)
+        agent._context_assembler = None
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._chat_response = lambda mem_prefix, hist_msgs: f"{agent.user_id}:{len(hist_msgs)}"
+
+        first = agent.process_with_options("你好", ChatOptions(explicit=True, user_id="alice"))
+        second = agent.process_with_options("你好", ChatOptions(explicit=True, user_id="bob"))
+        third = agent.process_with_options("继续", ChatOptions(explicit=True, user_id="alice"))
+
+        self.assertEqual(first.preferences, {"用户": "alice"})
+        self.assertEqual(second.preferences, {"用户": "bob"})
+        self.assertEqual(third.short_term_count, 4)
+        self.assertEqual(agent.inf.saved_history[0][0], "alice")
+        self.assertEqual(agent.inf.saved_history[2][0], "bob")
 
     def test_python_super_answer_prefers_zero_argument_form_for_python3(self):
         engine = Engine.__new__(Engine)
