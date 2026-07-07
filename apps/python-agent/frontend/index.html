@@ -185,6 +185,40 @@ body {
 .session-item:hover .sess-del { opacity: 1; }
 .sess-del:hover { background: var(--red-l); color: var(--red); }
 
+.snapshot-list {
+  padding: 0 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 110px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.snapshot-item {
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: var(--bg);
+  font-size: 11px;
+  color: var(--text2);
+}
+.snapshot-title {
+  color: var(--text);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.snapshot-meta {
+  color: var(--text3);
+  margin-top: 2px;
+}
+.snapshot-empty {
+  font-size: 11px;
+  color: var(--text3);
+  padding: 6px 2px;
+}
+
 /* New chat button */
 .new-chat-btn {
   margin: 0 12px 12px;
@@ -618,6 +652,39 @@ body {
   padding: 5px 10px;
 }
 
+.task-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #fafbfc;
+  color: var(--text2);
+  font-size: 11px;
+}
+.task-note strong {
+  color: var(--text);
+}
+.task-status {
+  border-radius: 8px;
+  padding: 1px 6px;
+  background: var(--green-l);
+  color: var(--green);
+  font-weight: 700;
+}
+.task-status.failed,
+.task-status.interrupted {
+  background: var(--red-l);
+  color: var(--red);
+}
+.task-status.running {
+  background: var(--amber-l);
+  color: var(--amber);
+}
+
 .answer-text {
   line-height: 1.65;
   white-space: pre-wrap;
@@ -732,7 +799,8 @@ body {
   }
 
   .blackhole + .sec-label,
-  .recent {
+  .recent,
+  .snapshot-list {
     display: none;
   }
 
@@ -870,6 +938,11 @@ body {
     <div class="sess-empty">暂无对话记录</div>
   </div>
 
+  <div class="sec-label">任务快照</div>
+  <div class="snapshot-list" id="snapshotList">
+    <div class="snapshot-empty">暂无任务快照</div>
+  </div>
+
   <button class="new-chat-btn" onclick="newSession()">＋ 新建对话</button>
   <div class="user-switcher">
     <label for="userIdInput">当前用户</label>
@@ -947,6 +1020,7 @@ let availableTools = [];  // [{name, desc}]
 let sessions = JSON.parse(localStorage.getItem('ai_sessions') || '[]');
 let currentId = null;
 let uploadedDocs = [];
+let snapshots = [];
 let isLoading = false;
 let chatAbortCtrl = null;
 let currentUserId = localStorage.getItem('agi_user_id') || 'default_user';
@@ -1134,6 +1208,45 @@ function renderDocs(errorText = '') {
       <span class="doc-chunks">${Number(d.chunk_count ?? d.chunks ?? 0)} 块</span>
       <button class="doc-del" title="删除" onclick="deleteDocument(event, '${escAttr(escJs(d.doc_id || d.doc_hash || ''))}')">✕</button>
     </div>`).join('');
+}
+
+async function loadSnapshots() {
+  if (isFileMode) {
+    snapshots = [];
+    renderSnapshots('请通过 http://127.0.0.1:8080 打开应用');
+    return;
+  }
+  try {
+    const data = await fetch(apiUrl('/api/snapshots?limit=5')).then(r => r.json());
+    snapshots = Array.isArray(data) ? data : (data.snapshots || []);
+    renderSnapshots();
+  } catch(e) {
+    snapshots = [];
+    renderSnapshots('任务快照不可用');
+  }
+}
+
+function renderSnapshots(errorText = '') {
+  const el = document.getElementById('snapshotList');
+  if (!el) return;
+  if (errorText) {
+    el.innerHTML = `<div class="snapshot-empty">${escHtml(errorText)}</div>`;
+    return;
+  }
+  if (!snapshots.length) {
+    el.innerHTML = '<div class="snapshot-empty">暂无任务快照</div>';
+    return;
+  }
+  el.innerHTML = snapshots.slice(0, 5).map(s => {
+    const state = s.state || {};
+    const query = state.query || s.task_id || '任务';
+    const status = state.status || 'saved';
+    const phase = state.phase || '';
+    return `<div class="snapshot-item">
+      <div class="snapshot-title" title="${escAttr(query)}">${escHtml(query)}</div>
+      <div class="snapshot-meta">${escHtml(status)}${phase ? ' · ' + escHtml(phase) : ''}</div>
+    </div>`;
+  }).join('');
 }
 
 // ══════════════════════════════════════════
@@ -1326,6 +1439,21 @@ function escJs(s) {
 // ══════════════════════════════════════════
 function buildReply(data) {
   const parts = [];
+
+  if (data.task) {
+    const task = data.task.runtime || data.task;
+    const status = task.status || data.task.status || 'unknown';
+    const mode = task.mode || data.mode || 'chat';
+    const step = Number(task.current_step || 0);
+    const taskId = task.task_id || data.task.task_id || '';
+    parts.push(`<div class="task-note">
+      <strong>任务</strong>
+      <span class="task-status ${escAttr(status)}">${escHtml(status)}</span>
+      <span>${escHtml(mode)}</span>
+      <span>step ${step}</span>
+      ${taskId ? `<span>${escHtml(taskId)}</span>` : ''}
+    </div>`);
+  }
 
   // ── 偏好提取通知 ──
   if (data.extracted_info) {
@@ -1645,6 +1773,7 @@ async function send() {
       if (hdr)  hdr.classList.add('open');
     }
     pushMessage('ai', replyHtml);
+    loadSnapshots();
   } catch(e) {
     typingRow.remove();
     const err = e.name === 'AbortError' ? '已中断本次请求。' : '❌ 请求失败，请检查服务是否正常运行。';
@@ -1688,6 +1817,7 @@ renderAppWarning();
 document.getElementById('userIdInput').value = currentUserId;
 renderSessions();
 loadDocuments();
+loadSnapshots();
 loadTools();
 loadStatus();
 if (sessions.length > 0) {

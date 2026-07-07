@@ -692,6 +692,16 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("user_id: currentUserId", html)
         self.assertIn("当前用户", html)
 
+    def test_frontend_exposes_task_snapshots(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("任务快照", html)
+        self.assertIn("snapshotList", html)
+        self.assertIn("loadSnapshots()", html)
+        self.assertIn("/api/snapshots?limit=5", html)
+        self.assertIn("task-note", html)
+        self.assertIn("task-status", html)
+
     def test_sse_helpers_emit_json_events_and_chunk_text(self):
         from internal.handler.handler import (
             _chunk_text,
