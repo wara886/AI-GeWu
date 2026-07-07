@@ -22,6 +22,8 @@ python main.py
 
 Use environment variables or local config files for real credentials. Do not commit API keys.
 
+For the repeatable client demo path, see [docs/demo_runbook.md](../../docs/demo_runbook.md).
+
 ## Import Benchmark Knowledge Base
 
 The product UI only searches documents stored in the Python agent runtime.

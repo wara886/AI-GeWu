@@ -35,3 +35,25 @@ dist/
 interview_prep*
 *面试*
 *简历*
+
+# Local benchmark experiment outputs. Keep promoted summaries/docs tracked
+# explicitly; leave large exploratory result folders local by default.
+benchmarks/rag-benchmark/results/experiments/v2-4-p1-routes/
+benchmarks/rag-benchmark/results/experiments/v2-5-metadata-boost-no-rerank/
+benchmarks/rag-benchmark/results/experiments/v2-5-metadata-boost-rerank/
+benchmarks/rag-benchmark/results/experiments/v2-5-rerank-fusion/
+benchmarks/rag-benchmark/results/experiments/v2-5-rerank-fusion-scan/
+benchmarks/rag-benchmark/results/experiments/v2-6-fusion-grid/
+benchmarks/rag-benchmark/results/experiments/v2-6-fusion-grid-narrow/
+benchmarks/rag-benchmark/results/experiments/v2-7-metadata-doc-window-fusion/
+benchmarks/rag-benchmark/results/experiments/v2-8-gated-metadata-fusion/
+benchmarks/rag-benchmark/results/experiments/v2-9-metadata-noop-fix/
+benchmarks/rag-benchmark/results/experiments/v2-10-anchor-metadata-gating/
+benchmarks/rag-benchmark/results/experiments/v2-11-cache-fill/
+benchmarks/rag-benchmark/results/experiments/v2-12-group-fusion/
+benchmarks/rag-benchmark/results/experiments/v2-13-group-fusion-grid/
+benchmarks/rag-benchmark/results/experiments/v2-14-metadata-grid/
+benchmarks/rag-benchmark/results/experiments/v2-15-metadata-aware-fusion-scan/
+benchmarks/rag-benchmark/results/experiments/v2-16-metadata-symbol-boost/
+benchmarks/rag-benchmark/results/experiments/v2-17-exact-symbol-weight/
+benchmarks/rag-benchmark/results/experiments/v2-18-exact-symbol-strong/
