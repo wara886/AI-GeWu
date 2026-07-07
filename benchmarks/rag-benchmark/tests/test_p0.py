@@ -239,6 +239,71 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertEqual(chunks[0]["license_spdx"], "Apache-2.0")
         self.assertEqual(chunks[0]["content_sha256"], document["content_sha256"])
 
+    def test_heading_parent_sections_annotate_child_chunks(self):
+        from retrieval.chunker import chunk_text_with_parent_sections
+
+        document = {
+            **self._formal_document(),
+            "title": "Docker Guide",
+        }
+        text = (
+            "# Organizations\n"
+            "Invite members via CSV file. " * 8
+            + "\n\n## CSV import\n"
+            + "Upload a CSV containing email addresses and roles. " * 8
+        )
+
+        chunks = chunk_text_with_parent_sections(
+            text,
+            document["doc_id"],
+            chunk_size=90,
+            chunk_overlap=10,
+            parent_chunk_size=500,
+            parent_chunk_overlap=50,
+            source=document["source"],
+            document=document,
+        )
+
+        self.assertGreater(len(chunks), 1)
+        csv_chunks = [
+            chunk for chunk in chunks
+            if "CSV import" in chunk.get("section_title_path", [])
+        ]
+        self.assertTrue(csv_chunks)
+        first = csv_chunks[0]
+        self.assertIn("parent_content", first)
+        self.assertIn("Upload a CSV", first["parent_content"])
+        self.assertEqual(first["section_heading"], "CSV import")
+        self.assertIn("section_title_path", first["metadata"])
+        self.assertIn("parent_content", first["metadata"])
+
+    def test_chunk_record_preserves_parent_section_fields(self):
+        from benchmark_data import ChunkRecord
+
+        base = self._formal_document()
+        record = {
+            **base,
+            "chunk_id": f"{base['doc_id']}_000000",
+            "doc_id": base["doc_id"],
+            "text": "child",
+            "parent_content": "parent section",
+            "parent_chunk_idx": 3,
+            "section_title_path": ["Guide", "Install"],
+            "section_heading": "Install",
+            "metadata": {
+                "chunk_start": 0,
+                "chunk_end": 5,
+                "section_title_path": ["Guide", "Install"],
+            },
+        }
+
+        parsed = ChunkRecord.from_dict(record, formal=True).to_dict()
+
+        self.assertEqual(parsed["parent_content"], "parent section")
+        self.assertEqual(parsed["parent_chunk_idx"], 3)
+        self.assertEqual(parsed["section_title_path"], ["Guide", "Install"])
+        self.assertEqual(parsed["section_heading"], "Install")
+
     def test_repository_glob_matches_direct_and_nested_files(self):
         patterns = ["Doc/tutorial/**/*.rst"]
         self.assertTrue(_matches("Doc/tutorial/classes.rst", patterns))
@@ -319,6 +384,149 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertEqual([item["rank"] for item in reranked], [1, 2])
         self.assertEqual(reranked[0]["scores"]["reranker"], 0.9)
         self.assertEqual(reranked[0]["scores"]["pre_rerank"], 1.0)
+
+    def test_reranker_can_blend_candidate_score_for_final_rank(self):
+        from retrieval.reranker import rerank_results
+
+        class FakeReranker:
+            name = "fake-reranker"
+
+            def score(self, query, pairs):
+                scores = {
+                    "candidate_supported": 0.89,
+                    "reranker_only": 0.9,
+                    "neutral": 0.0,
+                }
+                return [scores[item["chunk_id"]] for item in pairs]
+
+        results = [
+            {
+                "chunk_id": "candidate_supported",
+                "doc_id": "d1",
+                "text": "strong candidate",
+                "score": 10.0,
+                "rank": 1,
+            },
+            {
+                "chunk_id": "reranker_only",
+                "doc_id": "d2",
+                "text": "reranker favorite",
+                "score": 1.0,
+                "rank": 2,
+            },
+            {
+                "chunk_id": "neutral",
+                "doc_id": "d3",
+                "text": "neutral",
+                "score": 1.0,
+                "rank": 3,
+            },
+        ]
+
+        reranked = rerank_results(
+            "query",
+            results,
+            FakeReranker(),
+            top_k=2,
+            final_score_mode="rerank_candidate_z",
+            candidate_score_weight=0.4,
+        )
+
+        self.assertEqual([item["chunk_id"] for item in reranked], ["candidate_supported", "reranker_only"])
+        self.assertEqual(reranked[0]["final_score_mode"], "rerank_candidate_z")
+        self.assertIn("pre_rerank_z", reranked[0]["scores"])
+
+    def test_reranker_can_blend_group_aggregate_for_final_rank(self):
+        from retrieval.reranker import rerank_results
+
+        class FakeReranker:
+            name = "fake-reranker"
+
+            def score(self, query, pairs):
+                scores = {
+                    "doc_a_1": 0.8,
+                    "doc_a_2": 0.79,
+                    "doc_b_1": 0.9,
+                    "neutral": 0.0,
+                }
+                return [scores[item["chunk_id"]] for item in pairs]
+
+        results = [
+            {"chunk_id": "doc_b_1", "doc_id": "doc_b", "text": "single hit", "score": 1.0, "rank": 1},
+            {"chunk_id": "doc_a_1", "doc_id": "doc_a", "text": "first support", "score": 1.0, "rank": 2},
+            {"chunk_id": "doc_a_2", "doc_id": "doc_a", "text": "second support", "score": 1.0, "rank": 3},
+            {"chunk_id": "neutral", "doc_id": "doc_c", "text": "neutral", "score": 1.0, "rank": 4},
+        ]
+
+        reranked = rerank_results(
+            "query",
+            results,
+            FakeReranker(),
+            top_k=2,
+            final_score_mode="rerank_candidate_group_z",
+            candidate_score_weight=0.2,
+            group_score_mode="doc",
+            group_score_weight=2.0,
+            group_score_top_n=2,
+        )
+
+        self.assertEqual(reranked[0]["chunk_id"], "doc_a_1")
+        self.assertEqual(reranked[0]["final_score_mode"], "rerank_candidate_group_z")
+        self.assertGreater(reranked[0]["scores"]["group"], 0.0)
+
+    def test_reranker_can_blend_metadata_score_for_final_rank(self):
+        from retrieval.reranker import rerank_results
+
+        class FakeReranker:
+            name = "fake-reranker"
+
+            def score(self, query, pairs):
+                scores = {
+                    "metadata_supported": 0.7,
+                    "reranker_only": 0.9,
+                    "neutral": 0.0,
+                }
+                return [scores[item["chunk_id"]] for item in pairs]
+
+        results = [
+            {
+                "chunk_id": "metadata_supported",
+                "doc_id": "doc_a",
+                "text": "metadata hit",
+                "score": 1.0,
+                "metadata_score": 20.0,
+                "rank": 1,
+            },
+            {
+                "chunk_id": "reranker_only",
+                "doc_id": "doc_b",
+                "text": "reranker favorite",
+                "score": 1.0,
+                "metadata_score": 0.0,
+                "rank": 2,
+            },
+            {
+                "chunk_id": "neutral",
+                "doc_id": "doc_c",
+                "text": "neutral",
+                "score": 1.0,
+                "metadata_score": 0.0,
+                "rank": 3,
+            },
+        ]
+
+        reranked = rerank_results(
+            "query",
+            results,
+            FakeReranker(),
+            top_k=2,
+            final_score_mode="rerank_candidate_group_z",
+            metadata_score_weight=1.0,
+        )
+
+        self.assertEqual(reranked[0]["chunk_id"], "metadata_supported")
+        self.assertEqual(reranked[0]["metadata_score_weight"], 1.0)
+        self.assertIn("metadata_z", reranked[0]["scores"])
 
     def test_reranker_score_cache_hit_avoids_underlying_scorer(self):
         from retrieval.reranker import RerankRetriever
@@ -724,6 +932,8 @@ class P0BenchmarkTests(unittest.TestCase):
                 "language": "en",
                 "domain": "event-streaming",
                 "text": "target chunk",
+                "parent_content": "Parent section explaining get latency metrics",
+                "section_title_path": ["Kafka Streams Guide", "Monitoring"],
                 "metadata": {"chunk_start": 100},
             },
             {
@@ -757,6 +967,8 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertIn("docs/streams.md", scored_text)
         self.assertIn("previous context", scored_text)
         self.assertIn("next context", scored_text)
+        self.assertIn("Section: Kafka Streams Guide > Monitoring", scored_text)
+        self.assertIn("Parent section explaining get latency metrics", scored_text)
         self.assertEqual(results[0]["text"], "target chunk")
         self.assertEqual(results[0]["chunk_id"], "c1")
         self.assertEqual(results[0]["rerank_input_mode"], "metadata_context")
@@ -910,6 +1122,61 @@ class P0BenchmarkTests(unittest.TestCase):
         )
         self.assertEqual([item["rank"] for item in results], [1, 2])
 
+    def test_query_variants_preserve_terms_and_add_english_retrieval_hints(self):
+        from retrieval.query_variants import build_query_variants
+
+        variants = build_query_variants(
+            "如何通过CSV文件为Docker组织邀请多名成员？",
+            query_type="procedural",
+            max_variants=3,
+        )
+        joined = " ".join(variants)
+
+        self.assertIn("CSV", joined)
+        self.assertIn("Docker", joined)
+        self.assertIn("invite", joined)
+        self.assertIn("organization", joined)
+        self.assertIn("how", joined)
+
+    def test_query_variants_cover_mcp_stdio_go_queries(self):
+        from retrieval.query_variants import build_query_variants
+
+        variants = build_query_variants(
+            "Go语言如何通过标准输入输出启动MCP服务器？",
+            query_type="procedural",
+            max_variants=3,
+        )
+        joined = " ".join(variants)
+
+        self.assertIn("MCP", joined)
+        self.assertIn("stdio", joined)
+        self.assertIn("transport", joined)
+        self.assertIn("Go", joined)
+
+    def test_query_routes_add_procedural_and_troubleshooting_variants(self):
+        from retrieval.query_variants import build_query_variants, infer_query_type
+
+        procedural = build_query_variants(
+            "如何配置 Milvus collection 加载状态？",
+            query_type="procedural",
+            max_variants=5,
+            enable_routes=True,
+        )
+        troubleshooting = build_query_variants(
+            "MCP stdio transport 启动失败怎么排查？",
+            max_variants=5,
+            enable_routes=True,
+        )
+
+        self.assertIn("guide tutorial example", " ".join(procedural))
+        self.assertIn("source path title", " ".join(procedural))
+        self.assertEqual(
+            infer_query_type("MCP stdio transport 启动失败怎么排查？"),
+            "troubleshooting",
+        )
+        self.assertIn("root cause fix", " ".join(troubleshooting))
+        self.assertIn("error message exception failure diagnose", " ".join(troubleshooting))
+
     def test_retrieval_eval_script_builds_query_rewrite_map_from_cache(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
         spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
@@ -932,6 +1199,64 @@ class P0BenchmarkTests(unittest.TestCase):
             )
 
         self.assertEqual(rewrite_map, {"中文问题": ["english rewrite"]})
+
+    def test_retrieval_eval_script_builds_query_variant_map(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        variant_map = module._build_query_variant_map(
+            queries=[{
+                "qid": "q1",
+                "query": "Go语言如何通过标准输入输出启动MCP服务器？",
+                "query_type": "procedural",
+            }],
+            max_variants=2,
+        )
+
+        self.assertIn("Go语言如何通过标准输入输出启动MCP服务器？", variant_map)
+        self.assertEqual(len(variant_map["Go语言如何通过标准输入输出启动MCP服务器？"]), 2)
+        self.assertIn(
+            "stdio",
+            " ".join(variant_map["Go语言如何通过标准输入输出启动MCP服务器？"]),
+        )
+
+    def test_retrieval_eval_script_can_enable_query_routes(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        variant_map = module._build_query_variant_map(
+            queries=[{
+                "qid": "q1",
+                "query": "MCP stdio transport 启动失败怎么排查？",
+                "query_type": "troubleshooting",
+            }],
+            max_variants=5,
+            enable_routes=True,
+        )
+
+        joined = " ".join(variant_map["MCP stdio transport 启动失败怎么排查？"])
+        self.assertIn("root cause fix", joined)
+        self.assertIn("error message exception failure diagnose", joined)
+
+    def test_retrieval_eval_merges_rewrites_and_query_variants(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        merged = module._merge_query_expansions(
+            {"中文问题": ["english rewrite", "shared"]},
+            {"中文问题": ["shared", "deterministic variant"]},
+        )
+
+        self.assertEqual(
+            merged,
+            {"中文问题": ["english rewrite", "shared", "deterministic variant"]},
+        )
 
     def test_retrieval_eval_query_rewrite_readonly_skips_missing_cache(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
@@ -961,6 +1286,45 @@ class P0BenchmarkTests(unittest.TestCase):
 
         self.assertEqual(len(module._limit_rewrite_queries(queries, 10)), 10)
         self.assertEqual(len(module._limit_rewrite_queries(queries, 0)), 20)
+
+    def test_retrieval_eval_parses_candidate_score_weights(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
+        spec = importlib.util.spec_from_file_location("retrieval_eval_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        self.assertEqual(module._parse_float_list("0,0.2, 0.4"), [0.0, 0.2, 0.4])
+        self.assertIsNone(module._parse_float_list(""))
+        self.assertEqual(module._parse_int_list("1, 2,3"), [1, 2, 3])
+        self.assertIsNone(module._parse_int_list(""))
+
+    def test_query_rewrite_retriever_respects_variant_weights(self):
+        from retrieval.query_rewrite import QueryRewriteRetriever
+
+        class VariantRetriever:
+            name = "variant-base"
+
+            def search(self, query, top_k=10):
+                if query == "original":
+                    return [
+                        {"chunk_id": "original_hit", "doc_id": "d1", "text": "o", "score": 1.0},
+                    ]
+                return [
+                    {"chunk_id": "rewrite_hit", "doc_id": "d2", "text": "r", "score": 1.0},
+                ]
+
+        retriever = QueryRewriteRetriever(
+            VariantRetriever(),
+            {"original": ["rewrite"]},
+            rrf_k=10,
+            fetch_multiplier=1,
+            original_weight=1.0,
+            rewrite_weight=0.1,
+        )
+
+        results = retriever.search("original", top_k=2)
+
+        self.assertEqual([row["chunk_id"] for row in results], ["original_hit", "rewrite_hit"])
 
     def test_retrieval_eval_rewrite_only_summary_marks_smoke_threshold(self):
         script_path = Path(__file__).resolve().parents[1] / "scripts" / "05_retrieval_eval.py"
@@ -1043,6 +1407,197 @@ class P0BenchmarkTests(unittest.TestCase):
         reranked = output["details"]["weighted_hybrid_rerank"]["per_query"][0]
         self.assertEqual(reranked["hit_rate@1"], 1.0)
 
+    def test_retrieval_eval_can_include_fused_reranked_weighted_hybrid(self):
+        from retrieval.eval.run_retrieval_eval import run_retrieval_evaluation
+
+        class FakeReranker:
+            name = "fake"
+
+            def score(self, query, pairs):
+                scores = {
+                    "candidate_supported": 0.89,
+                    "reranker_only": 0.9,
+                    "neutral": 0.0,
+                }
+                return [scores[item["chunk_id"]] for item in pairs]
+
+        chunks = [
+            {"chunk_id": "candidate_supported", "doc_id": "d1", "text": "candidate"},
+            {"chunk_id": "reranker_only", "doc_id": "d2", "text": "reranker"},
+            {"chunk_id": "neutral", "doc_id": "d3", "text": "neutral"},
+        ]
+        dense = _FakeRetriever(
+            "dense",
+            [
+                {
+                    "chunk_id": "candidate_supported",
+                    "doc_id": "d1",
+                    "text": "candidate",
+                    "score": 10.0,
+                },
+                {
+                    "chunk_id": "reranker_only",
+                    "doc_id": "d2",
+                    "text": "reranker",
+                    "score": 1.0,
+                },
+                {
+                    "chunk_id": "neutral",
+                    "doc_id": "d3",
+                    "text": "neutral",
+                    "score": 0.1,
+                },
+            ],
+        )
+        bm25 = _FakeRetriever("bm25", [])
+        bm25._chunks = chunks
+        config = types.SimpleNamespace(
+            recall_k_list=[1, 10],
+            ndcg_k_list=[10],
+            hit_rate_k_list=[1, 10],
+            rrf_constant_k=60,
+            rrf_fetch_multiplier=2,
+            rrf_dense_weight=1.0,
+            rrf_bm25_weight=0.0,
+        )
+        queries = [{
+            "qid": "q1",
+            "query": "candidate",
+            "relevant_chunks": {"candidate_supported": 2},
+        }]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = run_retrieval_evaluation(
+                dense_retriever=dense,
+                bm25_retriever=bm25,
+                queries=queries,
+                config=config,
+                output_path=os.path.join(tmp, "retrieval.json"),
+                weighted_hybrid_params={
+                    "dense_weight": 1.0,
+                    "bm25_weight": 0.0,
+                    "rrf_k": 60,
+                    "fetch_multiplier": 2,
+                },
+                reranker=FakeReranker(),
+                rerank_top_n=3,
+                rerank_final_score_mode="rerank_candidate_group_z",
+                rerank_candidate_score_weight=0.4,
+                rerank_group_score_mode="doc",
+                rerank_group_score_weight=0.6,
+                rerank_group_score_top_n=2,
+            )
+
+        self.assertIn("weighted_hybrid_rerank_fused", output["details"])
+        plain = output["details"]["weighted_hybrid_rerank"]["per_query"][0]
+        fused = output["details"]["weighted_hybrid_rerank_fused"]["per_query"][0]
+        self.assertEqual(plain["hit_rate@1"], 0.0)
+        self.assertEqual(fused["hit_rate@1"], 1.0)
+
+    def test_retrieval_eval_can_chain_metadata_doc_window_and_fused_rerank(self):
+        from retrieval.eval.run_retrieval_eval import run_retrieval_evaluation
+
+        class FakeReranker:
+            name = "fake"
+
+            def score(self, query, pairs):
+                return [
+                    1.0 if item["chunk_id"] == "csv_detail" else 0.1
+                    for item in pairs
+                ]
+
+        chunks = [
+            {
+                "chunk_id": "csv_seed",
+                "doc_id": "doc_csv",
+                "text": "Invite members via CSV file.",
+                "title": "Invite members via CSV file",
+                "source_path": "admin/company/organization/members.md",
+                "metadata": {"chunk_start": 0},
+            },
+            {
+                "chunk_id": "csv_detail",
+                "doc_id": "doc_csv",
+                "text": "Upload a CSV containing email addresses and roles.",
+                "title": "Invite members via CSV file",
+                "source_path": "admin/company/organization/members.md",
+                "metadata": {"chunk_start": 100},
+            },
+            {
+                "chunk_id": "base_top",
+                "doc_id": "doc_base",
+                "text": "Generic Docker organization overview.",
+                "title": "Docker organization",
+                "source_path": "overview.md",
+                "metadata": {"chunk_start": 0},
+            },
+        ]
+        dense = _FakeRetriever(
+            "dense",
+            [
+                {
+                    "chunk_id": "base_top",
+                    "doc_id": "doc_base",
+                    "text": "Generic Docker organization overview.",
+                    "title": "Docker organization",
+                    "source_path": "overview.md",
+                    "score": 10.0,
+                },
+            ],
+        )
+        bm25 = _FakeRetriever("bm25", [])
+        bm25._chunks = chunks
+        config = types.SimpleNamespace(
+            recall_k_list=[1, 10],
+            ndcg_k_list=[10],
+            hit_rate_k_list=[1, 10],
+            rrf_constant_k=60,
+            rrf_fetch_multiplier=1,
+            rrf_dense_weight=1.0,
+            rrf_bm25_weight=0.0,
+        )
+        queries = [{
+            "qid": "q1",
+            "query": "如何通过CSV文件为Docker组织邀请多名成员？",
+            "relevant_chunks": {"csv_detail": 2},
+        }]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = run_retrieval_evaluation(
+                dense_retriever=dense,
+                bm25_retriever=bm25,
+                queries=queries,
+                config=config,
+                output_path=os.path.join(tmp, "retrieval.json"),
+                weighted_hybrid_params={
+                    "dense_weight": 1.0,
+                    "bm25_weight": 0.0,
+                    "rrf_k": 10,
+                    "fetch_multiplier": 1,
+                },
+                reranker=FakeReranker(),
+                rerank_top_n=3,
+                candidate_context_mode="doc_window",
+                candidate_neighbor_window=1,
+                candidate_max_n=10,
+                enable_metadata_boost=True,
+                metadata_weight=1.5,
+                rerank_final_score_mode="rerank_candidate_group_z",
+                rerank_candidate_score_weight=0.4,
+                rerank_group_score_mode="doc",
+                rerank_group_score_weight=0.6,
+                rerank_group_score_top_n=2,
+            )
+
+        details = output["details"]
+        self.assertIn("weighted_hybrid_metadata_doc_window_rerank", details)
+        self.assertIn("weighted_hybrid_metadata_doc_window_rerank_fused", details)
+        fused = details["weighted_hybrid_metadata_doc_window_rerank_fused"]["per_query"][0]
+        self.assertEqual(fused["hit_rate@1"], 1.0)
+        method_name = details["weighted_hybrid_metadata_doc_window_rerank_fused"]["method"]
+        self.assertIn("rerank_candidate_group_z", method_name)
+        self.assertIn("gw=0.6", method_name)
+
     def test_candidate_grid_reports_best_doc_window_rerank(self):
         from retrieval.eval.run_retrieval_eval import run_candidate_grid
 
@@ -1093,6 +1648,314 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertEqual(result["best"]["summary"]["hit_rate@1"], 1.0)
         self.assertEqual(result["best"]["params"]["neighbor_window"], 1)
         self.assertIn("candidate_recall@100", result["best"]["candidate_ceiling"])
+
+    def test_candidate_grid_can_scan_fusion_weights(self):
+        from retrieval.eval.run_retrieval_eval import run_candidate_grid
+
+        class FakeReranker:
+            name = "fake"
+
+            def score(self, query, pairs):
+                scores = {
+                    "candidate_supported": 0.89,
+                    "reranker_only": 0.9,
+                    "neutral": 0.0,
+                }
+                return [scores[item["chunk_id"]] for item in pairs]
+
+        chunks = [
+            {
+                "chunk_id": "candidate_supported",
+                "doc_id": "d1",
+                "text": "candidate",
+                "metadata": {"chunk_start": 0},
+            },
+            {
+                "chunk_id": "reranker_only",
+                "doc_id": "d2",
+                "text": "reranker",
+                "metadata": {"chunk_start": 0},
+            },
+            {
+                "chunk_id": "neutral",
+                "doc_id": "d3",
+                "text": "neutral",
+                "metadata": {"chunk_start": 0},
+            },
+        ]
+        dense = _FakeRetriever(
+            "dense",
+            [
+                {
+                    "chunk_id": "candidate_supported",
+                    "doc_id": "d1",
+                    "text": "candidate",
+                    "score": 10.0,
+                },
+                {
+                    "chunk_id": "reranker_only",
+                    "doc_id": "d2",
+                    "text": "reranker",
+                    "score": 1.0,
+                },
+                {
+                    "chunk_id": "neutral",
+                    "doc_id": "d3",
+                    "text": "neutral",
+                    "score": 0.1,
+                },
+            ],
+        )
+        bm25 = _FakeRetriever("bm25", [])
+        bm25._chunks = chunks
+        config = types.SimpleNamespace(
+            recall_k_list=[1, 10],
+            ndcg_k_list=[10],
+            hit_rate_k_list=[1, 10],
+            rrf_constant_k=60,
+            rrf_fetch_multiplier=1,
+            rrf_dense_weight=1.0,
+            rrf_bm25_weight=0.0,
+        )
+
+        result = run_candidate_grid(
+            dense_retriever=dense,
+            bm25_retriever=bm25,
+            queries=[{
+                "qid": "q1",
+                "query": "candidate",
+                "relevant_chunks": {"candidate_supported": 2},
+            }],
+            config=config,
+            weighted_hybrid_params={
+                "dense_weight": 1.0,
+                "bm25_weight": 0.0,
+                "rrf_k": 60,
+                "fetch_multiplier": 1,
+            },
+            reranker=FakeReranker(),
+            neighbor_windows=[0],
+            candidate_max_ns=[10],
+            rerank_top_ns=[3],
+            rerank_final_score_mode="rerank_candidate_z",
+            rerank_candidate_score_weights=[0.0, 0.4],
+        )
+
+        self.assertEqual(len(result["rows"]), 2)
+        self.assertEqual(result["best"]["params"]["rerank_candidate_score_weight"], 0.4)
+        self.assertEqual(result["best"]["summary"]["hit_rate@1"], 1.0)
+
+    def test_candidate_grid_can_scan_group_fusion_weights(self):
+        from retrieval.eval.run_retrieval_eval import run_candidate_grid
+
+        class FakeReranker:
+            name = "fake"
+
+            def score(self, query, pairs):
+                scores = {
+                    "relevant": 0.95,
+                    "same_doc_support": 0.94,
+                    "single_strong_wrong": 0.96,
+                    "low": 0.10,
+                }
+                return [scores[item["chunk_id"]] for item in pairs]
+
+        chunks = [
+            {
+                "chunk_id": "relevant",
+                "doc_id": "d1",
+                "text": "relevant",
+                "metadata": {"chunk_start": 0},
+            },
+            {
+                "chunk_id": "same_doc_support",
+                "doc_id": "d1",
+                "text": "support",
+                "metadata": {"chunk_start": 100},
+            },
+            {
+                "chunk_id": "single_strong_wrong",
+                "doc_id": "d2",
+                "text": "wrong",
+                "metadata": {"chunk_start": 0},
+            },
+            {
+                "chunk_id": "low",
+                "doc_id": "d3",
+                "text": "low",
+                "metadata": {"chunk_start": 0},
+            },
+        ]
+        dense = _FakeRetriever(
+            "dense",
+            [
+                {"chunk_id": chunk["chunk_id"], "doc_id": chunk["doc_id"], "text": chunk["text"], "score": 1.0}
+                for chunk in chunks
+            ],
+        )
+        bm25 = _FakeRetriever("bm25", [])
+        bm25._chunks = chunks
+        config = types.SimpleNamespace(
+            recall_k_list=[1, 10],
+            ndcg_k_list=[10],
+            hit_rate_k_list=[1, 10],
+            rrf_constant_k=60,
+            rrf_fetch_multiplier=1,
+            rrf_dense_weight=1.0,
+            rrf_bm25_weight=0.0,
+        )
+
+        result = run_candidate_grid(
+            dense_retriever=dense,
+            bm25_retriever=bm25,
+            queries=[{
+                "qid": "q1",
+                "query": "candidate",
+                "relevant_chunks": {"relevant": 2},
+            }],
+            config=config,
+            weighted_hybrid_params={
+                "dense_weight": 1.0,
+                "bm25_weight": 0.0,
+                "rrf_k": 60,
+                "fetch_multiplier": 1,
+            },
+            reranker=FakeReranker(),
+            neighbor_windows=[0],
+            candidate_max_ns=[10],
+            rerank_top_ns=[4],
+            rerank_final_score_mode="rerank_candidate_group_z",
+            rerank_candidate_score_weights=[0.0],
+            rerank_group_score_weights=[0.0, 0.6],
+            rerank_group_score_top_ns=[1, 2],
+        )
+
+        self.assertEqual(len(result["rows"]), 4)
+        self.assertEqual(result["best"]["params"]["rerank_group_score_weight"], 0.6)
+        self.assertEqual(result["best"]["params"]["rerank_group_score_top_n"], 2)
+        self.assertEqual(result["best"]["summary"]["hit_rate@1"], 1.0)
+
+    def test_candidate_grid_can_scan_metadata_weights(self):
+        from retrieval.eval.run_retrieval_eval import run_candidate_grid
+
+        class FakeReranker:
+            name = "fake"
+
+            def score(self, query, pairs):
+                return [
+                    1.0 if item["chunk_id"] == "csv_invite" else 0.1
+                    for item in pairs
+                ]
+
+        chunks = [
+            {
+                "chunk_id": "wrong",
+                "doc_id": "d1",
+                "text": "generic docker organization guide",
+                "title": "Organization settings",
+                "source_path": "docker/org/settings.md",
+                "metadata": {"chunk_start": 0},
+            },
+            {
+                "chunk_id": "csv_invite",
+                "doc_id": "d2",
+                "text": "Invite members via CSV file",
+                "title": "Invite members via CSV file",
+                "source_path": "docker/admin/invite-members-via-csv-file.md",
+                "metadata": {"chunk_start": 0},
+            },
+        ]
+        dense = _FakeRetriever(
+            "dense",
+            [{"chunk_id": "wrong", "doc_id": "d1", "text": "wrong", "score": 1.0}],
+        )
+        bm25 = _FakeRetriever("bm25", [])
+        bm25._chunks = chunks
+        config = types.SimpleNamespace(
+            recall_k_list=[1, 10],
+            ndcg_k_list=[10],
+            hit_rate_k_list=[1, 10],
+            rrf_constant_k=60,
+            rrf_fetch_multiplier=1,
+            rrf_dense_weight=1.0,
+            rrf_bm25_weight=0.0,
+        )
+
+        result = run_candidate_grid(
+            dense_retriever=dense,
+            bm25_retriever=bm25,
+            queries=[{
+                "qid": "q1",
+                "query": "如何通过CSV文件为Docker组织邀请多名成员？",
+                "relevant_chunks": {"csv_invite": 2},
+            }],
+            config=config,
+            weighted_hybrid_params={
+                "dense_weight": 1.0,
+                "bm25_weight": 0.0,
+                "rrf_k": 60,
+                "fetch_multiplier": 1,
+            },
+            reranker=FakeReranker(),
+            neighbor_windows=[0],
+            candidate_max_ns=[10],
+            rerank_top_ns=[2],
+            enable_metadata_boost=True,
+            metadata_weights=[0.3, 0.6],
+        )
+
+        self.assertEqual(len(result["rows"]), 2)
+        self.assertTrue(result["best"]["params"]["metadata_boost_enabled"])
+        self.assertIn(result["best"]["params"]["metadata_weight"], {0.3, 0.6})
+        self.assertEqual(result["best"]["summary"]["hit_rate@1"], 1.0)
+
+    def test_doc_window_preserves_metadata_scores(self):
+        from retrieval.candidate_window import CandidateWindowRetriever
+
+        chunks = [
+            {
+                "chunk_id": "c1",
+                "doc_id": "d1",
+                "text": "source",
+                "metadata": {"chunk_start": 0},
+            },
+            {
+                "chunk_id": "c2",
+                "doc_id": "d1",
+                "text": "neighbor",
+                "metadata": {"chunk_start": 100},
+            },
+        ]
+
+        class BaseRetriever:
+            name = "base"
+
+            def search(self, query, top_k=10):
+                return [
+                    {
+                        "chunk_id": "c1",
+                        "doc_id": "d1",
+                        "text": "source",
+                        "score": 1.0,
+                        "metadata_score": 9.0,
+                        "fusion_sources": ["metadata"],
+                    }
+                ]
+
+        retriever = CandidateWindowRetriever(
+            BaseRetriever(),
+            chunks,
+            mode="doc_window",
+            neighbor_window=1,
+            candidate_max_n=10,
+        )
+
+        results = retriever.search("query", top_k=1)
+
+        self.assertEqual([item["chunk_id"] for item in results], ["c1", "c2"])
+        self.assertEqual(results[0]["metadata_score"], 9.0)
+        self.assertEqual(results[1]["metadata_score"], 9.0)
+        self.assertEqual(results[1]["fusion_sources"], ["metadata"])
 
     def test_retrieval_eval_can_include_weighted_hybrid_query_rewrites(self):
         from retrieval.eval.run_retrieval_eval import run_retrieval_evaluation
@@ -1432,6 +2295,249 @@ class P0BenchmarkTests(unittest.TestCase):
         })
 
         self.assertEqual(scores, {"c1": 2, "c3": 0})
+
+    def test_metadata_keyword_retriever_uses_title_path_and_symbol_terms(self):
+        from retrieval.metadata_boost import MetadataKeywordRetriever, extract_metadata_terms
+
+        terms = extract_metadata_terms("如何通过CSV文件为Docker组织邀请多名成员？")
+        self.assertIn("csv", terms.tokens)
+        self.assertIn("invite", terms.tokens)
+        self.assertIn("organization", terms.tokens)
+        self.assertTrue(terms.strong_signal)
+
+        chunks = [
+            {
+                "chunk_id": "good",
+                "doc_id": "doc-good",
+                "text": "Invite members by uploading a CSV file.",
+                "title": "Invite members via CSV file",
+                "source_path": "admin/company/organization/members.md",
+            },
+            {
+                "chunk_id": "bad",
+                "doc_id": "doc-bad",
+                "text": "A generic tutorial guide example.",
+                "title": "Generic guide",
+                "source_path": "tutorials/guide.md",
+            },
+        ]
+        retriever = MetadataKeywordRetriever(chunks)
+
+        results = retriever.search("如何通过CSV文件为Docker组织邀请多名成员？", top_k=2)
+
+        self.assertEqual(results[0]["chunk_id"], "good")
+        self.assertEqual([item["chunk_id"] for item in results], ["good"])
+
+    def test_metadata_keyword_retriever_ignores_broad_language_only_queries(self):
+        from retrieval.metadata_boost import MetadataKeywordRetriever, extract_metadata_terms
+
+        terms = extract_metadata_terms("在Go语言中调用nil接口方法会发生什么？")
+        self.assertFalse(terms.strong_signal)
+
+        chunks = [
+            {
+                "chunk_id": "bad",
+                "doc_id": "doc-bad",
+                "text": "Generic Go release notes.",
+                "title": "Go 1.23",
+                "source_path": "doc/godebug.md",
+            },
+        ]
+        retriever = MetadataKeywordRetriever(chunks)
+
+        self.assertEqual(
+            retriever.search("在Go语言中调用nil接口方法会发生什么？", top_k=5),
+            [],
+        )
+
+    def test_metadata_keyword_retriever_ignores_generic_parameter_queries(self):
+        from retrieval.metadata_boost import extract_metadata_terms
+
+        terms = extract_metadata_terms("这个参数在请求中应该如何配置？")
+
+        self.assertFalse(terms.strong_signal)
+        self.assertEqual(terms.tokens, [])
+
+    def test_metadata_fusion_can_promote_metadata_exact_match(self):
+        from retrieval.metadata_boost import MetadataFusionRetriever, MetadataKeywordRetriever
+
+        chunks = [
+            {
+                "chunk_id": "good",
+                "doc_id": "doc-good",
+                "text": "Invite members by uploading a CSV file.",
+                "title": "Invite members via CSV file",
+                "source_path": "admin/company/organization/members.md",
+            },
+            {
+                "chunk_id": "base-top",
+                "doc_id": "doc-base",
+                "text": "Generic Docker organization overview.",
+                "title": "Docker organization",
+                "source_path": "overview.md",
+            },
+        ]
+
+        class BaseRetriever:
+            name = "base"
+            calls = []
+
+            def search(self, query, top_k=10):
+                self.calls.append(top_k)
+                return [
+                    {
+                        "chunk_id": "base-top",
+                        "doc_id": "doc-base",
+                        "text": "Generic Docker organization overview.",
+                        "score": 10.0,
+                    },
+                    {
+                        "chunk_id": "good",
+                        "doc_id": "doc-good",
+                        "text": "Invite members by uploading a CSV file.",
+                        "score": 1.0,
+                    },
+                ][:top_k]
+
+        fusion = MetadataFusionRetriever(
+            BaseRetriever(),
+            MetadataKeywordRetriever(chunks),
+            rrf_k=10,
+            base_fetch_multiplier=1,
+            metadata_fetch_multiplier=1,
+            metadata_weight=1.5,
+        )
+
+        results = fusion.search("如何通过CSV文件为Docker组织邀请多名成员？", top_k=2)
+
+        self.assertEqual(results[0]["chunk_id"], "good")
+        self.assertIn("metadata", results[0]["fusion_sources"])
+
+    def test_metadata_fusion_without_metadata_hits_preserves_base_scores(self):
+        from retrieval.metadata_boost import MetadataFusionRetriever, MetadataKeywordRetriever
+
+        chunks = [
+            {
+                "chunk_id": "base-top",
+                "doc_id": "doc-base",
+                "text": "Generic Go language behavior.",
+                "score": 10.0,
+            },
+        ]
+
+        class BaseRetriever:
+            name = "base"
+            calls = []
+
+            def search(self, query, top_k=10):
+                type(self).calls.append(top_k)
+                return [
+                    {
+                        "chunk_id": "base-top",
+                        "doc_id": "doc-base",
+                        "text": "Generic Go language behavior.",
+                        "score": 10.0,
+                        "rank": 1,
+                    },
+                ][:top_k]
+
+        fusion = MetadataFusionRetriever(
+            BaseRetriever(),
+            MetadataKeywordRetriever(chunks),
+        )
+
+        results = fusion.search("在Go语言中调用nil接口方法会发生什么？", top_k=1)
+
+        self.assertEqual(BaseRetriever.calls, [1])
+        self.assertEqual(results[0]["chunk_id"], "base-top")
+        self.assertEqual(results[0]["score"], 10.0)
+        self.assertNotIn("rrf_score", results[0])
+
+    def test_metadata_term_gating_keeps_api_anchors_not_generic_paths(self):
+        from retrieval.metadata_boost import extract_metadata_terms
+
+        go_min = extract_metadata_terms(
+            "在Go 1.21中，如何正确使用内置的min函数，并且它对参数类型有什么要求？"
+        )
+        mcp_resource = extract_metadata_terms(
+            "在实现基于MCP的协议时，resource参数在授权请求和令牌请求中分别需要满足哪些强制性要求？"
+        )
+        configmap_path = extract_metadata_terms(
+            "在 Kubernetes 中，当将 ConfigMap 以卷的形式挂载到 Pod 时，如果指定了一个键"
+            "（例如 `log_level`）对应的 `path`，最终文件的挂载路径是如何确定的？"
+            "请以挂载到 `/etc/config` 目录下为例说明。"
+        )
+        datetime_vars = extract_metadata_terms(
+            "在Python中，datetime对象比较大小时，比如 datetime1 >= datetime2，返回值是什么类型？"
+        )
+
+        self.assertTrue(go_min.strong_signal)
+        self.assertIn("ordered", go_min.tokens)
+        self.assertTrue(mcp_resource.strong_signal)
+        self.assertIn("authorization", mcp_resource.tokens)
+        self.assertFalse(configmap_path.strong_signal)
+        self.assertFalse(datetime_vars.strong_signal)
+
+    def test_metadata_keyword_retriever_splits_api_symbol_names(self):
+        from retrieval.metadata_boost import MetadataKeywordRetriever, extract_metadata_terms
+
+        terms = extract_metadata_terms("集合加载状态和加载进度应该使用哪个 API？")
+
+        self.assertTrue(terms.strong_signal)
+        self.assertIn("getloadstate", terms.tokens)
+        self.assertIn("getloadingprogress", terms.tokens)
+
+        chunks = [
+            {
+                "chunk_id": "api",
+                "doc_id": "doc-api",
+                "text": "GetLoadState and GetLoadingProgress are collection privileges.",
+                "title": "Collection level",
+                "source_path": "site/en/adminGuide/privilege_group.md",
+            },
+            {
+                "chunk_id": "generic",
+                "doc_id": "doc-generic",
+                "text": "Resource metrics and loading dashboards.",
+                "title": "Metrics",
+                "source_path": "monitoring.md",
+            },
+        ]
+        retriever = MetadataKeywordRetriever(chunks)
+
+        results = retriever.search("集合加载状态和加载进度应该使用哪个 API？", top_k=2)
+
+        self.assertEqual(results[0]["chunk_id"], "api")
+
+    def test_metadata_keyword_retriever_promotes_custom_retriever_symbol(self):
+        from retrieval.metadata_boost import MetadataKeywordRetriever, extract_metadata_terms
+
+        terms = extract_metadata_terms("复杂定制时如何扩展基础检索器？")
+
+        self.assertTrue(terms.strong_signal)
+        self.assertIn("basepgretriever", terms.tokens)
+
+        chunks = [
+            {
+                "chunk_id": "custom",
+                "doc_id": "doc-custom",
+                "text": "For complicated customization, sub-class BasePGRetriever.",
+                "title": "Custom retrieval",
+                "source_path": "lpg_index_guide.md",
+            },
+            {
+                "chunk_id": "generic",
+                "doc_id": "doc-generic",
+                "text": "Retriever evaluation basics.",
+                "title": "Evaluation",
+                "source_path": "eval.md",
+            },
+        ]
+        retriever = MetadataKeywordRetriever(chunks)
+
+        results = retriever.search("复杂定制时如何扩展基础检索器？", top_k=2)
+
+        self.assertEqual(results[0]["chunk_id"], "custom")
 
 
 if __name__ == "__main__":

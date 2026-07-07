@@ -16,7 +16,16 @@ if FINAL_ROOT not in sys.path:
 
 from config.config import default_config
 from internal.agent.agent import ChatOptions, UnifiedAgent
+from internal.promptctx.promptctx import (
+    ContextQuery,
+    StepObservation,
+    TaskMemBuffer,
+    ToolCallTrace,
+    ToolStateTracker,
+    build_default_assembler,
+)
 from internal.rag import Engine, TextSplitter
+from internal.runtime.runtime import RuntimeState
 from internal.tools.tools import ToolExecutor, default_tools
 
 
@@ -27,11 +36,11 @@ class P0BaselineTests(unittest.TestCase):
             "MIMO_API_KEY": "",
             "DEEPSEEK_API_KEY": "",
             "AGI_EMBEDDING_API_KEY": "",
-            "AGI_EMBEDDING_PROVIDER": "",
+            "AGI_EMBEDDING_PROVIDER": "mock",
             "AGI_EMBEDDING_MODEL_PATH": "",
         }
         with patch.dict(os.environ, clear, clear=False):
-            for key in clear:
+            for key in ("AGI_LLM_API_KEY", "MIMO_API_KEY", "DEEPSEEK_API_KEY", "AGI_EMBEDDING_API_KEY"):
                 os.environ.pop(key, None)
             cfg = default_config()
         self.assertFalse(cfg.is_real_llm())
@@ -42,6 +51,7 @@ class P0BaselineTests(unittest.TestCase):
             "AGI_SERVER_PORT": "8088",
             "AGI_PG_HOST": "postgres",
             "AGI_ES_ADDRESSES": "http://elasticsearch:9200,http://backup:9200",
+            "AGI_EMBEDDING_DIM": "2048",
         }
         with patch.dict(os.environ, env, clear=False):
             cfg = default_config()
@@ -51,6 +61,7 @@ class P0BaselineTests(unittest.TestCase):
             cfg.es_addresses,
             ["http://elasticsearch:9200", "http://backup:9200"],
         )
+        self.assertEqual(cfg.embedding_dim, 2048)
 
     def test_mimo_env_key_enables_real_llm_when_agi_llm_is_unset(self):
         env = {
@@ -163,7 +174,7 @@ class P0BaselineTests(unittest.TestCase):
     def test_long_term_memory_can_use_distinct_query_embed_fn(self):
         from internal.memory.memory import LongTerm
 
-        memory = LongTerm(SimpleNamespace(), SimpleNamespace(load_long_term_items=lambda: []))
+        memory = LongTerm(SimpleNamespace(memory_embedding_enabled=True), SimpleNamespace(load_long_term_items=lambda: []))
         memory.items = [SimpleNamespace(content="doc", importance=0.5, embedding=[1.0, 0.0])]
         memory.set_embed_fn(lambda text: [0.0, 1.0])
         memory.set_query_embed_fn(lambda text: [1.0, 0.0])
@@ -171,6 +182,23 @@ class P0BaselineTests(unittest.TestCase):
         recalled = memory.recall("query", top_k=1)
 
         self.assertEqual(recalled[0].content, "doc")
+
+    def test_long_term_memory_default_recall_does_not_call_embedding(self):
+        from internal.memory.memory import Item, LongTerm
+
+        embed = MagicMock(return_value=[1.0, 0.0])
+        inf = SimpleNamespace(load_long_term_items=lambda: [], save_long_term_item=lambda *args, **kwargs: 1)
+        memory = LongTerm(SimpleNamespace(memory_embedding_enabled=False), inf)
+        memory.items = [Item(content="Python RAG 偏好", importance=0.8, embedding=[0.0, 1.0])]
+        memory.set_embed_fn(embed)
+        memory.set_query_embed_fn(embed)
+
+        recalled = memory.recall("我喜欢 Python RAG", top_k=1)
+        memory.add("我叫元典")
+
+        embed.assert_not_called()
+        self.assertEqual(recalled[0].content, "Python RAG 偏好")
+        self.assertIsNone(memory.items[-1].embedding)
 
     def test_text_splitter_preserves_overlap(self):
         chunks = TextSplitter(chunk_size=4, overlap=1).split("abcdefgh")
@@ -266,6 +294,42 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(first_meta["parent_content"], "abcdefgh")
         self.assertEqual(first_meta["parent_chunk_idx"], 0)
 
+    def test_rag_ingest_reports_failure_when_no_chunks_are_saved(self):
+        class FakeInfra:
+            ready = SimpleNamespace(milvus="disconnected", postgresql="disconnected")
+
+            def count_rag_chunks(self):
+                return 0
+
+            def save_rag_chunk(self, doc_hash, chunk_idx, content, embedding_json, **metadata):
+                return 0
+
+            def index_rag_chunk(self, *args, **kwargs):
+                raise AssertionError("unsaved chunks must not be indexed")
+
+            def publish_event(self, *args, **kwargs):
+                raise AssertionError("failed ingest must not publish success")
+
+            def neo4j_available(self):
+                return False
+
+        cfg = SimpleNamespace(
+            chunk_size=20,
+            chunk_overlap=0,
+            parent_chunk_size=40,
+            parent_chunk_overlap=0,
+            rag_milvus_dim=1024,
+            is_real_embedding=lambda: False,
+        )
+        llm = SimpleNamespace(cfg=cfg, embed=lambda text, purpose="document": [])
+        engine = Engine(cfg, FakeInfra(), llm)
+
+        count = engine.ingest("upload content that can be split", title="notes.md")
+
+        self.assertEqual(count, 0)
+        self.assertFalse(engine.loaded)
+        self.assertEqual(engine._recent_upload_doc_ids, [])
+
     def test_parse_query_rewrites_accepts_json_and_code_fence(self):
         engine = Engine.__new__(Engine)
 
@@ -275,10 +339,57 @@ class P0BaselineTests(unittest.TestCase):
 
     def test_query_rewrite_falls_back_to_original_when_llm_unavailable(self):
         engine = Engine.__new__(Engine)
-        engine.cfg = SimpleNamespace(rag_rewrite_enabled=True, rag_rewrite_num_queries=3)
+        engine.cfg = SimpleNamespace(
+            rag_rewrite_enabled=True,
+            rag_rewrite_num_queries=3,
+            rag_query_variants_enabled=False,
+        )
         engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_llm=lambda: False))
 
         self.assertEqual(engine._rewrite_queries("原始问题"), ["原始问题"])
+
+    def test_query_variants_are_config_gated_and_deduped(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rewrite_enabled=False,
+            rag_rewrite_num_queries=3,
+            rag_query_variants_enabled=True,
+            rag_query_variants_max=3,
+            rag_query_routes_enabled=False,
+        )
+        engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_llm=lambda: False))
+
+        queries = engine._rewrite_queries("如何通过CSV文件为Docker组织邀请多名成员？")
+
+        self.assertEqual(queries[0], "如何通过CSV文件为Docker组织邀请多名成员？")
+        self.assertEqual(len(queries), 3)
+        self.assertTrue(any("invite" in item.lower() for item in queries[1:]))
+
+    def test_query_variants_survive_llm_rewrite_timeout(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rewrite_enabled=True,
+            rag_rewrite_num_queries=3,
+            rag_rewrite_timeout_ms=1,
+            rag_query_variants_enabled=True,
+            rag_query_variants_max=2,
+            rag_query_routes_enabled=False,
+        )
+        engine._executor = ThreadPoolExecutor(max_workers=1)
+        engine._llm = SimpleNamespace(
+            cfg=SimpleNamespace(is_real_llm=lambda: True),
+            chat=lambda *_args, **_kwargs: (time.sleep(0.05) or '{"rewrites":["slow"]}'),
+        )
+        try:
+            queries = engine._rewrite_queries("如何通过CSV文件为Docker组织邀请多名成员？")
+        finally:
+            engine._executor.shutdown(wait=False)
+
+        self.assertEqual(queries[0], "如何通过CSV文件为Docker组织邀请多名成员？")
+        self.assertTrue(any("invite" in item.lower() for item in queries[1:]))
+        self.assertNotIn("slow", queries)
 
     def test_query_rewrite_timeout_falls_back_to_original(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -288,6 +399,7 @@ class P0BaselineTests(unittest.TestCase):
             rag_rewrite_enabled=True,
             rag_rewrite_num_queries=3,
             rag_rewrite_timeout_ms=1,
+            rag_query_variants_enabled=False,
         )
         engine._executor = ThreadPoolExecutor(max_workers=1)
         engine._llm = SimpleNamespace(
@@ -298,6 +410,19 @@ class P0BaselineTests(unittest.TestCase):
             self.assertEqual(engine._rewrite_queries("原始问题"), ["原始问题"])
         finally:
             engine._executor.shutdown(wait=False)
+
+    def test_query_variants_config_can_be_overridden_by_env(self):
+        env = {
+            "AGI_RAG_QUERY_VARIANTS_ENABLED": "true",
+            "AGI_RAG_QUERY_VARIANTS_MAX": "5",
+            "AGI_RAG_QUERY_ROUTES_ENABLED": "true",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            cfg = default_config()
+
+        self.assertTrue(cfg.rag_query_variants_enabled)
+        self.assertEqual(cfg.rag_query_variants_max, 5)
+        self.assertTrue(cfg.rag_query_routes_enabled)
 
     def test_generation_timeout_returns_context_fallback(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -313,6 +438,24 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertIn("知识库检索结果", answer)
         self.assertIn("context body", answer)
+
+    def test_resume_generation_timeout_returns_structured_job_fallback(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(rag_generation_timeout_ms=1, rag_generation_fallback_max_chars=80)
+        engine._executor = ThreadPoolExecutor(max_workers=1)
+        engine._generate_fn = lambda *_args: (time.sleep(0.05) or "slow answer")
+        context = "大模型应用开发简历。项目经历：Agent Runtime、Hybrid RAG、Milvus、Elasticsearch、FastAPI、Docker。"
+        try:
+            answer = engine._generate_with_timeout("system", "user", context, question="适合投什么岗位？")
+        finally:
+            engine._executor.shutdown(wait=False)
+
+        self.assertIn("适合优先投递", answer)
+        self.assertIn("大模型应用开发", answer)
+        self.assertIn("RAG", answer)
+        self.assertNotIn("【知识库检索结果】", answer)
 
     def test_compose_matches_application_port_and_container_hosts(self):
         with open(os.path.join(FINAL_ROOT, "config", "config.yaml"), encoding="utf-8") as handle:
@@ -439,10 +582,217 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("r.content ||", html)
         self.assertIn("r.score", html)
         self.assertIn("r.source_path", html)
+        self.assertIn("r.external_chunk_id", html)
+        self.assertIn("r.source_url", html)
+        self.assertIn("rag-chip", html)
         self.assertIn("data.search_results.slice(0, 5)", html)
 
+    def test_frontend_accepts_wrapped_tools_response(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("availableTools = Array.isArray(data) ? data : (data.tools || [])", html)
+
+    def test_frontend_uses_backend_document_list_and_delete(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("fetch(apiUrl('/api/documents'))", html)
+        self.assertIn("deleteDocument(event", html)
+        self.assertIn("loadDocuments();", html)
+        self.assertNotIn("localStorage.setItem('ai_docs'", html)
+
+    def test_frontend_warns_when_opened_as_file_preview(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("window.location.protocol === 'file:'", html)
+        self.assertIn("const appOrigin = isFileMode ? 'http://127.0.0.1:8080' : ''", html)
+        self.assertIn("当前是文件预览模式", html)
+        self.assertIn("请通过 http://127.0.0.1:8080 打开应用", html)
+        self.assertIn("document.getElementById('uploadZone').classList.add('disabled')", html)
+
+    def test_frontend_prefers_stream_chat_with_post_fallback(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("async function streamChat", html)
+        self.assertIn("fetch(apiUrl('/api/chat/stream')", html)
+        self.assertIn("data = await postChat(body, chatAbortCtrl.signal)", html)
+        self.assertIn("parseSSE", html)
+        self.assertIn("streaming-answer", html)
+        self.assertIn("event === 'sources'", html)
+        self.assertIn("buildRagSourcesHtml", html)
+        self.assertIn("streamedSources + `<div class=\"answer-text\">${escHtml(payload.message)}</div>`", html)
+        self.assertIn("RAG 来源默认折叠", html)
+        self.assertNotIn("data.mode === 'rag')", html)
+
+    def test_frontend_exposes_stop_button_and_cancel_endpoint(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("onclick=\"handleSendBtn()\"", html)
+        self.assertIn("function stopChat()", html)
+        self.assertIn("chatAbortCtrl.abort()", html)
+        self.assertIn("fetch(apiUrl('/api/chat/cancel'), { method: 'POST' })", html)
+        self.assertIn("btn.textContent = '■'", html)
+        self.assertIn(".send-btn.stop", html)
+
+    def test_frontend_makes_rag_and_tools_mutually_exclusive(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("if (ragOn && selectedTools.length > 0)", html)
+        self.assertIn("selectedTools = []", html)
+        self.assertIn("if (selectedTools.length > 0 && ragOn)", html)
+        self.assertIn("document.getElementById('ragToggle').classList.remove('on')", html)
+        self.assertIn("syncToolButton()", html)
+
+    def test_frontend_status_is_user_facing(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("知识库可用", html)
+        self.assertIn("上传文件优先", html)
+        self.assertIn("图谱可用", html)
+        self.assertNotIn("rewrite on", html)
+        self.assertNotIn("metadata boost", html)
+
+    def test_sse_helpers_emit_json_events_and_chunk_text(self):
+        from internal.handler.handler import (
+            _chunk_text,
+            _rag_context_preview,
+            _rag_results_payload,
+            _sse_event,
+            _stream_stage_plan,
+            ChatRequest,
+        )
+
+        event = _sse_event("stage", {"message": "处理中"})
+        self.assertTrue(event.startswith("event: stage\n"))
+        self.assertIn('"message": "处理中"', event)
+        self.assertTrue(event.endswith("\n\n"))
+
+        self.assertEqual(_chunk_text("abcdef", size=2), ["ab", "cd", "ef"])
+        stages = _stream_stage_plan(ChatRequest(message="q", use_rag=True, explicit=True))
+        self.assertEqual(stages[1]["stage"], "retrieve")
+        rows = [{"content": "chunk text", "title": "Doc", "external_chunk_id": "c1", "score": 0.5}]
+        self.assertEqual(_rag_results_payload(rows)[0]["external_chunk_id"], "c1")
+        self.assertIn("Doc: chunk text", _rag_context_preview(rows))
+
+    def test_stream_chat_route_uses_agent_process_with_options(self):
+        import inspect
+        from internal.handler.handler import setup_routes
+
+        source = inspect.getsource(setup_routes)
+
+        self.assertIn("agent.process_with_options", source)
+        self.assertNotIn("agent.rag.retrieve", source)
+        self.assertNotIn("agent.llm.stream_chat", source)
+        self.assertNotIn("_finalize_stream_response", source)
+
+    def test_cancel_route_calls_agent_cancel(self):
+        import inspect
+        from internal.handler.handler import setup_routes
+
+        source = inspect.getsource(setup_routes)
+
+        self.assertIn('@app.post("/api/chat/cancel")', source)
+        self.assertIn("agent.cancel()", source)
+        self.assertIn("已发送取消信号", source)
+
+    def test_llm_stream_chat_parses_openai_compatible_deltas(self):
+        from internal.llm.llm import Client, Message
+
+        class FakeResponse:
+            status_code = 200
+            text = ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def iter_lines(self, decode_unicode=True):
+                yield 'data: {"choices":[{"delta":{"content":"你"}}]}'
+                yield 'data: {"choices":[{"delta":{"content":"好"}}]}'
+                yield "data: [DONE]"
+
+        cfg = SimpleNamespace(
+            is_real_llm=lambda: True,
+            llm_model="demo",
+            temperature=0.1,
+            llm_api_key="sk",
+            llm_api_url="https://example.test/chat",
+        )
+        with patch("internal.llm.llm.requests.post", return_value=FakeResponse()):
+            client = Client(cfg)
+            chunks = list(client.stream_chat([Message(role="user", content="hi")]))
+
+        self.assertEqual(chunks, ["你", "好"])
+
+    def test_llm_stream_chat_handles_split_json_payloads(self):
+        from internal.llm.llm import Client, Message
+
+        class FakeResponse:
+            status_code = 200
+            text = ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def iter_lines(self, decode_unicode=True):
+                payload = "data: " + json.dumps(
+                    {"choices": [{"delta": {"content": "你好"}}]},
+                    ensure_ascii=False,
+                )
+                encoded = payload.encode("utf-8")
+                yield encoded[:35]
+                yield encoded[35:]
+                yield b"data: [DONE]"
+
+        cfg = SimpleNamespace(
+            is_real_llm=lambda: True,
+            llm_model="demo",
+            temperature=0.1,
+            llm_api_key="sk",
+            llm_api_url="https://example.test/chat",
+        )
+        with patch("internal.llm.llm.requests.post", return_value=FakeResponse()):
+            client = Client(cfg)
+            chunks = list(client.stream_chat([Message(role="user", content="hi")]))
+
+        self.assertEqual(chunks, ["你好"])
+
+    def test_memory_write_gate_does_not_store_preference_questions(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        self.assertFalse(agent._should_write_memory("我叫什么？我喜欢什么？"))
+        self.assertFalse(agent._should_write_memory("如何通过CSV文件邀请成员？"))
+        self.assertTrue(agent._should_write_memory("我叫元典，我喜欢 Python RAG。请记住。"))
+        self.assertTrue(agent._should_write_memory("我是后端工程师"))
+
+    def test_identity_questions_bypass_rag_even_when_knowledge_base_is_on(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.rag = SimpleNamespace(loaded=True)
+
+        self.assertTrue(agent._is_identity_question("你是不是 mock？现在调用的是哪个模型？"))
+        self.assertFalse(agent._need_rag("你是不是 mock？现在调用的是哪个模型？"))
+        self.assertTrue(agent._need_rag("在Python中，如何调用父类的方法？"))
+        self.assertFalse(agent._is_identity_question("DeepSeek API 怎么配置？"))
+        self.assertTrue(agent._need_rag("DeepSeek API 怎么配置？"))
+
+    def test_async_memory_update_skips_ordinary_questions(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._memory_lock = MagicMock()
+        agent.preference = MagicMock()
+        agent.ltm = MagicMock()
+        resp = SimpleNamespace(extracted_info="")
+
+        agent._async_update_memory("我叫什么？我喜欢什么？", resp)
+
+        agent.preference.save_batch.assert_not_called()
+        agent.ltm.add.assert_not_called()
+        self.assertEqual(resp.extracted_info, "")
+
     def test_rag_es_query_boosts_technical_terms_and_source_fields(self):
-        from internal.infra.infra import build_rag_search_body, extract_technical_terms
+        from internal.infra.infra import build_rag_search_body, extract_metadata_terms, extract_technical_terms
 
         query = "在 Milvus 中 rootCoord.activeStandby.enabled 是什么配置？"
         self.assertIn("rootCoord.activeStandby.enabled", extract_technical_terms(query))
@@ -454,6 +804,67 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("rootCoord.activeStandby.enabled", serialized)
         self.assertGreater(serialized.count("match_phrase"), 1)
         self.assertIn("external_chunk_id", serialized)
+
+        mcp_terms = extract_metadata_terms("在Go语言中如何启动一个MCP服务器并指定使用标准输入输出作为传输层？")
+        self.assertIn("stdiotransport", mcp_terms)
+        self.assertIn("server.run", mcp_terms)
+        self.assertIn("build-server", mcp_terms)
+
+        super_terms = extract_metadata_terms("在Python中，如何调用父类的方法？")
+        self.assertIn("super", super_terms)
+        self.assertIn("functions.rst", super_terms)
+
+    def test_rag_metadata_boost_promotes_high_signal_metadata(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_metadata_boost_enabled=True,
+            rag_metadata_boost_weight=0.75,
+            rrf_constant_k=20,
+        )
+        rows = [
+            {
+                "pg_id": 1,
+                "content": "generic mcp content",
+                "title": "Generic MCP",
+                "source_path": "docs/mcp/generic.md",
+                "score": 0.05,
+            },
+            {
+                "pg_id": 2,
+                "content": "server.Run(context.Background(), &mcp.StdioTransport{})",
+                "title": "Build an MCP server",
+                "source_path": "docs/docs/develop/build-server.mdx",
+                "score": 0.04,
+            },
+        ]
+
+        boosted = engine._apply_metadata_boost(
+            "在Go语言中如何启动一个MCP服务器并指定使用标准输入输出作为传输层？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertGreater(boosted[0]["metadata_score"], boosted[1]["metadata_score"])
+        self.assertIn("metadata_boost", boosted[0]["scores"])
+
+    def test_rag_skips_dense_embedding_when_api_dim_mismatches_milvus_dim(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(rag_milvus_dim=1024)
+        engine.inf = SimpleNamespace(ready=SimpleNamespace(milvus="connected"))
+        embed = MagicMock(return_value=[0.0] * 2048)
+        engine._llm = SimpleNamespace(
+            cfg=SimpleNamespace(
+                embedding_dim=2048,
+                rag_milvus_dim=1024,
+                is_real_embedding=lambda: True,
+            ),
+            embed=embed,
+        )
+
+        results = engine._search_milvus("query", top_k=3)
+
+        self.assertEqual(results, [])
+        embed.assert_not_called()
 
     def test_hydrate_rag_results_filters_rows_without_external_chunk_id(self):
         from internal.infra.infra import Infrastructure
@@ -594,6 +1005,100 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(boosted[0]["pg_id"], 9)
         self.assertIn("upload", boosted[0]["source"])
 
+    def test_upload_boost_treats_resume_content_question_as_upload_intent(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_upload_boost_enabled=True,
+            rag_upload_boost_recent_docs=1,
+            rag_upload_boost_weight=4.0,
+            rag_upload_boost_max_chunks=5,
+        )
+        engine._recent_upload_doc_ids = ["resume-doc"]
+
+        class FakeInfra:
+            def load_rag_chunks_by_doc_ids(self, doc_ids, limit=20):
+                return [
+                    {
+                        "pg_id": 9,
+                        "content": "魏安然 求职意向 AI应用开发实习",
+                        "external_chunk_id": "resume-doc_000000",
+                        "doc_id": "resume-doc",
+                        "title": "大模型应用开发简历.pdf",
+                        "source_path": "upload",
+                    }
+                ]
+
+        engine.inf = FakeInfra()
+        boosted = engine._apply_upload_boost(
+            "简历内容是什么",
+            [{"pg_id": 1, "content": "generic search result", "score": 10.0, "external_chunk_id": "doc_1"}],
+            top_k=5,
+        )
+
+        self.assertTrue(engine._is_upload_question("简历内容是什么"))
+        self.assertEqual(boosted[0]["pg_id"], 9)
+        self.assertGreater(boosted[0]["score"], 10.0)
+
+    def test_resume_job_fit_question_allows_grounded_inference(self):
+        engine = Engine.__new__(Engine)
+        context = "大模型应用开发简历。项目经历：AGI-saber 技术知识库 Agent 助手。技能：Python、FastAPI、Docker、RAG、Agent Memory。"
+
+        system_prompt, user_msg = engine.build_generation_messages("适合投什么岗位？", context)
+
+        self.assertTrue(engine._is_upload_question("适合投什么岗位？"))
+        self.assertTrue(engine._is_resume_analysis_question("适合投什么岗位？", context))
+        self.assertIn("合理推断", system_prompt)
+        self.assertIn("3-6 个适合投递的岗位", user_msg)
+        self.assertNotIn("只使用上下文中明确出现的信息", user_msg)
+
+    def test_upload_boost_does_not_treat_technical_content_question_as_upload_intent(self):
+        engine = Engine.__new__(Engine)
+        resume_context = "大模型应用开发简历。技能：Python、FastAPI、RAG。"
+
+        self.assertFalse(engine._is_upload_question("在 FastAPI 中直接返回 HTML 内容用哪个类？"))
+        self.assertFalse(
+            engine._is_resume_analysis_question(
+                "在 FastAPI 中直接返回 HTML 内容用哪个类？",
+                resume_context,
+            )
+        )
+
+    def test_upload_boost_does_not_promote_uploads_for_overlapping_technical_terms(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_upload_boost_enabled=True,
+            rag_upload_boost_recent_docs=1,
+            rag_upload_boost_weight=4.0,
+            rag_upload_boost_max_chunks=5,
+        )
+        engine._recent_upload_doc_ids = ["resume-doc"]
+
+        class FakeInfra:
+            def __init__(self):
+                self.loaded = False
+
+            def load_rag_chunks_by_doc_ids(self, doc_ids, limit=20):
+                self.loaded = True
+                return [
+                    {
+                        "pg_id": 9,
+                        "content": "简历项目：基于 FastAPI 封装评测接口",
+                        "external_chunk_id": "resume-doc_000000",
+                        "doc_id": "resume-doc",
+                        "title": "大模型应用开发简历.pdf",
+                        "source_path": "upload",
+                    }
+                ]
+
+        fake_inf = FakeInfra()
+        engine.inf = fake_inf
+        candidates = [{"pg_id": 1, "content": "HTMLResponse", "score": 0.1, "external_chunk_id": "doc_1"}]
+
+        boosted = engine._apply_upload_boost("在 FastAPI 中直接返回 HTML 内容用哪个类？", candidates, top_k=5)
+
+        self.assertFalse(fake_inf.loaded)
+        self.assertEqual(boosted, candidates)
+
     def test_upload_boost_does_not_pollute_unrelated_questions(self):
         engine = Engine.__new__(Engine)
         engine.cfg = SimpleNamespace(
@@ -624,6 +1129,93 @@ class P0BaselineTests(unittest.TestCase):
         )
 
         self.assertEqual(boosted[0]["pg_id"], 1)
+
+    def test_infrastructure_lists_uploaded_documents(self):
+        from internal.infra.infra import Infrastructure
+
+        class FakeCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, params=None):
+                self.query = query
+                self.params = params
+
+            def fetchall(self):
+                return [
+                    (
+                        "doc-1",
+                        "hash-1",
+                        "notes.md",
+                        "upload",
+                        3,
+                        SimpleNamespace(isoformat=lambda: "2026-07-06T10:00:00"),
+                        SimpleNamespace(isoformat=lambda: "2026-07-06T10:01:00"),
+                    )
+                ]
+
+        class FakePG:
+            def cursor(self):
+                return FakeCursor()
+
+        inf = Infrastructure.__new__(Infrastructure)
+        inf._pg = FakePG()
+
+        docs = inf.list_uploaded_documents(limit=10)
+
+        self.assertEqual(docs[0]["doc_id"], "doc-1")
+        self.assertEqual(docs[0]["title"], "notes.md")
+        self.assertEqual(docs[0]["chunk_count"], 3)
+
+    def test_load_rag_chunks_by_doc_ids_orders_upload_chunks_by_chunk_idx(self):
+        from internal.infra.infra import Infrastructure
+
+        class FakeCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, params=None):
+                self.params = params
+
+            def fetchall(self):
+                return [
+                    (2, "second", "doc_000001", "doc", "Resume", "upload", "", "", "", 1, "", 0, {}),
+                    (1, "first", "doc_000000", "doc", "Resume", "upload", "", "", "", 0, "", 0, {}),
+                ]
+
+        class FakePG:
+            def cursor(self):
+                return FakeCursor()
+
+        inf = Infrastructure.__new__(Infrastructure)
+        inf._pg = FakePG()
+
+        rows = inf.load_rag_chunks_by_doc_ids(["doc"], limit=10)
+
+        self.assertEqual([row["chunk_idx"] for row in rows], [0, 1])
+
+    def test_infrastructure_delete_uploaded_document_cascades_indexes(self):
+        from internal.infra.infra import Infrastructure
+
+        inf = Infrastructure.__new__(Infrastructure)
+        inf.delete_rag_chunks_by_doc_id = MagicMock(return_value=[1, 2])
+        inf.delete_rag_chunks_from_es = MagicMock()
+        inf.delete_rag_chunks_from_milvus = MagicMock()
+        inf.publish_event = MagicMock()
+
+        deleted = inf.delete_uploaded_document("doc-1")
+
+        self.assertEqual(deleted, 2)
+        inf.delete_rag_chunks_by_doc_id.assert_called_once_with("doc-1", source_path="upload")
+        inf.delete_rag_chunks_from_es.assert_called_once_with([1, 2])
+        inf.delete_rag_chunks_from_milvus.assert_called_once_with([1, 2])
+        inf.publish_event.assert_called_once()
 
     def test_parent_backfill_builds_parent_windows(self):
         from scripts.backfill_parent_content import build_updates
@@ -662,7 +1254,7 @@ class P0BaselineTests(unittest.TestCase):
         inf._pg = None
         self.assertIsNone(inf.save_chat_history("user", "hello"))
 
-    def test_explicit_rag_mode_prioritizes_rag_when_no_tool_is_selected(self):
+    def test_explicit_rag_mode_still_routes_direct_tool_intents_to_tools(self):
         from internal.memory.memory import ShortTerm
 
         class FakeInfra:
@@ -708,6 +1300,57 @@ class P0BaselineTests(unittest.TestCase):
             ChatOptions(use_rag=True, selected_tools=[], explicit=True),
         )
 
+        self.assertEqual(resp.mode, "tool")
+        self.assertIsNotNone(resp.tool_call)
+        self.assertEqual(resp.tool_call["tool_name"], "get_time")
+        self.assertFalse(agent.rag.called)
+
+    def test_explicit_rag_mode_prioritizes_rag_for_knowledge_questions(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeInfra:
+            def __init__(self):
+                self.saved = []
+                self.events = []
+
+            def save_chat_history(self, role, content):
+                self.saved.append((role, content))
+
+            def publish_event(self, event_type, payload):
+                self.events.append((event_type, payload))
+
+        class FakePreference:
+            def get_all(self):
+                return {}
+
+        class FakeRag:
+            loaded = True
+
+            def __init__(self):
+                self.called = False
+
+            def query(self, question):
+                self.called = True
+                return "RAG answer", []
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = FakeInfra()
+        agent.preference = FakePreference()
+        agent.rag = FakeRag()
+        agent.ltm = SimpleNamespace(items=[])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options(
+            "在 Python 中，如何调用父类的方法？",
+            ChatOptions(use_rag=True, selected_tools=[], explicit=True),
+        )
+
         self.assertEqual(resp.mode, "rag")
         self.assertEqual(resp.answer, "RAG answer")
         self.assertTrue(agent.rag.called)
@@ -739,15 +1382,169 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(resp.mode, "tool")
         self.assertEqual(resp.tool_call["tool_name"], "get_time")
 
+    def test_tool_executor_returns_structured_tool_result(self):
+        executor = ToolExecutor(default_tools())
+
+        result = executor.call_structured("get_time", {})
+
+        self.assertTrue(result.success)
+        self.assertTrue(result.payload)
+        self.assertGreaterEqual(result.duration_ms, 0)
+        self.assertEqual(result.metadata["tool_name"], "get_time")
+
+    def test_tool_executor_structured_error_is_retry_aware(self):
+        executor = ToolExecutor(default_tools())
+
+        result = executor.call_structured("missing_tool", {})
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.error.code, "not_found")
+        self.assertFalse(result.error.retryable)
+
+    def test_context_assembler_renders_schema_slots_and_traces(self):
+        task_mem = TaskMemBuffer()
+        task_mem.push(StepObservation(step_id=1, tool_name="search_web", result="result body"))
+        tool_tracker = ToolStateTracker()
+        tool_tracker.record(ToolCallTrace(tool_name="search_web", success=True, summary="result body"))
+        assembler = build_default_assembler(
+            preference_provider=lambda user_id: {"语言": "中文"} if user_id else {},
+            recall_fn=lambda text, top_k: [SimpleNamespace(content="长期记忆", importance=0.9)],
+            tool_provider=lambda: {"search_web": default_tools()[2]},
+            planner_provider=lambda: SimpleNamespace(
+                task_id="task-1",
+                query="查资料",
+                status="running",
+                phase="executing",
+                total_steps=2,
+                current_step=0,
+                interrupted_at=0,
+                next_step_name="search",
+                next_step_tool="search_web",
+            ),
+            task_mem=task_mem,
+            tool_tracker=tool_tracker,
+        )
+
+        rendered = assembler.assemble(ContextQuery(text="查资料", mode="react", task_id="task-1")).render()
+
+        self.assertIn("【硬性约束】", rendered)
+        self.assertIn("【任务规划】", rendered)
+        self.assertIn("【任务记忆】", rendered)
+        self.assertIn("【可用工具】", rendered)
+        self.assertIn("语言: 中文", rendered)
+        self.assertIn("长期记忆", rendered)
+
+    def test_runtime_state_tracks_status_and_snapshot(self):
+        runtime = RuntimeState(task_id="task-1", query="hello")
+
+        runtime.start("tool")
+        runtime.step(name="调用工具", tool="get_time")
+        runtime.complete()
+        snapshot = runtime.snapshot()
+
+        self.assertEqual(snapshot["status"], "completed")
+        self.assertEqual(snapshot["phase"], "done")
+        self.assertEqual(snapshot["mode"], "tool")
+        self.assertEqual(snapshot["current_step"], 1)
+        self.assertTrue(any(event["event"] == "complete" for event in snapshot["events"]))
+
+    def test_agent_tool_response_contains_runtime_and_structured_tool_fields(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content: None,
+            publish_event=lambda event_type, payload: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options("现在几点？", ChatOptions(explicit=False))
+
+        self.assertEqual(resp.mode, "tool")
+        self.assertEqual(resp.task["status"], "completed")
+        self.assertEqual(resp.task["mode"], "tool")
+        self.assertIn("duration_ms", resp.tool_call)
+        self.assertIn("metadata", resp.tool_call)
+
     def test_identity_prompt_uses_current_model_config(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
-        agent.cfg = SimpleNamespace(llm_provider="mimo", llm_model="mimo-v2.5")
+        agent.cfg = SimpleNamespace(
+            llm_provider="mimo",
+            llm_model="mimo-v2.5",
+            embedding_provider="local",
+            embedding_model="BAAI/bge-m3",
+        )
 
         prompt = agent._identity_system_prompt()
 
         self.assertIn("provider=mimo", prompt)
         self.assertIn("model=mimo-v2.5", prompt)
         self.assertIn("不要使用用户偏好", prompt)
+
+        answer = agent._identity_answer()
+        self.assertIn("AGI-saber Agent 助手", answer)
+        self.assertIn("mimo-v2.5", answer)
+        self.assertIn("BAAI/bge-m3", answer)
+        self.assertIn("不是 mock", answer)
+
+    def test_agent_response_filters_model_identity_preferences(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.cfg = SimpleNamespace(long_term_top_k=3)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content: None,
+            publish_event=lambda event_type, payload: None,
+        )
+        agent.preference = SimpleNamespace(
+            get_all=lambda: {
+                "AI名称": "DeepSeek",
+                "创建公司": "深度求索公司",
+                "搜索主题": "小米 Mimo API 最新消息",
+                "语言": "中文",
+            }
+        )
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.ltm = SimpleNamespace(items=[], recall_lexical=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options("你好", ChatOptions(explicit=False))
+
+        self.assertEqual(resp.preferences, {"语言": "中文"})
+
+    def test_python_super_answer_prefers_zero_argument_form_for_python3(self):
+        engine = Engine.__new__(Engine)
+        context = (
+            "super(C, self).method(arg)\n"
+            "Also note that, aside from the zero argument form, super is not limited to use inside methods.\n"
+            "explicit dotted attribute lookups such as super().__getitem__(name)."
+        )
+        bad_answer = "在 Python3 中调用父类方法推荐使用 `super(C, self).method(arg)`。"
+
+        corrected = engine._correct_generated_answer(
+            "在 Python 中，如何调用父类的方法？请给出 Python3 推荐写法。",
+            bad_answer,
+            context,
+        )
+
+        self.assertIn("super().method", corrected)
+        self.assertIn("两参数形式", corrected)
+        self.assertNotIn("推荐使用 `super(C, self)", corrected)
 
     def test_rag_generation_context_keeps_near_miss_answer_chunk(self):
         class FakeInfra:

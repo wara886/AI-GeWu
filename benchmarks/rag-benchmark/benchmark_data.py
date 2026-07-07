@@ -161,6 +161,10 @@ class ChunkRecord:
     domain: str = ""
     content_sha256: str = ""
     corpus_type: str = ""
+    parent_content: str = ""
+    parent_chunk_idx: int | None = None
+    section_title_path: List[str] = field(default_factory=list)
+    section_heading: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
     schema_version: int = SCHEMA_VERSION
 
@@ -188,6 +192,24 @@ class ChunkRecord:
                 data.get("content_sha256") or metadata.get("content_sha256") or ""
             ),
             corpus_type=str(data.get("corpus_type") or metadata.get("corpus_type") or ""),
+            parent_content=str(
+                data.get("parent_content") or metadata.get("parent_content") or ""
+            ),
+            parent_chunk_idx=_optional_int(
+                data.get("parent_chunk_idx", metadata.get("parent_chunk_idx"))
+            ),
+            section_title_path=[
+                str(item)
+                for item in (
+                    data.get("section_title_path")
+                    or metadata.get("section_title_path")
+                    or []
+                )
+                if str(item).strip()
+            ],
+            section_heading=str(
+                data.get("section_heading") or metadata.get("section_heading") or ""
+            ),
             metadata=metadata,
             schema_version=int(data.get("schema_version") or SCHEMA_VERSION),
         )
@@ -196,7 +218,25 @@ class ChunkRecord:
         return record
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        if not data["parent_content"]:
+            data.pop("parent_content")
+        if data["parent_chunk_idx"] is None:
+            data.pop("parent_chunk_idx")
+        if not data["section_title_path"]:
+            data.pop("section_title_path")
+        if not data["section_heading"]:
+            data.pop("section_heading")
+        return data
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass

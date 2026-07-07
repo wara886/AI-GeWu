@@ -38,6 +38,14 @@ class Config:
         return self._raw.get("chunking", {}).get("chunk_overlap", 50)
 
     @property
+    def parent_chunk_size(self) -> int:
+        return self._raw.get("chunking", {}).get("parent_chunk_size", 1200)
+
+    @property
+    def parent_chunk_overlap(self) -> int:
+        return self._raw.get("chunking", {}).get("parent_chunk_overlap", 120)
+
+    @property
     def top_k(self) -> int:
         return self._raw.get("retrieval", {}).get("top_k", 10)
 

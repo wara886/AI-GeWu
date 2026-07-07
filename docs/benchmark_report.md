@@ -18,6 +18,38 @@
 | Equal Hybrid RRF | 0.3407 | 0.3903 | BM25 noise can still push Dense hits down. |
 | Weighted Hybrid RRF best | 0.4019 | 0.4338 | v2 best params: dense_weight=1.0, bm25_weight=0.3, rrf_k=20, fetch_multiplier=5. |
 
+The table above is the frozen formal v1/v2 baseline. Later experiments reuse the v2 query set
+and write artifacts under `results/experiments/`; they are retrieval-only unless explicitly noted.
+
+## Retrieval Experiments
+
+| Experiment | Best method | NDCG@10 | Recall@10 | Hit@10 | Hit@1 | Scope |
+|---|---|---:|---:|---:|---:|---|
+| v2.1 | Weighted Hybrid + BGE reranker | 0.5901 | 0.5009 | 0.9333 | 0.8000 | Retrieval-only; generation/RAGAS run was provisional. |
+| v2.2 | Weighted Hybrid + doc-window + BGE reranker | 0.6120 | 0.5275 | 0.9267 | 0.7800 | Retrieval-only; generation not rerun. |
+| v2.3 | Candidate grid best: Weighted Hybrid + doc-window + BGE reranker | 0.6163 | 0.5310 | 0.9133 | 0.7800 | Retrieval-only; generation/RAGAS not rerun. |
+| v2.4 | Plain Weighted Hybrid in deterministic-routes no-rerank check | 0.4383 | 0.3858 | 0.8600 | 0.6200 | No-rerank diagnostic; deterministic variants/routes path dropped to NDCG@10=0.2665. |
+
+The latest best strict retrieval-only result is still `v2.3 NDCG@10=0.6163`. v2.4 is a
+diagnostic negative result for broad deterministic routes, not a new best run. These results do
+not support claiming `NDCG@10=0.83`, `0.86`, or `0.87`.
+
+### Metric Reading
+
+| Metric | What it tests | Current v2.3 interpretation |
+|---|---|---|
+| Hit@10 | Whether top 10 contains at least one relevant chunk. | 0.9133 means most questions find some evidence. |
+| Recall@10 | How many of all graded relevant chunks appear in top 10. | 0.5310 means evidence coverage is still only about half. |
+| NDCG@10 | Whether highly relevant chunks are ranked early in top 10. | 0.6163 shows useful ranking, but not near an ideal order. |
+| Oracle NDCG@10 | Best possible top-10 order if candidate chunks were perfectly reranked. | v2.3 ceilings remain below the level needed for a reliable 0.86 claim. |
+
+The current bottleneck is candidate acquisition rather than basic hit rate. Candidate-grid
+expansion slightly improves strict NDCG, but low-ceiling review still shows missing evidence for
+procedural, document-origin, and English-document queries. v2.4 shows that broad deterministic
+query variants/routes are noisy and should remain opt-in. The next retrieval work should target
+narrower exact metadata/API-symbol boosts, better heading-aware indexing, graph/path-aware recall,
+and low-ceiling label review.
+
 ## Golden Queries v2
 
 v2 is implemented as a parallel benchmark path and does not overwrite v1. It expands the
@@ -51,8 +83,10 @@ Generation is evaluated with each benchmark version's selected retriever:
 ## Interpretation
 
 The current strict exact/graded chunk metric should not be presented as `NDCG@10=0.86` or
-`0.87`. The reproducible v1 result is `BGE-M3 Dense NDCG@10=0.4045`; the latest v2
-result is `Weighted Hybrid RRF NDCG@10=0.4338`.
+`0.87`. The reproducible v1 result is `BGE-M3 Dense NDCG@10=0.4045`; the frozen v2
+formal result is `Weighted Hybrid RRF NDCG@10=0.4338`; the latest retrieval-only
+best experiment is `v2.3 candidate_grid_best NDCG@10=0.6163`. The v2.4 deterministic
+routes check did not improve the best result.
 
 The v2 increase comes from two changes: broader query coverage and multi-chunk graded labels.
 The retrieval problem is still difficult because most official documents are English while
@@ -60,5 +94,6 @@ many queries are Chinese. BM25 is lexical, so it helps only when the query conta
 technical terms; weighted RRF works by downweighting BM25 noise rather than treating it as
 equal to Dense.
 
-Next optimization paths include multilingual reranking, query translation/keyword expansion,
-parent-child retrieval, graph/path-aware recall, and a true human review pass over v2.
+Next optimization paths include narrower query translation/keyword expansion, exact
+title/source-path/API-symbol boosting, parent-section indexing, graph/path-aware recall, and a
+focused human review pass over low-ceiling v2 queries.

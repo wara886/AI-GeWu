@@ -79,6 +79,7 @@ class HybridRetriever:
                 "dense_score": r["score"],
                 "bm25_score": 0.0,
             }
+            _copy_optional_metadata(r, rrf_scores[cid])
 
         for rank, r in enumerate(bm25_results, start=1):
             cid = r["chunk_id"]
@@ -86,6 +87,7 @@ class HybridRetriever:
                 entry = rrf_scores[cid]
                 entry["rrf_score"] += self._bm25_weight / (self._k + rank)
                 entry["bm25_score"] = r["score"]
+                _copy_optional_metadata(r, entry)
             else:
                 rrf_scores[cid] = {
                     "chunk_id": cid,
@@ -96,6 +98,7 @@ class HybridRetriever:
                     "dense_score": 0.0,
                     "bm25_score": r["score"],
                 }
+                _copy_optional_metadata(r, rrf_scores[cid])
 
         # Sort by RRF score descending
         sorted_results = sorted(
@@ -115,3 +118,20 @@ class HybridRetriever:
             }
 
         return sorted_results[:top_k]
+
+
+def _copy_optional_metadata(source: Dict, target: Dict) -> None:
+    for field_name in (
+        "title",
+        "source_path",
+        "source_url",
+        "language",
+        "domain",
+        "parent_content",
+        "parent_chunk_idx",
+        "section_title_path",
+        "section_heading",
+        "metadata",
+    ):
+        if field_name in source and source[field_name] and not target.get(field_name):
+            target[field_name] = source[field_name]

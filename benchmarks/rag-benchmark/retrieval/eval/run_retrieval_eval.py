@@ -108,6 +108,90 @@ def evaluate_method(
     }
 
 
+def _extract_relevant(query: Dict) -> tuple[Set[str], Dict[str, int]]:
+    relevant_set: Set[str] = set()
+    graded: Dict[str, int] = {}
+    for cid_str, score in query.get("relevant_chunks", {}).items():
+        if isinstance(cid_str, dict):
+            cid = cid_str.get("chunk_id", "")
+            score_val = score
+        else:
+            cid = cid_str
+            score_val = score
+        if score_val > 0:
+            relevant_set.add(cid)
+            graded[cid] = score_val
+    return relevant_set, graded
+
+
+def evaluate_method_with_results(
+    method_name: str,
+    retriever,
+    queries: List[Dict],
+    recall_ks: List[int],
+    ndcg_ks: List[int],
+    hit_rate_ks: List[int],
+    chunks_by_id: Dict[str, Dict] = None,
+    result_top_k: int | None = None,
+) -> Dict:
+    """Evaluate a retriever while retaining top results for diagnostics."""
+    print(f"\nEvaluating {method_name}...")
+    all_metrics = []
+    exact_metrics = []
+    doc_level_metrics = []
+    chunks_by_id = chunks_by_id or {}
+    fetch_k = int(result_top_k or max(ndcg_ks + recall_ks + hit_rate_ks))
+
+    for q in tqdm(queries, desc=method_name):
+        qid = q["qid"]
+        query_text = q["query"]
+        relevant_set, graded = _extract_relevant(q)
+        results = retriever.search(query_text, top_k=fetch_k)
+
+        exact = evaluate_retrieval(
+            results=results,
+            relevant=relevant_set,
+            graded_relevant=graded,
+            recall_ks=recall_ks,
+            ndcg_ks=ndcg_ks,
+            hit_rate_ks=hit_rate_ks,
+        )
+        relevant_doc_ids = {
+            chunks_by_id[cid]["doc_id"]
+            for cid in relevant_set
+            if cid in chunks_by_id and chunks_by_id[cid].get("doc_id")
+        }
+        doc_level = evaluate_doc_level_retrieval(
+            results=results,
+            relevant_doc_ids=relevant_doc_ids,
+            recall_ks=recall_ks,
+            hit_rate_ks=hit_rate_ks,
+        )
+        metrics = {**exact, **doc_level}
+        metrics["qid"] = qid
+        metrics["exact_chunk_metrics"] = exact
+        metrics["doc_level_metrics"] = doc_level
+        metrics["results"] = results
+        all_metrics.append(metrics)
+        exact_metrics.append(exact)
+        doc_level_metrics.append(doc_level)
+
+    avg = mean_metrics(all_metrics)
+    avg["method"] = method_name
+    exact_avg = mean_metrics(exact_metrics)
+    exact_avg["method"] = method_name
+    doc_avg = mean_metrics(doc_level_metrics)
+    doc_avg["method"] = method_name
+
+    return {
+        "method": method_name,
+        "aggregate": avg,
+        "exact_chunk_metrics": exact_avg,
+        "doc_level_metrics": doc_avg,
+        "per_query": all_metrics,
+    }
+
+
 def run_retrieval_evaluation(
     dense_retriever,
     bm25_retriever,
@@ -124,6 +208,16 @@ def run_retrieval_evaluation(
     candidate_neighbor_window: int = 1,
     candidate_max_n: int = 100,
     rerank_input_mode: str = "raw",
+    enable_metadata_boost: bool = False,
+    metadata_weight: float = 0.6,
+    rerank_final_score_mode: str = "rerank",
+    rerank_candidate_score_weight: float = 0.0,
+    rerank_group_score_mode: str = "doc",
+    rerank_group_score_weight: float = 0.0,
+    rerank_group_score_top_n: int = 2,
+    rerank_metadata_score_weight: float = 0.0,
+    rewrite_original_weight: float = 1.0,
+    rewrite_expansion_weight: float = 1.0,
 ):
     """
     Run all 3 retrieval methods for a given (embedding model / BM25) pair.
@@ -142,6 +236,12 @@ def run_retrieval_evaluation(
     results = {}
     runtime = {}
     chunks_by_id = {chunk["chunk_id"]: chunk for chunk in bm25_retriever._chunks}
+    rerank_common_kwargs = {
+        "group_score_mode": rerank_group_score_mode,
+        "group_score_weight": rerank_group_score_weight,
+        "group_score_top_n": rerank_group_score_top_n,
+        "metadata_score_weight": rerank_metadata_score_weight,
+    }
 
     if dense_retriever is not None:
         results["dense"] = evaluate_method(
@@ -209,6 +309,28 @@ def run_retrieval_evaluation(
             hit_rate_ks,
             chunks_by_id=chunks_by_id,
         )
+        metadata_fusion = None
+        if enable_metadata_boost:
+            from ..metadata_boost import MetadataFusionRetriever, MetadataKeywordRetriever
+
+            metadata_fusion = MetadataFusionRetriever(
+                weighted_hybrid,
+                MetadataKeywordRetriever(bm25_retriever._chunks),
+                rrf_k=int(weighted_hybrid_params.get("rrf_k", config.rrf_constant_k)),
+                base_fetch_multiplier=int(
+                    weighted_hybrid_params.get("fetch_multiplier", config.rrf_fetch_multiplier)
+                ),
+                metadata_weight=float(metadata_weight),
+            )
+            results["weighted_hybrid_metadata"] = evaluate_method(
+                metadata_fusion.name,
+                metadata_fusion,
+                queries,
+                recall_ks,
+                ndcg_ks,
+                hit_rate_ks,
+                chunks_by_id=chunks_by_id,
+            )
         if reranker is not None:
             reranked = RerankRetriever(
                 weighted_hybrid,
@@ -230,6 +352,32 @@ def run_retrieval_evaluation(
             )
             if reranked.cache_stats:
                 runtime["weighted_hybrid_rerank_cache"] = reranked.cache_stats
+            if rerank_final_score_mode != "rerank":
+                fused_reranked = RerankRetriever(
+                    weighted_hybrid,
+                    reranker,
+                    candidate_top_k=rerank_top_n,
+                    score_cache_path=rerank_score_cache,
+                    cache_readonly=rerank_cache_readonly,
+                    input_mode=rerank_input_mode,
+                    chunks=bm25_retriever._chunks,
+                    final_score_mode=rerank_final_score_mode,
+                    candidate_score_weight=rerank_candidate_score_weight,
+                    **rerank_common_kwargs,
+                )
+                results["weighted_hybrid_rerank_fused"] = evaluate_method(
+                    fused_reranked.name,
+                    fused_reranked,
+                    queries,
+                    recall_ks,
+                    ndcg_ks,
+                    hit_rate_ks,
+                    chunks_by_id=chunks_by_id,
+                )
+                if fused_reranked.cache_stats:
+                    runtime["weighted_hybrid_rerank_fused_cache"] = (
+                        fused_reranked.cache_stats
+                    )
             if candidate_context_mode == "doc_window":
                 windowed = CandidateWindowRetriever(
                     weighted_hybrid,
@@ -260,12 +408,149 @@ def run_retrieval_evaluation(
                     runtime["weighted_hybrid_doc_window_rerank_cache"] = (
                         windowed_reranked.cache_stats
                     )
+                if rerank_final_score_mode != "rerank":
+                    windowed_fused_reranked = RerankRetriever(
+                        windowed,
+                        reranker,
+                        candidate_top_k=rerank_top_n,
+                        score_cache_path=rerank_score_cache,
+                        cache_readonly=rerank_cache_readonly,
+                        input_mode=rerank_input_mode,
+                        chunks=bm25_retriever._chunks,
+                        final_score_mode=rerank_final_score_mode,
+                        candidate_score_weight=rerank_candidate_score_weight,
+                        **rerank_common_kwargs,
+                    )
+                    results["weighted_hybrid_doc_window_rerank_fused"] = evaluate_method(
+                        windowed_fused_reranked.name,
+                        windowed_fused_reranked,
+                        queries,
+                        recall_ks,
+                        ndcg_ks,
+                        hit_rate_ks,
+                        chunks_by_id=chunks_by_id,
+                    )
+                    if windowed_fused_reranked.cache_stats:
+                        runtime["weighted_hybrid_doc_window_rerank_fused_cache"] = (
+                            windowed_fused_reranked.cache_stats
+                        )
+            if metadata_fusion is not None:
+                metadata_reranked = RerankRetriever(
+                    metadata_fusion,
+                    reranker,
+                    candidate_top_k=rerank_top_n,
+                    score_cache_path=rerank_score_cache,
+                    cache_readonly=rerank_cache_readonly,
+                    input_mode=rerank_input_mode,
+                    chunks=bm25_retriever._chunks,
+                )
+                results["weighted_hybrid_metadata_rerank"] = evaluate_method(
+                    metadata_reranked.name,
+                    metadata_reranked,
+                    queries,
+                    recall_ks,
+                    ndcg_ks,
+                    hit_rate_ks,
+                    chunks_by_id=chunks_by_id,
+                )
+                if metadata_reranked.cache_stats:
+                    runtime["weighted_hybrid_metadata_rerank_cache"] = (
+                        metadata_reranked.cache_stats
+                    )
+                if rerank_final_score_mode != "rerank":
+                    metadata_fused_reranked = RerankRetriever(
+                        metadata_fusion,
+                        reranker,
+                        candidate_top_k=rerank_top_n,
+                        score_cache_path=rerank_score_cache,
+                        cache_readonly=rerank_cache_readonly,
+                        input_mode=rerank_input_mode,
+                        chunks=bm25_retriever._chunks,
+                        final_score_mode=rerank_final_score_mode,
+                        candidate_score_weight=rerank_candidate_score_weight,
+                        **rerank_common_kwargs,
+                    )
+                    results["weighted_hybrid_metadata_rerank_fused"] = evaluate_method(
+                        metadata_fused_reranked.name,
+                        metadata_fused_reranked,
+                        queries,
+                        recall_ks,
+                        ndcg_ks,
+                        hit_rate_ks,
+                        chunks_by_id=chunks_by_id,
+                    )
+                    if metadata_fused_reranked.cache_stats:
+                        runtime["weighted_hybrid_metadata_rerank_fused_cache"] = (
+                            metadata_fused_reranked.cache_stats
+                        )
+                if candidate_context_mode == "doc_window":
+                    metadata_windowed = CandidateWindowRetriever(
+                        metadata_fusion,
+                        bm25_retriever._chunks,
+                        mode="doc_window",
+                        neighbor_window=candidate_neighbor_window,
+                        candidate_max_n=candidate_max_n,
+                    )
+                    metadata_windowed_reranked = RerankRetriever(
+                        metadata_windowed,
+                        reranker,
+                        candidate_top_k=rerank_top_n,
+                        score_cache_path=rerank_score_cache,
+                        cache_readonly=rerank_cache_readonly,
+                        input_mode=rerank_input_mode,
+                        chunks=bm25_retriever._chunks,
+                    )
+                    results["weighted_hybrid_metadata_doc_window_rerank"] = (
+                        evaluate_method(
+                            metadata_windowed_reranked.name,
+                            metadata_windowed_reranked,
+                            queries,
+                            recall_ks,
+                            ndcg_ks,
+                            hit_rate_ks,
+                            chunks_by_id=chunks_by_id,
+                        )
+                    )
+                    if metadata_windowed_reranked.cache_stats:
+                        runtime[
+                            "weighted_hybrid_metadata_doc_window_rerank_cache"
+                        ] = metadata_windowed_reranked.cache_stats
+                    if rerank_final_score_mode != "rerank":
+                        metadata_windowed_fused_reranked = RerankRetriever(
+                            metadata_windowed,
+                            reranker,
+                            candidate_top_k=rerank_top_n,
+                            score_cache_path=rerank_score_cache,
+                            cache_readonly=rerank_cache_readonly,
+                            input_mode=rerank_input_mode,
+                            chunks=bm25_retriever._chunks,
+                            final_score_mode=rerank_final_score_mode,
+                            candidate_score_weight=rerank_candidate_score_weight,
+                            **rerank_common_kwargs,
+                        )
+                        results[
+                            "weighted_hybrid_metadata_doc_window_rerank_fused"
+                        ] = evaluate_method(
+                            metadata_windowed_fused_reranked.name,
+                            metadata_windowed_fused_reranked,
+                            queries,
+                            recall_ks,
+                            ndcg_ks,
+                            hit_rate_ks,
+                            chunks_by_id=chunks_by_id,
+                        )
+                        if metadata_windowed_fused_reranked.cache_stats:
+                            runtime[
+                                "weighted_hybrid_metadata_doc_window_rerank_fused_cache"
+                            ] = metadata_windowed_fused_reranked.cache_stats
         if query_rewrites:
             rewrite_retriever = QueryRewriteRetriever(
                 weighted_hybrid,
                 query_rewrites,
                 rrf_k=int(weighted_hybrid_params.get("rrf_k", config.rrf_constant_k)),
                 fetch_multiplier=1,
+                original_weight=rewrite_original_weight,
+                rewrite_weight=rewrite_expansion_weight,
             )
             results["weighted_hybrid_rewrite"] = evaluate_method(
                 rewrite_retriever.name,
@@ -299,6 +584,102 @@ def run_retrieval_evaluation(
                     runtime["weighted_hybrid_rewrite_rerank_cache"] = (
                         rewrite_reranked.cache_stats
                     )
+                if rerank_final_score_mode != "rerank":
+                    rewrite_fused_reranked = RerankRetriever(
+                        rewrite_retriever,
+                        reranker,
+                        candidate_top_k=rerank_top_n,
+                        score_cache_path=rerank_score_cache,
+                        cache_readonly=rerank_cache_readonly,
+                        input_mode=rerank_input_mode,
+                        chunks=bm25_retriever._chunks,
+                        final_score_mode=rerank_final_score_mode,
+                        candidate_score_weight=rerank_candidate_score_weight,
+                        **rerank_common_kwargs,
+                    )
+                    results["weighted_hybrid_rewrite_rerank_fused"] = evaluate_method(
+                        rewrite_fused_reranked.name,
+                        rewrite_fused_reranked,
+                        queries,
+                        recall_ks,
+                        ndcg_ks,
+                        hit_rate_ks,
+                        chunks_by_id=chunks_by_id,
+                    )
+                    if rewrite_fused_reranked.cache_stats:
+                        runtime["weighted_hybrid_rewrite_rerank_fused_cache"] = (
+                            rewrite_fused_reranked.cache_stats
+                        )
+            if candidate_context_mode == "doc_window":
+                rewrite_windowed = CandidateWindowRetriever(
+                    rewrite_retriever,
+                    bm25_retriever._chunks,
+                    mode="doc_window",
+                    neighbor_window=candidate_neighbor_window,
+                    candidate_max_n=candidate_max_n,
+                )
+                results["weighted_hybrid_rewrite_doc_window"] = evaluate_method(
+                    rewrite_windowed.name,
+                    rewrite_windowed,
+                    queries,
+                    recall_ks,
+                    ndcg_ks,
+                    hit_rate_ks,
+                    chunks_by_id=chunks_by_id,
+                )
+                if reranker is not None:
+                    rewrite_windowed_reranked = RerankRetriever(
+                        rewrite_windowed,
+                        reranker,
+                        candidate_top_k=rerank_top_n,
+                        score_cache_path=rerank_score_cache,
+                        cache_readonly=rerank_cache_readonly,
+                        input_mode=rerank_input_mode,
+                        chunks=bm25_retriever._chunks,
+                    )
+                    results["weighted_hybrid_rewrite_doc_window_rerank"] = (
+                        evaluate_method(
+                            rewrite_windowed_reranked.name,
+                            rewrite_windowed_reranked,
+                            queries,
+                            recall_ks,
+                            ndcg_ks,
+                            hit_rate_ks,
+                            chunks_by_id=chunks_by_id,
+                        )
+                    )
+                    if rewrite_windowed_reranked.cache_stats:
+                        runtime["weighted_hybrid_rewrite_doc_window_rerank_cache"] = (
+                            rewrite_windowed_reranked.cache_stats
+                        )
+                    if rerank_final_score_mode != "rerank":
+                        rewrite_windowed_fused_reranked = RerankRetriever(
+                            rewrite_windowed,
+                            reranker,
+                            candidate_top_k=rerank_top_n,
+                            score_cache_path=rerank_score_cache,
+                            cache_readonly=rerank_cache_readonly,
+                            input_mode=rerank_input_mode,
+                            chunks=bm25_retriever._chunks,
+                            final_score_mode=rerank_final_score_mode,
+                            candidate_score_weight=rerank_candidate_score_weight,
+                            **rerank_common_kwargs,
+                        )
+                        results["weighted_hybrid_rewrite_doc_window_rerank_fused"] = (
+                            evaluate_method(
+                                rewrite_windowed_fused_reranked.name,
+                                rewrite_windowed_fused_reranked,
+                                queries,
+                                recall_ks,
+                                ndcg_ks,
+                                hit_rate_ks,
+                                chunks_by_id=chunks_by_id,
+                            )
+                        )
+                        if rewrite_windowed_fused_reranked.cache_stats:
+                            runtime[
+                                "weighted_hybrid_rewrite_doc_window_rerank_fused_cache"
+                            ] = rewrite_windowed_fused_reranked.cache_stats
 
     # Summary
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
@@ -388,93 +769,211 @@ def run_candidate_grid(
     rerank_score_cache: str | None = None,
     rerank_cache_readonly: bool = False,
     rerank_input_mode: str = "raw",
+    rerank_final_score_mode: str = "rerank",
+    rerank_candidate_score_weight: float = 0.0,
+    rerank_candidate_score_weights: List[float] | None = None,
+    rerank_group_score_mode: str = "doc",
+    rerank_group_score_weight: float = 0.0,
+    rerank_group_score_weights: List[float] | None = None,
+    rerank_group_score_top_n: int = 2,
+    rerank_group_score_top_ns: List[int] | None = None,
+    rerank_metadata_score_weight: float = 0.0,
+    rerank_metadata_score_weights: List[float] | None = None,
+    enable_metadata_boost: bool = False,
+    metadata_weight: float = 0.6,
+    metadata_weights: List[float] | None = None,
 ) -> Dict:
     """Evaluate doc-window candidate acquisition grid with reranking."""
     recall_ks = config.recall_k_list
     ndcg_ks = config.ndcg_k_list
     hit_rate_ks = config.hit_rate_k_list
     chunks_by_id = {chunk["chunk_id"]: chunk for chunk in bm25_retriever._chunks}
+    candidate_score_weights = (
+        [float(value) for value in rerank_candidate_score_weights]
+        if rerank_candidate_score_weights is not None
+        else [float(rerank_candidate_score_weight)]
+    )
+    if not candidate_score_weights:
+        candidate_score_weights = [float(rerank_candidate_score_weight)]
+    if rerank_final_score_mode == "rerank":
+        candidate_score_weights = [0.0]
+    group_score_weights = (
+        [float(value) for value in rerank_group_score_weights]
+        if rerank_group_score_weights is not None
+        else [float(rerank_group_score_weight)]
+    )
+    if not group_score_weights:
+        group_score_weights = [float(rerank_group_score_weight)]
+    group_score_top_ns = (
+        [int(value) for value in rerank_group_score_top_ns]
+        if rerank_group_score_top_ns is not None
+        else [int(rerank_group_score_top_n)]
+    )
+    if not group_score_top_ns:
+        group_score_top_ns = [int(rerank_group_score_top_n)]
+    if rerank_final_score_mode != "rerank_candidate_group_z":
+        group_score_weights = [0.0]
+        group_score_top_ns = [int(rerank_group_score_top_n)]
+    metadata_score_weights = (
+        [float(value) for value in rerank_metadata_score_weights]
+        if rerank_metadata_score_weights is not None
+        else [float(rerank_metadata_score_weight)]
+    )
+    if not metadata_score_weights:
+        metadata_score_weights = [float(rerank_metadata_score_weight)]
+    if rerank_final_score_mode == "rerank":
+        metadata_score_weights = [0.0]
+    metadata_weight_values = (
+        [float(value) for value in metadata_weights]
+        if metadata_weights is not None
+        else [float(metadata_weight)]
+    )
+    if not metadata_weight_values:
+        metadata_weight_values = [float(metadata_weight)]
+    if not enable_metadata_boost:
+        metadata_weight_values = [0.0]
 
     rows = []
     best = None
     for neighbor_window in neighbor_windows:
         for candidate_max_n in candidate_max_ns:
             for rerank_top_n in rerank_top_ns:
-                weighted_hybrid = HybridRetriever(
-                    dense_retriever,
-                    bm25_retriever,
-                    rrf_constant_k=int(weighted_hybrid_params.get("rrf_k", config.rrf_constant_k)),
-                    top_k_fetch_multiplier=int(
-                        weighted_hybrid_params.get("fetch_multiplier", config.rrf_fetch_multiplier)
-                    ),
-                    dense_weight=float(weighted_hybrid_params.get("dense_weight", config.rrf_dense_weight)),
-                    bm25_weight=float(weighted_hybrid_params.get("bm25_weight", config.rrf_bm25_weight)),
-                )
-                windowed = CandidateWindowRetriever(
-                    weighted_hybrid,
-                    bm25_retriever._chunks,
-                    mode="doc_window",
-                    neighbor_window=int(neighbor_window),
-                    candidate_max_n=int(candidate_max_n),
-                )
-                reranked = RerankRetriever(
-                    windowed,
-                    reranker,
-                    candidate_top_k=int(rerank_top_n),
-                    score_cache_path=rerank_score_cache,
-                    cache_readonly=rerank_cache_readonly,
-                    input_mode=rerank_input_mode,
-                    chunks=bm25_retriever._chunks,
-                )
-                result = evaluate_method(
-                    reranked.name,
-                    reranked,
-                    queries,
-                    recall_ks,
-                    ndcg_ks,
-                    hit_rate_ks,
-                    chunks_by_id=chunks_by_id,
-                )
+                for metadata_weight_value in metadata_weight_values:
+                    for candidate_score_weight in candidate_score_weights:
+                        for group_score_weight in group_score_weights:
+                            for group_score_top_n in group_score_top_ns:
+                                for metadata_score_weight in metadata_score_weights:
+                                    weighted_hybrid = HybridRetriever(
+                                        dense_retriever,
+                                        bm25_retriever,
+                                        rrf_constant_k=int(
+                                            weighted_hybrid_params.get(
+                                                "rrf_k",
+                                                config.rrf_constant_k,
+                                            )
+                                        ),
+                                        top_k_fetch_multiplier=int(
+                                            weighted_hybrid_params.get(
+                                                "fetch_multiplier",
+                                                config.rrf_fetch_multiplier,
+                                            )
+                                        ),
+                                        dense_weight=float(
+                                            weighted_hybrid_params.get(
+                                                "dense_weight",
+                                                config.rrf_dense_weight,
+                                            )
+                                        ),
+                                        bm25_weight=float(
+                                            weighted_hybrid_params.get(
+                                                "bm25_weight",
+                                                config.rrf_bm25_weight,
+                                            )
+                                        ),
+                                    )
+                                    base_retriever = weighted_hybrid
+                                    if enable_metadata_boost:
+                                        from ..metadata_boost import (
+                                            MetadataFusionRetriever,
+                                            MetadataKeywordRetriever,
+                                        )
 
-                ceiling_rows = []
-                for query in queries:
-                    relevant_chunks = {
-                        chunk_id
-                        for chunk_id, score in query.get("relevant_chunks", {}).items()
-                        if score > 0
-                    }
-                    graded_relevant = dict(query.get("relevant_chunks", {}))
-                    relevant_docs = {
-                        chunks_by_id[chunk_id]["doc_id"]
-                        for chunk_id in relevant_chunks
-                        if chunk_id in chunks_by_id and chunks_by_id[chunk_id].get("doc_id")
-                    }
-                    candidates = windowed.search(query["query"], top_k=int(rerank_top_n))
-                    ceiling_rows.append(_candidate_ceiling(
-                        results=candidates,
-                        relevant_chunks=relevant_chunks,
-                        graded_relevant=graded_relevant,
-                        relevant_docs=relevant_docs,
-                        candidate_k=100,
-                        oracle_k=10,
-                    ))
+                                        base_retriever = MetadataFusionRetriever(
+                                            weighted_hybrid,
+                                            MetadataKeywordRetriever(bm25_retriever._chunks),
+                                            rrf_k=int(
+                                                weighted_hybrid_params.get(
+                                                    "rrf_k",
+                                                    config.rrf_constant_k,
+                                                )
+                                            ),
+                                            base_fetch_multiplier=int(
+                                                weighted_hybrid_params.get(
+                                                    "fetch_multiplier",
+                                                    config.rrf_fetch_multiplier,
+                                                )
+                                            ),
+                                            metadata_weight=float(metadata_weight_value),
+                                        )
+                                    windowed = CandidateWindowRetriever(
+                                        base_retriever,
+                                        bm25_retriever._chunks,
+                                        mode="doc_window",
+                                        neighbor_window=int(neighbor_window),
+                                        candidate_max_n=int(candidate_max_n),
+                                    )
+                                    reranked = RerankRetriever(
+                                        windowed,
+                                        reranker,
+                                        candidate_top_k=int(rerank_top_n),
+                                        score_cache_path=rerank_score_cache,
+                                        cache_readonly=rerank_cache_readonly,
+                                        input_mode=rerank_input_mode,
+                                        chunks=bm25_retriever._chunks,
+                                        final_score_mode=rerank_final_score_mode,
+                                        candidate_score_weight=float(candidate_score_weight),
+                                        group_score_mode=rerank_group_score_mode,
+                                        group_score_weight=float(group_score_weight),
+                                        group_score_top_n=int(group_score_top_n),
+                                        metadata_score_weight=float(metadata_score_weight),
+                                    )
+                                    result = evaluate_method_with_results(
+                                        reranked.name,
+                                        reranked,
+                                        queries,
+                                        recall_ks,
+                                        ndcg_ks,
+                                        hit_rate_ks,
+                                        chunks_by_id=chunks_by_id,
+                                        result_top_k=max(100, int(rerank_top_n)),
+                                    )
 
-                row = {
-                    "params": {
-                        "neighbor_window": int(neighbor_window),
-                        "candidate_max_n": int(candidate_max_n),
-                        "rerank_top_n": int(rerank_top_n),
-                        "rerank_input_mode": rerank_input_mode,
-                    },
-                    "summary": result["aggregate"],
-                    "candidate_ceiling": _mean_numeric(ceiling_rows),
-                    "runtime": {
-                        "cache": reranked.cache_stats,
-                    },
-                }
-                rows.append(row)
-                if best is None or row["summary"].get("ndcg@10", 0.0) > best["summary"].get("ndcg@10", 0.0):
-                    best = row
+                                    ceiling_rows = []
+                                    for query, query_result in zip(queries, result["per_query"]):
+                                        relevant_chunks, graded_relevant = _extract_relevant(query)
+                                        relevant_docs = {
+                                            chunks_by_id[chunk_id]["doc_id"]
+                                            for chunk_id in relevant_chunks
+                                            if chunk_id in chunks_by_id
+                                            and chunks_by_id[chunk_id].get("doc_id")
+                                        }
+                                        ceiling_rows.append(_candidate_ceiling(
+                                            results=query_result.get("results", []),
+                                            relevant_chunks=relevant_chunks,
+                                            graded_relevant=graded_relevant,
+                                            relevant_docs=relevant_docs,
+                                            candidate_k=100,
+                                            oracle_k=10,
+                                        ))
+
+                                    row = {
+                                        "params": {
+                                            "neighbor_window": int(neighbor_window),
+                                            "candidate_max_n": int(candidate_max_n),
+                                            "rerank_top_n": int(rerank_top_n),
+                                            "rerank_input_mode": rerank_input_mode,
+                                            "rerank_final_score_mode": rerank_final_score_mode,
+                                            "rerank_candidate_score_weight": float(candidate_score_weight),
+                                            "rerank_group_score_mode": rerank_group_score_mode,
+                                            "rerank_group_score_weight": float(group_score_weight),
+                                            "rerank_group_score_top_n": int(group_score_top_n),
+                                            "rerank_metadata_score_weight": float(metadata_score_weight),
+                                            "metadata_boost_enabled": bool(enable_metadata_boost),
+                                            "metadata_weight": float(metadata_weight_value),
+                                        },
+                                        "summary": result["aggregate"],
+                                        "candidate_ceiling": _mean_numeric(ceiling_rows),
+                                        "runtime": {
+                                            "cache": reranked.cache_stats,
+                                        },
+                                    }
+                                    rows.append(row)
+                                    if (
+                                        best is None
+                                        or row["summary"].get("ndcg@10", 0.0)
+                                        > best["summary"].get("ndcg@10", 0.0)
+                                    ):
+                                        best = row
 
     return {
         "schema_version": 1,

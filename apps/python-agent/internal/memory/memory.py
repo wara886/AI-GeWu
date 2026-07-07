@@ -90,7 +90,7 @@ class LongTerm:
 
     def add(self, content: str, importance: float = 0.5):
         embedding = None
-        if self._embed_fn:
+        if self._embedding_enabled() and self._embed_fn:
             try:
                 embedding = self._embed_fn(content)
             except Exception as e:
@@ -105,6 +105,8 @@ class LongTerm:
     def recall(self, query: str, top_k: int = 3) -> List[Item]:
         if not self.items:
             return []
+        if not self._embedding_enabled():
+            return self.recall_lexical(query, top_k=top_k)
 
         query_emb = None
         if self._query_embed_fn:
@@ -126,6 +128,28 @@ class LongTerm:
 
         scored.sort(key=lambda x: x[1], reverse=True)
         return [item for item, score in scored[:top_k] if score >= 0.4]
+
+    def recall_lexical(self, query: str, top_k: int = 3) -> List[Item]:
+        """Recall long-term memory without calling embedding APIs."""
+        query_tokens = set(_tokenize_zh(query or ""))
+        if not query_tokens:
+            return []
+        scored: List[tuple] = []
+        for item in self.items:
+            item_tokens = set(_tokenize_zh(item.content or ""))
+            if not item_tokens:
+                continue
+            overlap = len(query_tokens & item_tokens)
+            if overlap <= 0:
+                continue
+            score = overlap / max(len(query_tokens), 1)
+            score = score * 0.7 + float(item.importance or 0.5) * 0.3
+            scored.append((item, score))
+        scored.sort(key=lambda x: x[1], reverse=True)
+        return [item for item, score in scored[:top_k] if score >= 0.25]
+
+    def _embedding_enabled(self) -> bool:
+        return bool(getattr(self.cfg, "memory_embedding_enabled", False))
 
     def _cosine_similarity(self, a: List[float], b: List[float]) -> float:
         if len(a) != len(b):

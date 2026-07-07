@@ -5,13 +5,14 @@ llm:
   temperature: 0.7
 
 embedding:
-  provider: ""
+  provider: local
   api_url: https://api.example.com/v3/embeddings
   api_key: ""
-  model: your-embedding-model-name
+  model: BAAI/bge-m3
   model_path: ""
   device: auto
   batch_size: 8
+  dim: 1024
 
 milvus:
   host: localhost
@@ -21,7 +22,7 @@ postgres:
   host: localhost
   port: 5432
   user: aiagent
-  password: ""
+  password: aiagent123
   database: aiagent
 
 elasticsearch:
@@ -66,11 +67,18 @@ rag:
     enabled: true
     num_queries: 3
     timeout_ms: 3000
+  query_variants:
+    enabled: false
+    max_variants: 3
+    routes_enabled: false
   upload_boost:
     enabled: true
     recent_docs: 3
     weight: 4.0
     max_chunks: 12
+  metadata_boost:
+    enabled: true
+    weight: 0.75
   rerank_enabled: false
   reranker_provider: none
   reranker_model_path: ""
@@ -85,6 +93,7 @@ rag:
 memory:
   short_term_max_turns: 5
   long_term_top_k: 3
+  embedding_enabled: false
 
 harness:
   max_retries: 3

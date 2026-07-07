@@ -3,7 +3,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 import requests
 
@@ -47,6 +47,28 @@ class Client:
             logger.error("LLM API 调用失败: %s，回退到 Mock", e)
             return self._mock(messages)
 
+    def stream_chat(self, messages: List[Message], system_prompt: str = "") -> Iterator[str]:
+        """Yield OpenAI-compatible streaming chat deltas, with non-stream fallback."""
+        if not self.cfg.is_real_llm():
+            yield from _chunk_text(self._mock(messages))
+            return
+        try:
+            yielded = False
+            for chunk in self._call_chat_stream(system_prompt, messages):
+                yielded = True
+                yield chunk
+            if yielded:
+                return
+        except Exception as e:
+            logger.warning("LLM 流式 API 调用失败，回退到普通生成: %s", e)
+
+        try:
+            answer = self._call_chat(system_prompt, messages)
+        except Exception as e:
+            logger.error("LLM 普通生成也失败，回退到 Mock: %s", e)
+            answer = self._mock(messages)
+        yield from _chunk_text(answer)
+
     def chat_context(self, ctx, system_prompt: str, messages: List[Message]) -> str:
         """兼容主分支 Go 版 ChatContext。"""
         if getattr(ctx, "cancelled", False):
@@ -78,6 +100,61 @@ class Client:
         if not choices:
             raise RuntimeError(f"API 返回空结果, body: {resp.text}")
         return choices[0].get("message", {}).get("content", "")
+
+    def _call_chat_stream(self, system_prompt: str, messages: List[Message]) -> Iterator[str]:
+        msgs: List[Dict[str, str]] = []
+        if system_prompt:
+            msgs.append({"role": "system", "content": system_prompt})
+        msgs.extend({"role": m.role, "content": m.content} for m in messages)
+
+        payload = {
+            "model": self.cfg.llm_model,
+            "messages": msgs,
+            "temperature": self.cfg.temperature,
+            "stream": True,
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.cfg.llm_api_key}",
+        }
+        with requests.post(
+            self.cfg.llm_api_url,
+            headers=headers,
+            json=payload,
+            timeout=self._timeout,
+            stream=True,
+        ) as resp:
+            if resp.status_code != 200:
+                raise RuntimeError(f"API 返回错误状态 {resp.status_code}, body: {resp.text}")
+            pending = ""
+            for raw_line in resp.iter_lines(decode_unicode=False):
+                if not raw_line:
+                    continue
+                if isinstance(raw_line, bytes):
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                else:
+                    line = str(raw_line).strip()
+                if line.startswith("data:"):
+                    line = line[5:].strip()
+                if not line:
+                    continue
+                if line == "[DONE]":
+                    break
+                pending += line
+                try:
+                    data = json.loads(pending)
+                    pending = ""
+                except json.JSONDecodeError:
+                    continue
+                if data.get("error"):
+                    raise RuntimeError(f"API 错误: {data['error'].get('message')}")
+                for choice in data.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    content = delta.get("content")
+                    if content is None:
+                        content = (choice.get("message") or {}).get("content")
+                    if content:
+                        yield str(content)
 
     # ── Embedding ───────────────────────────────────────────────────────────
 
@@ -188,6 +265,14 @@ class Client:
             if key in q:
                 return response
         return f"收到：「{user_query}」——这是模拟 LLM 回复，接入真实 API 后会更智能。"
+
+
+def _chunk_text(text: str, size: int = 36) -> Iterator[str]:
+    if not text:
+        return
+    step = max(1, int(size))
+    for i in range(0, len(text), step):
+        yield text[i:i + step]
 
 
 def _extract_rule_based(msg: str) -> Dict[str, str]:

@@ -86,6 +86,7 @@ class APIConfig:
         self.embedding_model_path = ""
         self.embedding_device = "auto"
         self.embedding_batch_size = 8
+        self.embedding_dim = 0
 
         # 基础设施
         self.milvus_host = ""
@@ -124,6 +125,9 @@ class APIConfig:
         self.rag_rewrite_enabled = False
         self.rag_rewrite_num_queries = 3
         self.rag_rewrite_timeout_ms = 3000
+        self.rag_query_variants_enabled = False
+        self.rag_query_variants_max = 3
+        self.rag_query_routes_enabled = False
         self.rag_search_timeout_ms = 12000
         self.rag_generation_timeout_ms = 20000
         self.rag_generation_fallback_max_chars = 2400
@@ -133,6 +137,8 @@ class APIConfig:
         self.rag_upload_boost_recent_docs = 3
         self.rag_upload_boost_weight = 4.0
         self.rag_upload_boost_max_chunks = 12
+        self.rag_metadata_boost_enabled = True
+        self.rag_metadata_boost_weight = 0.75
         self.rag_rerank_enabled = False
         self.rag_reranker_provider = "none"
         self.rag_reranker_model_path = ""
@@ -148,6 +154,7 @@ class APIConfig:
         # Memory
         self.short_term_max_turns = 10
         self.long_term_top_k = 3
+        self.memory_embedding_enabled = False
         self.memory_consolidation_similarity = 0.80
         self.memory_consolidation_dedup = 0.95
         self.memory_consolidation_ttl_days = 30
@@ -227,6 +234,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.embedding_model_path = emb.get("model_path", "")
         c.embedding_device = emb.get("device", "auto")
         c.embedding_batch_size = emb.get("batch_size", 8)
+        c.embedding_dim = emb.get("dim", 0)
 
     if milvus := data.get("milvus"):
         c.milvus_host = milvus.get("host", "")
@@ -274,6 +282,10 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_rewrite_enabled = bool(rewrite.get("enabled", False))
         c.rag_rewrite_num_queries = rewrite.get("num_queries", 3)
         c.rag_rewrite_timeout_ms = rewrite.get("timeout_ms", 3000)
+        variants = rag.get("query_variants", {}) or {}
+        c.rag_query_variants_enabled = bool(variants.get("enabled", False))
+        c.rag_query_variants_max = variants.get("max_variants", 3)
+        c.rag_query_routes_enabled = bool(variants.get("routes_enabled", False))
         c.rag_search_timeout_ms = rag.get("search_timeout_ms", 12000)
         c.rag_generation_timeout_ms = rag.get("generation_timeout_ms", 20000)
         c.rag_generation_fallback_max_chars = rag.get("generation_fallback_max_chars", 2400)
@@ -284,6 +296,9 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_upload_boost_recent_docs = upload_boost.get("recent_docs", 3)
         c.rag_upload_boost_weight = upload_boost.get("weight", 4.0)
         c.rag_upload_boost_max_chunks = upload_boost.get("max_chunks", 12)
+        metadata_boost = rag.get("metadata_boost", {}) or {}
+        c.rag_metadata_boost_enabled = bool(metadata_boost.get("enabled", True))
+        c.rag_metadata_boost_weight = metadata_boost.get("weight", 0.75)
         c.rag_rerank_enabled = rag.get("rerank_enabled", False)
         c.rag_reranker_provider = rag.get("reranker_provider", "none")
         c.rag_reranker_model_path = rag.get("reranker_model_path", "")
@@ -299,6 +314,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     if memory := data.get("memory"):
         c.short_term_max_turns = memory.get("short_term_max_turns", 10)
         c.long_term_top_k = memory.get("long_term_top_k", 3)
+        c.memory_embedding_enabled = bool(memory.get("embedding_enabled", False))
         cons = memory.get("consolidation", {})
         c.memory_consolidation_similarity = cons.get("similarity_threshold", 0.80)
         c.memory_consolidation_dedup = cons.get("dedup_threshold", 0.95)
@@ -334,6 +350,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.embedding_model_path = os.environ.get("AGI_EMBEDDING_MODEL_PATH", c.embedding_model_path)
     c.embedding_device = os.environ.get("AGI_EMBEDDING_DEVICE", c.embedding_device)
     c.embedding_batch_size = _env_int("AGI_EMBEDDING_BATCH_SIZE", c.embedding_batch_size)
+    c.embedding_dim = _env_int("AGI_EMBEDDING_DIM", c.embedding_dim)
 
     c.milvus_host = os.environ.get("AGI_MILVUS_HOST", c.milvus_host)
     c.milvus_port = _env_int("AGI_MILVUS_PORT", c.milvus_port)
@@ -357,6 +374,9 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.rag_rewrite_enabled = _env_bool("AGI_RAG_REWRITE_ENABLED", c.rag_rewrite_enabled)
     c.rag_rewrite_num_queries = _env_int("AGI_RAG_REWRITE_NUM_QUERIES", c.rag_rewrite_num_queries)
     c.rag_rewrite_timeout_ms = _env_int("AGI_RAG_REWRITE_TIMEOUT_MS", c.rag_rewrite_timeout_ms)
+    c.rag_query_variants_enabled = _env_bool("AGI_RAG_QUERY_VARIANTS_ENABLED", c.rag_query_variants_enabled)
+    c.rag_query_variants_max = _env_int("AGI_RAG_QUERY_VARIANTS_MAX", c.rag_query_variants_max)
+    c.rag_query_routes_enabled = _env_bool("AGI_RAG_QUERY_ROUTES_ENABLED", c.rag_query_routes_enabled)
     c.rag_search_timeout_ms = _env_int("AGI_RAG_SEARCH_TIMEOUT_MS", c.rag_search_timeout_ms)
     c.kg_search_timeout_ms = _env_int("AGI_KG_SEARCH_TIMEOUT_MS", c.kg_search_timeout_ms)
     c.rag_generation_timeout_ms = _env_int("AGI_RAG_GENERATION_TIMEOUT_MS", c.rag_generation_timeout_ms)
@@ -375,6 +395,13 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
             c.rag_upload_boost_weight = float(upload_weight)
         except ValueError:
             logger.warning("忽略无效浮点环境变量 AGI_RAG_UPLOAD_BOOST_WEIGHT=%r", upload_weight)
+    c.rag_metadata_boost_enabled = _env_bool("AGI_RAG_METADATA_BOOST_ENABLED", c.rag_metadata_boost_enabled)
+    metadata_weight = os.environ.get("AGI_RAG_METADATA_BOOST_WEIGHT")
+    if metadata_weight is not None:
+        try:
+            c.rag_metadata_boost_weight = float(metadata_weight)
+        except ValueError:
+            logger.warning("忽略无效浮点环境变量 AGI_RAG_METADATA_BOOST_WEIGHT=%r", metadata_weight)
     c.rag_rerank_enabled = _env_bool("AGI_RAG_RERANK_ENABLED", c.rag_rerank_enabled)
     c.rag_reranker_provider = os.environ.get("AGI_RAG_RERANKER_PROVIDER", c.rag_reranker_provider)
     c.rag_reranker_model_path = os.environ.get("AGI_RAG_RERANKER_MODEL_PATH", c.rag_reranker_model_path)
@@ -387,6 +414,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         "AGI_RAG_RERANKER_INPUT_NEIGHBOR_WINDOW",
         c.rag_reranker_input_neighbor_window,
     )
+    c.memory_embedding_enabled = _env_bool("AGI_MEMORY_EMBEDDING_ENABLED", c.memory_embedding_enabled)
 
     if c.rrf_constant_k <= 0:
         c.rrf_constant_k = 60
@@ -437,6 +465,8 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_rewrite_num_queries = 3
     if c.rag_rewrite_timeout_ms <= 0:
         c.rag_rewrite_timeout_ms = 3000
+    if c.rag_query_variants_max <= 0:
+        c.rag_query_variants_max = 3
     if c.rag_search_timeout_ms <= 0:
         c.rag_search_timeout_ms = 12000
     if c.rag_generation_timeout_ms <= 0:
@@ -451,8 +481,12 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_upload_boost_weight = 4.0
     if c.rag_upload_boost_max_chunks <= 0:
         c.rag_upload_boost_max_chunks = 12
+    if c.rag_metadata_boost_weight <= 0:
+        c.rag_metadata_boost_weight = 0.75
     if c.embedding_batch_size <= 0:
         c.embedding_batch_size = 8
+    if c.embedding_dim < 0:
+        c.embedding_dim = 0
     c.embedding_provider = (c.embedding_provider or "").strip().lower()
     if not c.embedding_provider:
         c.embedding_provider = "api" if _has_real_secret(c.embedding_api_key) else "mock"

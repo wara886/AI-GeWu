@@ -62,14 +62,16 @@ class BM25Retriever:
             if scores[idx] <= 0:
                 continue
             chunk = self._chunks[idx]
-            results.append({
+            row = {
                 "chunk_id": chunk["chunk_id"],
                 "doc_id": chunk["doc_id"],
                 "text": chunk["text"],
                 "source": chunk.get("source", ""),
                 "score": float(scores[idx]),
                 "rank": rank + 1,
-            })
+            }
+            _copy_optional_metadata(chunk, row)
+            results.append(row)
 
         return results
 
@@ -100,7 +102,24 @@ class BM25Retriever:
             retriever.save(path)
             return retriever
         return BM25Retriever(
-            chunks=stored_chunks,
-            chunk_id_to_idx=stored_mapping,
+            chunks=chunks,
+            chunk_id_to_idx=chunk_id_to_idx,
             bm25_index=bm25_index,
         )
+
+
+def _copy_optional_metadata(chunk: Dict, row: Dict) -> None:
+    for field_name in (
+        "title",
+        "source_path",
+        "source_url",
+        "language",
+        "domain",
+        "parent_content",
+        "parent_chunk_idx",
+        "section_title_path",
+        "section_heading",
+        "metadata",
+    ):
+        if field_name in chunk:
+            row[field_name] = chunk[field_name]

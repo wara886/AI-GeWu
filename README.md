@@ -79,6 +79,37 @@ Natural-language flow:
 | `apps/python-agent/internal/llm` | LLM client abstraction. |
 | `benchmarks/rag-benchmark/scripts` | Corpus processing, indexing, retrieval evaluation, generation evaluation, and error analysis. |
 
+## Go Platform Alignment
+
+This repository tracks the Python-first public implementation. The Go workspace remains the fuller
+product shell, with authentication middleware, richer document-library APIs, memory governance,
+HTTP middleware, cancelable runtime flows, and sandbox adapters. The Python agent is being aligned
+incrementally where the capability improves the public demo/runtime without changing the repo scope.
+
+Current alignment status:
+
+| Area | Python status | Go parity |
+|---|---|---|
+| Chat / RAG / tool routing | Implemented with explicit mode controls and ReAct/tool paths. | Mostly aligned |
+| RAG ingestion and retrieval | PostgreSQL + Elasticsearch + Milvus + Neo4j optional paths, upload boost, metadata boost, rerank hooks. | Mostly aligned |
+| Streaming UX | SSE wrapper around synchronous runtime, staged status, post fallback. | Partial |
+| Cancel flow | `/api/chat/cancel` and frontend stop button are available. | Aligned for basic cancellation |
+| Mode conflict UX | Knowledge-base and tool selections are mutually exclusive in the frontend to avoid accidental misrouting. | Python-specific guard |
+| Auth / multi-user isolation | Not included; runtime uses `default_user`. | Missing |
+| Document library detail APIs | Upload/list/delete are implemented; create/detail/re-ingest library APIs remain limited. | Partial |
+| Memory governance | Short-term, long-term, preference, and prompt-context assembly are present; quarantine/audit APIs are not. | Partial |
+| Sandbox isolation | Tool abstraction exists; Docker/local/mock sandbox parity is not yet ported. | Missing |
+| HTTP middleware hardening | FastAPI basics plus CORS; Go request-id/access-log/recover/auth stack is not ported. | Partial |
+
+Alignment plan:
+
+1. P0 user-flow parity: keep chat, upload, RAG, tool mode, cancel, and mode conflict behavior stable.
+2. P1 document-library parity: add document create/detail/re-ingest endpoints and UI affordances.
+3. P1 memory governance: expose quarantined/superseded memory views and repair actions.
+4. P2 auth boundary: add optional local auth and user-scoped memory/document ownership.
+5. P2 sandbox parity: port safe command validation and Docker/local/mock execution backends.
+6. P3 streaming parity: emit real route, source, tool, observation, and final events from runtime internals.
+
 ## Current Benchmark Truth
 
 The benchmark uses real official/open-source technical documents. v1 is retained as a strict
@@ -104,11 +135,32 @@ The current formal baseline must not be described as `NDCG@10=0.86` or `0.87`. T
 baseline is `Weighted Hybrid RRF NDCG@10=0.4338` with best params
 `dense_weight=1.0`, `bm25_weight=0.3`, `rrf_k=20`, `fetch_multiplier=5`.
 
-Latest retrieval-only experiment:
+Latest retrieval-only experiments:
 
 | Experiment | Best retriever | NDCG@10 | Recall@10 | Note |
 |---|---|---:|---:|---|
+| v2.1 | Weighted Hybrid + BGE reranker | 0.5901 | 0.5009 | Retrieval-only, provisional generation/RAGAS was run separately |
 | v2.2 | Weighted Hybrid + doc-window + BGE reranker | 0.6120 | 0.5275 | Retrieval-only, generation not rerun |
+| v2.3 | Candidate grid best: Weighted Hybrid + doc-window + BGE reranker | 0.6163 | 0.5310 | Retrieval-only, generation/RAGAS not rerun |
+| v2.4 | Deterministic variants/routes no-rerank check | 0.4383 best plain weighted hybrid; routes path 0.2665 | 0.3858 best plain weighted hybrid; routes path 0.2649 | Routes were evaluated and should not be a default strategy |
+| v2.5 | Weighted Hybrid + doc-window + fused BGE reranker | 0.6420 | 0.5678 | Retrieval-only, reranker score fused with candidate score; generation/RAGAS not rerun |
+
+Metric interpretation:
+
+| Metric | Meaning | Current v2.5 reading |
+|---|---|---|
+| Hit@10 | Top 10 contains at least one relevant chunk. | 0.9400, so most queries find some evidence. |
+| Recall@10 | Share of all graded relevant chunks recovered in top 10. | 0.5678, so evidence coverage remains the main gap. |
+| NDCG@10 | Ranking quality with graded relevance and position discount. | 0.6420, improved but not close to 0.86. |
+
+The current bottleneck is split between final ranking and candidate acquisition. v2.5 shows that
+pure cross-encoder reranker sorting leaves useful retrieval signal on the table; blending
+`z(reranker_score) + 0.4 * z(candidate_score)` improves strict NDCG@10 from 0.6163 to 0.6420.
+Low-ceiling failures are still concentrated in procedural, document-origin, and English-document
+queries. v2.4 shows that broad deterministic query routes add too much noise, so they stay behind
+explicit config. The next benchmark work should focus on formal fusion-grid tuning, heading-aware
+parent chunks, stricter API-symbol/path recall, and low-ceiling label review before claiming higher
+NDCG/Recall levels.
 
 ## Run The Python Agent
 

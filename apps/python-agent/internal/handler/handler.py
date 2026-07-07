@@ -2,11 +2,14 @@
 import logging
 import os
 import asyncio
+import json
+import time
 from io import BytesIO
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -35,6 +38,10 @@ class ChatRequest(BaseModel):
 
 class RAGQueryRequest(BaseModel):
     question: str = Field(..., min_length=1)
+
+
+class DocumentDeleteRequest(BaseModel):
+    doc_id: str = Field(..., min_length=1)
 
 
 class MCPParam(BaseModel):
@@ -98,6 +105,72 @@ def _response_to_dict(resp: Response) -> Dict[str, Any]:
     }
 
 
+def _sse_event(event: str, data: Dict[str, Any]) -> str:
+    payload = json.dumps(data, ensure_ascii=False)
+    return f"event: {event}\ndata: {payload}\n\n"
+
+
+def _chunk_text(text: str, size: int = 36) -> List[str]:
+    if not text:
+        return []
+    step = max(1, int(size))
+    return [text[i:i + step] for i in range(0, len(text), step)]
+
+
+def _rag_results_payload(results: List[dict]) -> List[dict]:
+    return [
+        {
+            "content": r.get("content", ""),
+            "score": r.get("score", 0),
+            "source": r.get("source", "unknown"),
+            "external_chunk_id": r.get("external_chunk_id", ""),
+            "doc_id": r.get("doc_id", ""),
+            "title": r.get("title", ""),
+            "source_path": r.get("source_path", ""),
+            "source_url": r.get("source_url", ""),
+            "language": r.get("language", ""),
+            "domain": r.get("domain", ""),
+        }
+        for r in results
+    ]
+
+
+def _rag_context_preview(results: List[dict], max_chars: int = 560) -> str:
+    if not results:
+        return ""
+    lines = []
+    used = 0
+    for item in results[:3]:
+        title = item.get("title") or item.get("source_path") or item.get("external_chunk_id") or "知识片段"
+        content = (item.get("content") or item.get("parent_content") or "").strip().replace("\n", " ")
+        line = f"{title}: {content[:180]}"
+        if used + len(line) > max_chars:
+            break
+        lines.append(line)
+        used += len(line)
+    return "\n".join(lines)
+
+
+def _stream_stage_plan(req: ChatRequest) -> List[Dict[str, str]]:
+    if req.selected_tools:
+        return [
+            {"stage": "route", "message": "正在匹配工具并准备执行..."},
+            {"stage": "tool", "message": "正在执行工具并等待结果..."},
+            {"stage": "compose", "message": "正在整理工具结果..."},
+        ]
+    if req.use_rag:
+        return [
+            {"stage": "route", "message": "正在进入知识库模式..."},
+            {"stage": "retrieve", "message": "正在检索 Milvus / Elasticsearch / Neo4j..."},
+            {"stage": "compose", "message": "正在融合候选并构造上下文..."},
+            {"stage": "generate", "message": "正在基于上下文生成答案..."},
+        ]
+    return [
+        {"stage": "route", "message": "正在进入直接对话模式..."},
+        {"stage": "generate", "message": "正在调用模型生成回答..."},
+    ]
+
+
 # ─── 路由组装 ───────────────────────────────────────────────────────────────
 
 def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> FastAPI:
@@ -140,6 +213,69 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             logger.error("聊天接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
+    @app.post("/api/chat/cancel")
+    async def chat_cancel():
+        try:
+            agent.cancel()
+            return {"ok": True, "success": True, "message": "已发送取消信号"}
+        except Exception as e:
+            logger.error("取消聊天失败: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/chat/stream")
+    async def chat_stream(req: ChatRequest):
+        async def event_generator():
+            started = time.monotonic()
+            yield _sse_event("stage", {"stage": "received", "message": "已收到请求"})
+            opts = ChatOptions(
+                use_rag=req.use_rag,
+                selected_tools=req.selected_tools,
+                explicit=req.explicit,
+            )
+            task = asyncio.create_task(asyncio.to_thread(agent.process_with_options, req.message, opts))
+            stages = _stream_stage_plan(req)
+            stage_idx = 0
+
+            while not task.done():
+                if stage_idx < len(stages):
+                    yield _sse_event("stage", stages[stage_idx])
+                    stage_idx += 1
+                    await asyncio.sleep(0.5)
+                else:
+                    elapsed_ms = int((time.monotonic() - started) * 1000)
+                    yield _sse_event("heartbeat", {
+                        "stage": "working",
+                        "message": "仍在处理，请稍候...",
+                        "elapsed_ms": elapsed_ms,
+                    })
+                    await asyncio.sleep(2.0)
+
+            try:
+                resp = await task
+            except Exception as e:
+                logger.error("流式聊天接口错误: %s", e)
+                yield _sse_event("error", {"message": str(e)})
+                yield _sse_event("done", {"success": False})
+                return
+
+            data = _response_to_dict(resp)
+            yield _sse_event("stage", {"stage": "answer", "message": "正在输出回答..."})
+            for chunk in _chunk_text(data.get("answer", "")):
+                yield _sse_event("delta", {"text": chunk})
+                await asyncio.sleep(0.005)
+            yield _sse_event("final", data)
+            yield _sse_event("done", {"success": True})
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     @app.post("/api/upload")
     async def upload(file: UploadFile = File(...)):
         try:
@@ -147,12 +283,62 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             text = extract_text_from_file(file, content)
             if not text.strip():
                 return {"chunk_count": 0, "success": False, "message": "文件内容为空"}
-            chunk_count = await asyncio.to_thread(agent.rag_ingest, text)
-            return {"chunk_count": chunk_count, "success": True}
+            filename = file.filename or "Uploaded Document"
+            chunk_count = await asyncio.to_thread(
+                agent.rag_ingest,
+                text,
+                title=filename,
+                source_path="upload",
+            )
+            if chunk_count <= 0:
+                return {
+                    "chunk_count": 0,
+                    "doc_id": "",
+                    "title": filename,
+                    "success": False,
+                    "message": "上传未写入知识库，请确认 PostgreSQL/Elasticsearch 服务已启动",
+                }
+            docs = inf.list_uploaded_documents(limit=1)
+            latest_doc = docs[0] if docs else {}
+            return {
+                "chunk_count": chunk_count,
+                "doc_id": latest_doc.get("doc_id", ""),
+                "title": filename,
+                "success": True,
+            }
         except HTTPException:
             raise
         except Exception as e:
             logger.error("上传接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/documents")
+    async def documents(limit: int = 50):
+        try:
+            return {
+                "documents": inf.list_uploaded_documents(limit=limit),
+                "success": True,
+            }
+        except Exception as e:
+            logger.error("文档列表接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.delete("/api/documents/{doc_id}")
+    async def delete_document(doc_id: str):
+        try:
+            deleted = await asyncio.to_thread(inf.delete_uploaded_document, doc_id)
+            return {"deleted_chunks": deleted, "success": True}
+        except Exception as e:
+            logger.error("文档删除接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/documents/delete")
+    async def delete_document_post(req: DocumentDeleteRequest):
+        try:
+            deleted = await asyncio.to_thread(inf.delete_uploaded_document, req.doc_id)
+            return {"deleted_chunks": deleted, "success": True}
+        except Exception as e:
+            logger.error("文档删除接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/rag/query")
@@ -161,21 +347,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             answer, results = await asyncio.to_thread(agent.rag_query, req.question)
             return {
                 "answer": answer,
-                "results": [
-                    {
-                        "content": r["content"],
-                        "score": r["score"],
-                        "source": r.get("source", "unknown"),
-                        "external_chunk_id": r.get("external_chunk_id", ""),
-                        "doc_id": r.get("doc_id", ""),
-                        "title": r.get("title", ""),
-                        "source_path": r.get("source_path", ""),
-                        "source_url": r.get("source_url", ""),
-                        "language": r.get("language", ""),
-                        "domain": r.get("domain", ""),
-                    }
-                    for r in results
-                ],
+                "results": _rag_results_payload(results),
                 "success": True,
             }
         except HTTPException:
@@ -217,14 +389,19 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "embedding": cfg.embedding_model,
             "llm_provider": cfg.llm_provider,
             "embedding_provider": cfg.embedding_provider,
+            "embedding_api_dim": cfg.embedding_dim,
             "embedding_dim": cfg.rag_milvus_dim,
             "rag_rewrite_enabled": cfg.rag_rewrite_enabled,
             "rag_rewrite_timeout_ms": cfg.rag_rewrite_timeout_ms,
+            "rag_query_variants_enabled": cfg.rag_query_variants_enabled,
+            "rag_query_routes_enabled": cfg.rag_query_routes_enabled,
             "rag_search_timeout_ms": cfg.rag_search_timeout_ms,
             "kg_search_timeout_ms": cfg.kg_search_timeout_ms,
             "rag_generation_timeout_ms": cfg.rag_generation_timeout_ms,
             "rag_parallel_search_enabled": cfg.rag_parallel_search_enabled,
             "rag_upload_boost_enabled": cfg.rag_upload_boost_enabled,
+            "rag_metadata_boost_enabled": cfg.rag_metadata_boost_enabled,
+            "rag_metadata_boost_weight": cfg.rag_metadata_boost_weight,
             "rag_reranker_provider": cfg.rag_reranker_provider,
             "neo4j_enabled": cfg.neo4j_enabled,
         }

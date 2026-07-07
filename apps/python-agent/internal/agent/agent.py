@@ -11,7 +11,17 @@ from config.config import APIConfig
 from internal.infra.infra import Infrastructure
 from internal.llm.llm import Client as LLMClient, Message
 from internal.memory.memory import LongTerm, Preference, ShortTerm
+from internal.promptctx.promptctx import (
+    ContextQuery,
+    PlannerSnapshot,
+    StepObservation,
+    TaskMemBuffer,
+    ToolCallTrace,
+    ToolStateTracker,
+    build_default_assembler,
+)
 from internal.rag.rag import Engine as RAGEngine
+from internal.runtime.runtime import RuntimePhase, RuntimeState
 from internal.tools.tools import Tool, ToolExecutor, default_tools, new_mcp_tool
 
 logger = logging.getLogger(__name__)
@@ -74,6 +84,20 @@ _TOOL_TRIGGERS = [
 ]
 
 _DIRECT_TOOL_NAMES = {"get_time", "get_weather", "search_web"}
+_MEMORY_WRITE_MARKERS = (
+    "记住",
+    "帮我记",
+    "请记",
+    "以后",
+    "我的偏好",
+    "我偏好",
+    "我喜欢",
+    "我爱",
+    "我叫",
+    "我是",
+    "我的名字",
+)
+_QUESTION_MARKERS = ("?", "？", "什么", "多少", "哪", "吗", "如何", "怎么", "为什么")
 _IDENTITY_PREFERENCE_KEYS = {
     "AI名称",
     "AI模型类型",
@@ -90,7 +114,32 @@ _IDENTITY_PREFERENCE_KEYS = {
     "支持上传的文件类型",
     "实时显示时间功能",
     "联网搜索",
+    "搜索主题",
+    "搜索关键词",
+    "不查看历史记忆",
 }
+_IDENTITY_QUERY_MARKERS = (
+    "你是谁",
+    "你是啥",
+    "你是什么",
+    "你叫什么",
+    "是不是mock",
+    "是不是 mock",
+    "是mock吗",
+    "是 mock 吗",
+)
+_IDENTITY_MODEL_MARKERS = (
+    "当前模型",
+    "调用的是哪个模型",
+    "用的是哪个模型",
+    "用的什么模型",
+    "现在调用的是哪个模型",
+    "你用的是",
+    "你调用的是",
+    "你现在是",
+    "provider",
+    "模型配置",
+)
 
 
 class UnifiedAgent:
@@ -107,11 +156,23 @@ class UnifiedAgent:
         self.max_retries = cfg.max_retries
         self._cancel_event = threading.Event()
         self._memory_lock = threading.Lock()
+        self._runtime_lock = threading.RLock()
+        self._runtime_state: Optional[RuntimeState] = None
+        self._task_mem = TaskMemBuffer(max_items=20)
+        self._tool_tracker = ToolStateTracker(max_items=10)
 
         self.ltm.set_embed_fn(self.llm.embed)
         self.ltm.set_query_embed_fn(lambda text: self.llm.embed(text, purpose="query"))
         self.rag.set_generate_fn(self._llm_generate)
         self.ltm.load_from_storage()
+        self._context_assembler = build_default_assembler(
+            preference_provider=lambda _user_id: self._profile_preferences(),
+            recall_fn=lambda text, top_k: self.ltm.recall_lexical(text, top_k),
+            tool_provider=lambda: self.tool_executor._tool_map,
+            planner_provider=self._planner_snapshot,
+            task_mem=self._task_mem,
+            tool_tracker=self._tool_tracker,
+        )
 
         logger.info("✅ UnifiedAgent 初始化完成")
 
@@ -130,68 +191,106 @@ class UnifiedAgent:
     def process_with_options(self, query: str, opts: ChatOptions) -> Response:
         self._reset_cancel()
         resp = Response(query=query)
+        runtime = self._start_runtime(query)
         self.stm.add("user", query)
         self.inf.save_chat_history("user", query)
 
         # 偏好提取统一在异步线程做（避免主线程阻塞 + 重复提取）
         self._async_update_memory(query, resp)
 
-        mem_prefix = self._build_memory_system_prefix(query)
         hist_msgs = self._build_history_messages(query)
 
         if self._cancel_event.is_set():
             resp.interrupted = True
             resp.answer = "[已中断] 请求在开始前被取消"
+            runtime.interrupt()
+            resp.task = runtime.snapshot()
             return resp
 
-        if opts.explicit:
-            if opts.selected_tools:
-                filtered = self._filter_tools(opts.selected_tools)
-                if self._need_react_from_tools(filtered):
-                    resp.mode = "react"
-                    resp.answer, resp.steps, resp.task = self._run_react_with_tools(query, filtered, mem_prefix, hist_msgs)
-                else:
+        try:
+            if opts.explicit:
+                if opts.selected_tools:
+                    filtered = self._filter_tools(opts.selected_tools)
+                    if self._need_react_from_tools(filtered):
+                        resp.mode = "react"
+                        self._activate_runtime(runtime, resp.mode)
+                        mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                        resp.answer, resp.steps, resp.task = self._run_react_with_tools(query, filtered, mem_prefix, hist_msgs)
+                    else:
+                        resp.mode = "tool"
+                        self._activate_runtime(runtime, resp.mode)
+                        mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                        resp.answer, resp.tool_call = self._run_tool_from_set(query, filtered, mem_prefix, hist_msgs)
+                elif self._need_direct_tool(query):
                     resp.mode = "tool"
-                    resp.answer, resp.tool_call = self._run_tool_from_set(query, filtered, mem_prefix, hist_msgs)
-            elif opts.use_rag and self.rag.loaded:
-                resp.mode = "rag"
-                resp.answer, resp.search_results = self.rag.query(query)
-            elif self._need_direct_tool(query):
-                resp.mode = "tool"
-                resp.answer, resp.tool_call = self._run_tool_from_set(
-                    query,
-                    self._direct_tools_map(),
-                    mem_prefix,
-                    hist_msgs,
-                )
+                    self._activate_runtime(runtime, resp.mode)
+                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    resp.answer, resp.tool_call = self._run_tool_from_set(
+                        query,
+                        self._direct_tools_map(),
+                        mem_prefix,
+                        hist_msgs,
+                    )
+                elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
+                    resp.mode = "rag"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.search_results = self.rag.query(query)
+                elif self._is_identity_question(query):
+                    resp.mode = "chat"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer = self._identity_answer()
+                else:
+                    resp.mode = "chat"
+                    self._activate_runtime(runtime, resp.mode)
+                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    resp.answer = self._chat_response(mem_prefix, hist_msgs)
             else:
-                resp.mode = "chat"
-                resp.answer = self._chat_response(mem_prefix, hist_msgs)
-        else:
-            if self._need_react(query):
-                resp.mode = "react"
-                resp.answer, resp.steps, resp.task = self._run_react_with_tools(query, self.tool_executor._tool_map, mem_prefix, hist_msgs)
-            elif self._need_tool(query):
-                resp.mode = "tool"
-                resp.answer, resp.tool_call = self._run_tool_from_set(query, self.tool_executor._tool_map, mem_prefix, hist_msgs)
-            elif self._need_rag(query):
-                resp.mode = "rag"
-                resp.answer, resp.search_results = self.rag.query(query)
-            else:
-                resp.mode = "chat"
-                resp.answer = self._chat_response(mem_prefix, hist_msgs)
+                if self._need_react(query):
+                    resp.mode = "react"
+                    self._activate_runtime(runtime, resp.mode)
+                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    resp.answer, resp.steps, resp.task = self._run_react_with_tools(query, self.tool_executor._tool_map, mem_prefix, hist_msgs)
+                elif self._need_tool(query):
+                    resp.mode = "tool"
+                    self._activate_runtime(runtime, resp.mode)
+                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    resp.answer, resp.tool_call = self._run_tool_from_set(query, self.tool_executor._tool_map, mem_prefix, hist_msgs)
+                elif self._need_rag(query):
+                    resp.mode = "rag"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.search_results = self.rag.query(query)
+                elif self._is_identity_question(query):
+                    resp.mode = "chat"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer = self._identity_answer()
+                else:
+                    resp.mode = "chat"
+                    self._activate_runtime(runtime, resp.mode)
+                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    resp.answer = self._chat_response(mem_prefix, hist_msgs)
+        except Exception as e:
+            runtime.fail(str(e))
+            resp.task = runtime.snapshot()
+            raise
 
         if self._cancel_event.is_set():
             resp.interrupted = True
+            runtime.interrupt()
+        elif runtime.status.value not in {"failed", "interrupted"}:
+            runtime.complete()
 
         self.stm.add("assistant", resp.answer)
         self.inf.save_chat_history("assistant", resp.answer)
         threading.Thread(target=self._maybe_consolidate_memory, daemon=True).start()
 
         self.inf.publish_event("agent.chat", json.dumps({"query": query, "mode": resp.mode}, ensure_ascii=False))
+        if isinstance(resp.task, dict):
+            resp.task.setdefault("runtime", runtime.snapshot())
+        else:
+            resp.task = runtime.snapshot()
         resp.short_term_count = self.stm.count()
         resp.long_term_count = len(self.ltm.items)
-        resp.preferences = self.preference.get_all()
+        resp.preferences = self._profile_preferences()
         return resp
 
     def route(self, user_input: str, use_rag: bool = False) -> str:
@@ -206,8 +305,8 @@ class UnifiedAgent:
     def register_mcp_tool(self, name: str, description: str, params: List[Dict[str, str]], func):
         self.add_tool(new_mcp_tool(name, description, params, func))
 
-    def rag_ingest(self, document: str) -> int:
-        return self.rag.ingest(document)
+    def rag_ingest(self, document: str, *, title: str = "Uploaded Document", source_path: str = "upload") -> int:
+        return self.rag.ingest(document, title=title, source_path=source_path)
 
     def rag_query(self, question: str) -> tuple:
         return self.rag.query(question)
@@ -223,10 +322,65 @@ class UnifiedAgent:
         }
         if prefs:
             parts.append(f"用户偏好: {json.dumps(prefs, ensure_ascii=False)}")
-        memories = self.ltm.recall(query, self.cfg.long_term_top_k) if query else []
+        memories = self.ltm.recall_lexical(query, self.cfg.long_term_top_k) if query else []
         if memories:
             parts.append("相关记忆:\n" + "\n".join(f"- {m.content}" for m in memories))
         return "\n".join(parts)
+
+    def _assemble_runtime_context_prefix(self, query: str, mode: str, task_id: str = "") -> str:
+        assembler = getattr(self, "_context_assembler", None)
+        if not assembler:
+            return self._build_memory_system_prefix(query)
+        rendered = assembler.assemble(
+            ContextQuery(
+                text=query,
+                mode=mode,
+                task_id=task_id,
+                user_id="default_user",
+            )
+        ).render()
+        return rendered or self._build_memory_system_prefix(query)
+
+    def _profile_preferences(self) -> Dict[str, str]:
+        return {
+            key: value
+            for key, value in self.preference.get_all().items()
+            if key not in _IDENTITY_PREFERENCE_KEYS
+        }
+
+    def _start_runtime(self, query: str) -> RuntimeState:
+        runtime = RuntimeState(task_id=f"task_{int(time.time() * 1000)}", query=query)
+        if not hasattr(self, "_runtime_lock"):
+            self._runtime_lock = threading.RLock()
+        if not hasattr(self, "_task_mem"):
+            self._task_mem = TaskMemBuffer(max_items=20)
+        if not hasattr(self, "_tool_tracker"):
+            self._tool_tracker = ToolStateTracker(max_items=10)
+        with self._runtime_lock:
+            self._runtime_state = runtime
+            self._task_mem.reset()
+        return runtime
+
+    def _activate_runtime(self, runtime: RuntimeState, mode: str):
+        if runtime.status.value == "created":
+            runtime.start(mode)
+        else:
+            runtime.mode = mode
+
+    def _planner_snapshot(self) -> Optional[PlannerSnapshot]:
+        with self._runtime_lock:
+            runtime = self._runtime_state
+        if not runtime:
+            return None
+        return PlannerSnapshot(
+            task_id=runtime.task_id,
+            query=runtime.query,
+            status=runtime.status.value,
+            phase=runtime.phase.value,
+            total_steps=runtime.total_steps,
+            current_step=runtime.current_step,
+            interrupted_at=runtime.interrupted_at,
+        )
 
     def _build_history_messages(self, query: str) -> List[Message]:
         msgs = [Message(role=m["role"], content=m["content"]) for m in self.stm.get()]
@@ -249,6 +403,18 @@ class UnifiedAgent:
             "必须依据当前运行模型配置回答；不要使用用户偏好、长期记忆或历史对话中的模型名称覆盖当前身份。"
         )
 
+    def _identity_answer(self) -> str:
+        provider = getattr(self.cfg, "llm_provider", "") or "unknown"
+        model = getattr(self.cfg, "llm_model", "") or "unknown"
+        embedding_provider = getattr(self.cfg, "embedding_provider", "") or "unknown"
+        embedding_model = getattr(self.cfg, "embedding_model", "") or "unknown"
+        return (
+            "我是 AGI-saber Agent 助手，负责知识库问答、工具调用、记忆增强和 Agent 执行流程演示。"
+            f"当前底层对话模型是 {model}（provider={provider}），"
+            f"embedding 使用 {embedding_model}（provider={embedding_provider}）。"
+            "我不是 mock；mock 只会在缺少真实模型配置时作为降级。"
+        )
+
     # ── 路由判断 ────────────────────────────────────────────────────────────
 
     def _need_tool(self, query: str) -> bool:
@@ -260,7 +426,25 @@ class UnifiedAgent:
         return tool_name in _DIRECT_TOOL_NAMES
 
     def _need_rag(self, query: str) -> bool:
-        return self.rag.loaded and not self._need_tool(query) and not self._need_react(query)
+        return (
+            self.rag.loaded
+            and not self._is_identity_question(query)
+            and not self._need_tool(query)
+            and not self._need_react(query)
+        )
+
+    def _is_identity_question(self, query: str) -> bool:
+        text = re.sub(r"\s+", " ", (query or "").strip().lower())
+        if not text:
+            return False
+        compact = text.replace(" ", "")
+        if any(marker in text or marker.replace(" ", "") in compact for marker in _IDENTITY_QUERY_MARKERS):
+            return True
+        if any(marker in text or marker.replace(" ", "") in compact for marker in _IDENTITY_MODEL_MARKERS):
+            return True
+        asks_self = any(marker in compact for marker in ("你", "当前", "现在", "正在", "调用"))
+        asks_model = any(marker in compact for marker in ("模型", "llm", "mock", "mimo", "deepseek", "provider"))
+        return asks_self and asks_model
 
     def _need_react(self, query: str) -> bool:
         q = query.lower()
@@ -314,7 +498,12 @@ class UnifiedAgent:
         if not tool_name:
             return self._chat_response(mem_prefix, hist_msgs), None
         params = self._parse_tool_params(tool_name, query)
-        result = self.tool_executor.call(tool_name, params)
+        structured = self.tool_executor.call_structured(tool_name, params)
+        result = structured.to_call_result()
+        self._record_tool_trace(tool_name, result)
+        runtime = getattr(self, "_runtime_state", None)
+        if runtime:
+            runtime.step(name=f"调用工具 {tool_name}", tool=tool_name)
         answer = result.content if result.success else f"工具调用失败: {result.error}"
         tool_call = {
             "tool_name": tool_name,
@@ -322,6 +511,11 @@ class UnifiedAgent:
             "tool_result": result.content,
             "success": result.success,
             "error": result.error,
+            "duration_ms": result.duration_ms,
+            "error_code": result.error_code,
+            "retryable": result.retryable,
+            "metadata": result.metadata or {},
+            "payload_json": structured.payload_json,
         }
         return answer, tool_call
 
@@ -336,14 +530,20 @@ class UnifiedAgent:
 
     def _run_react_with_tools(self, query: str, tools_map: Dict[str, Tool], mem_prefix: str, hist_msgs: List[Message]):
         steps: List[ReActStep] = []
-        task = {"task_id": f"task_{int(time.time())}", "query": query, "status": "running", "steps": []}
+        runtime = getattr(self, "_runtime_state", None)
+        task_id = runtime.task_id if runtime else f"task_{int(time.time())}"
+        task = {"task_id": task_id, "query": query, "status": "running", "steps": []}
         for _ in range(self.max_iterations):
             if self._cancel_event.is_set():
                 task["status"] = "interrupted"
+                if runtime:
+                    runtime.interrupt()
                 return "[已中断]", steps, task
             thought = self._generate_thought(query, steps, mem_prefix, tools_map)
             steps.append(ReActStep(type=StepType.THOUGHT, content=thought))
             if self._is_complete(thought):
+                if runtime:
+                    runtime.set_phase(RuntimePhase.GENERATING)
                 final_answer = self._generate_final_answer(query, steps, mem_prefix)
                 steps.append(ReActStep(type=StepType.FINAL_ANSWER, content=final_answer))
                 break
@@ -357,11 +557,24 @@ class UnifiedAgent:
                 break
             # 工具调用带重试
             result = self._call_tool_with_retry(tool_name, params)
+            if runtime:
+                runtime.step(name=action, tool=tool_name)
             steps.append(ReActStep(type=StepType.ACTION, content=action, tool=tool_name, params=params))
             steps.append(ReActStep(type=StepType.OBSERVATION, content=result.content if result.success else f"失败: {result.error}"))
+            self._task_mem.push(
+                StepObservation(
+                    step_id=len([s for s in steps if s.type == StepType.ACTION]),
+                    tool_name=tool_name,
+                    result=result.content,
+                    error=result.error or "",
+                    success=result.success,
+                )
+            )
             self._save_snapshot(task["task_id"], steps)
         else:
             # 达到最大迭代后强制总结
+            if runtime:
+                runtime.set_phase(RuntimePhase.GENERATING)
             final_answer = self._generate_final_answer(query, steps, mem_prefix)
             steps.append(ReActStep(type=StepType.FINAL_ANSWER, content=final_answer))
 
@@ -373,11 +586,27 @@ class UnifiedAgent:
     def _call_tool_with_retry(self, tool_name: str, params: Dict[str, str]):
         last = None
         for attempt in range(max(1, self.max_retries)):
-            last = self.tool_executor.call(tool_name, params)
+            structured = self.tool_executor.call_structured(tool_name, params)
+            last = structured.to_call_result()
+            self._record_tool_trace(tool_name, last)
             if last.success:
+                return last
+            if not last.retryable:
                 return last
             time.sleep(self.cfg.retry_delay_ms / 1000.0)
         return last
+
+    def _record_tool_trace(self, tool_name: str, result):
+        if not hasattr(self, "_tool_tracker"):
+            self._tool_tracker = ToolStateTracker(max_items=10)
+        summary = result.content if result.success else (result.error or "")
+        self._tool_tracker.record(
+            ToolCallTrace(
+                tool_name=tool_name,
+                success=result.success,
+                summary=summary,
+            )
+        )
 
     def _generate_thought(self, query: str, steps: List[ReActStep], mem_prefix: str, tools_map: Dict[str, Tool]) -> str:
         steps_str = "\n".join(f"{s.type}: {s.content}" for s in steps) or "（暂无）"
@@ -471,6 +700,9 @@ class UnifiedAgent:
 
     def _async_update_memory(self, user_input: str, resp: Response):
         """单一入口：抽偏好 + 写长期记忆。结果通过 resp.extracted_info 反馈。"""
+        if not self._should_write_memory(user_input):
+            return
+
         # 同步规则提取（用于即时反馈）
         from internal.llm.llm import _extract_rule_based
         with self._memory_lock:
@@ -490,6 +722,17 @@ class UnifiedAgent:
                 logger.warning("异步更新记忆失败: %s", e)
 
         threading.Thread(target=update, daemon=True).start()
+
+    def _should_write_memory(self, user_input: str) -> bool:
+        text = (user_input or "").strip()
+        if not text:
+            return False
+        if not any(marker in text for marker in _MEMORY_WRITE_MARKERS):
+            return False
+        has_explicit_remember = any(marker in text for marker in ("记住", "帮我记", "请记", "以后"))
+        if has_explicit_remember:
+            return True
+        return not any(marker in text for marker in _QUESTION_MARKERS)
 
     def _maybe_consolidate_memory(self):
         try:

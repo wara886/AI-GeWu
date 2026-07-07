@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "artifact_type": "retrieval-results",
+  "created_at": "2026-07-06T03:38:26.980909+00:00",
+  "artifact_path": "results/experiments/v2-4-p1-routes-no-rerank/retrieval_bge.json",
+  "artifact_sha256": "2823dafee2964900943561dd783dcb446013e577b46e02bb76a263efc425cf44",
+  "chunks_path": "data/chunks/chunks.jsonl",
+  "chunks_sha256": "03308dfe202e5ef8e69b3ac405163fe7d28e5ae21b693a78787d27d1bc432865",
+  "benchmark_version": "v2",
+  "queries_sha256": "0c3bf29cda6a4eab56e40abcdae825e3111d79bfe0016b2b51de67c02b21df4e",
+  "model": "bge",
+  "methods": [
+    "bm25",
+    "dense",
+    "hybrid",
+    "weighted_hybrid",
+    "weighted_hybrid_rewrite"
+  ],
+  "reranker": "none",
+  "rerank_top_n": null,
+  "rerank_input_mode": "raw",
+  "rerank_score_cache": null,
+  "rerank_cache_readonly": false,
+  "query_rewrite_enabled": false,
+  "query_rewrite_cache": null,
+  "query_variants_enabled": true,
+  "query_variants_count": 150,
+  "query_routes_enabled": true,
+  "query_expansions_count": 150,
+  "candidate_context_mode": "doc_window",
+  "candidate_neighbor_window": 3,
+  "candidate_max_n": 200
+}
