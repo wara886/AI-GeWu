@@ -18,6 +18,9 @@ class Item:
     content: str
     importance: float = 0.5
     embedding: Optional[List[float]] = None
+    id: int = 0
+    superseded: bool = False
+    supersedes: Optional[List[int]] = None
 
 
 class ShortTerm:
@@ -89,7 +92,17 @@ class LongTerm:
             rows = self.inf.load_long_term_items(self.user_id)
         except TypeError:
             rows = self.inf.load_long_term_items()
-        self.items = [Item(content=r.content, importance=r.importance, embedding=r.embedding) for r in rows]
+        self.items = [
+            Item(
+                id=getattr(r, "id", 0),
+                content=r.content,
+                importance=r.importance,
+                embedding=r.embedding,
+                superseded=bool(getattr(r, "superseded", False)),
+                supersedes=list(getattr(r, "supersedes", []) or []),
+            )
+            for r in rows
+        ]
         logger.info("✅ 从存储恢复了用户 %s 的 %d 条长期记忆", self.user_id, len(self.items))
 
     def add(self, content: str, importance: float = 0.5):
@@ -100,14 +113,23 @@ class LongTerm:
             except Exception as e:
                 logger.warning("⚠️  向量化失败: %s", e)
 
-        item = Item(content=content, importance=importance, embedding=embedding)
+        emb_json = json.dumps(embedding) if embedding else "null"
+        old_ids = self._conflicting_item_ids(content)
+        saved_id = -1
+        try:
+            saved_id = self.inf.save_long_term_item(content, importance, emb_json, self.user_id)
+        except TypeError:
+            saved_id = self.inf.save_long_term_item(content, importance, emb_json)
+        item = Item(content=content, importance=importance, embedding=embedding, id=saved_id if saved_id and saved_id > 0 else 0, supersedes=list(old_ids))
         self.items.append(item)
         self._items_since_last += 1
-        emb_json = json.dumps(embedding) if embedding else "null"
-        try:
-            self.inf.save_long_term_item(content, importance, emb_json, self.user_id)
-        except TypeError:
-            self.inf.save_long_term_item(content, importance, emb_json)
+        if old_ids:
+            self.mark_superseded(old_ids, item.id)
+            if hasattr(self.inf, "mark_long_term_superseded"):
+                try:
+                    self.inf.mark_long_term_superseded(old_ids, item.id, self.user_id)
+                except TypeError:
+                    self.inf.mark_long_term_superseded(old_ids, item.id)
 
     def recall(self, query: str, top_k: int = 3) -> List[Item]:
         if not self.items:
@@ -124,10 +146,12 @@ class LongTerm:
                 query_emb = None
 
         if not query_emb:
-            return self.items[:top_k]
+            return [item for item in self.items if not getattr(item, "superseded", False)][:top_k]
 
         scored: List[tuple] = []
         for item in self.items:
+            if getattr(item, "superseded", False):
+                continue
             if item.embedding:
                 sim = self._cosine_similarity(query_emb, item.embedding)
                 score = sim * 0.7 + item.importance * 0.3
@@ -143,6 +167,8 @@ class LongTerm:
             return []
         scored: List[tuple] = []
         for item in self.items:
+            if getattr(item, "superseded", False):
+                continue
             item_tokens = set(_tokenize_zh(item.content or ""))
             if not item_tokens:
                 continue
@@ -205,6 +231,34 @@ class LongTerm:
         self.items = [item for item in self.items if item.importance >= self.cfg.memory_consolidation_min_import]
         logger.info("✅ 记忆合并完成，剩余 %d 条", len(self.items))
 
+    def mark_superseded(self, old_ids: List[int], new_id: int = 0) -> List[int]:
+        marked: List[int] = []
+        old_set = {int(item_id) for item_id in old_ids if item_id}
+        for item in self.items:
+            if item.id in old_set and not item.superseded:
+                item.superseded = True
+                marked.append(item.id)
+            if new_id and item.id == new_id:
+                existing = list(item.supersedes or [])
+                for old_id in old_set:
+                    if old_id not in existing:
+                        existing.append(old_id)
+                item.supersedes = existing
+        return marked
+
+    def _conflicting_item_ids(self, content: str) -> List[int]:
+        category, value = _memory_fact_signature(content)
+        if not category or not value:
+            return []
+        old_ids = []
+        for item in self.items:
+            if getattr(item, "superseded", False) or not getattr(item, "id", 0):
+                continue
+            old_category, old_value = _memory_fact_signature(item.content)
+            if old_category == category and old_value and old_value != value:
+                old_ids.append(item.id)
+        return old_ids
+
     def _compute_similarity(self, a: str, b: str) -> float:
         """中英文 Jaccard 相似度。"""
         tokens_a = set(_tokenize_zh(a))
@@ -212,6 +266,22 @@ class LongTerm:
         if not tokens_a or not tokens_b:
             return 0.0
         return len(tokens_a & tokens_b) / len(tokens_a | tokens_b)
+
+
+def _memory_fact_signature(content: str) -> tuple[str, str]:
+    text = re.sub(r"\s+", "", str(content or ""))
+    if not text:
+        return "", ""
+    match = re.search(r"(?:我叫|我的名字是|姓名[:：=]?)([\w\u4e00-\u9fff]{1,30})", text)
+    if match:
+        return "identity:name", match.group(1)
+    match = re.search(r"(?:我(?:现在)?(?:喜欢|爱)|喜好[:：=]?)([^，。,.!?！？；;]{1,80})", text)
+    if match:
+        return "preference:like", match.group(1)
+    match = re.search(r"(?:我(?:现在)?不(?:喜欢|爱)|讨厌|不喜好)([^，。,.!?！？；;]{1,80})", text)
+    if match:
+        return "preference:like", "NOT:" + match.group(1)
+    return "", ""
 
 
 class Preference:

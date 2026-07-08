@@ -230,6 +230,8 @@ class LongTermRow:
     content: str
     importance: float
     embedding: Optional[List[float]] = None
+    superseded: bool = False
+    supersedes: Optional[List[int]] = None
 
 
 class Infrastructure:
@@ -321,6 +323,10 @@ class Infrastructure:
         rag_chunk_alters = [
             "ALTER TABLE chat_history ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default_user'",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default_user'",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS superseded BOOLEAN NOT NULL DEFAULT FALSE",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS superseded_by INT",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS superseded_at TIMESTAMP",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS supersedes JSONB",
             "CREATE INDEX IF NOT EXISTS chat_history_user_created_idx ON chat_history (user_id, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_id_idx ON long_term_memory (user_id, id)",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS external_chunk_id TEXT",
@@ -535,25 +541,67 @@ class Infrastructure:
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
-                    """SELECT id, content, importance, embedding
+                    """SELECT id, content, importance, embedding,
+                              COALESCE(superseded, FALSE) AS superseded,
+                              COALESCE(supersedes, '[]'::jsonb) AS supersedes
                        FROM long_term_memory
                        WHERE user_id = %s
+                         AND COALESCE(superseded, FALSE) = FALSE
                        ORDER BY id""",
                     (user_id or "default_user",),
                 )
                 rows = []
-                for rid, content, importance, emb_json in cur.fetchall():
+                for rid, content, importance, emb_json, superseded, supersedes in cur.fetchall():
                     emb = None
                     if emb_json:
                         try:
                             emb = json.loads(emb_json) if isinstance(emb_json, str) else emb_json
                         except Exception:
                             pass
-                    rows.append(LongTermRow(id=rid, content=content, importance=importance, embedding=emb))
+                    rows.append(LongTermRow(
+                        id=rid,
+                        content=content,
+                        importance=importance,
+                        embedding=emb,
+                        superseded=bool(superseded),
+                        supersedes=list(supersedes or []),
+                    ))
                 return rows
         except Exception as e:
             logger.warning("⚠️  加载长期记忆失败: %s", e)
             return []
+
+    def mark_long_term_superseded(self, old_ids: List[int], new_id: int = 0, user_id: str = "default_user") -> int:
+        if not self._pg or not old_ids:
+            return 0
+        clean_ids = [int(item_id) for item_id in old_ids if item_id]
+        if not clean_ids:
+            return 0
+        try:
+            with self._pg.cursor() as cur:
+                placeholders = ",".join(["%s"] * len(clean_ids))
+                cur.execute(
+                    f"""UPDATE long_term_memory
+                        SET superseded = TRUE,
+                            superseded_by = %s,
+                            superseded_at = NOW()
+                        WHERE user_id = %s
+                          AND id IN ({placeholders})
+                          AND COALESCE(superseded, FALSE) = FALSE""",
+                    (int(new_id or 0), user_id or "default_user", *clean_ids),
+                )
+                updated = cur.rowcount
+                if new_id and updated:
+                    cur.execute(
+                        """UPDATE long_term_memory
+                           SET supersedes = %s
+                           WHERE id = %s AND user_id = %s""",
+                        (json.dumps(clean_ids), int(new_id), user_id or "default_user"),
+                    )
+                return int(updated or 0)
+        except Exception as e:
+            logger.warning("⚠️  标记长期记忆 superseded 失败: %s", e)
+            return 0
 
     def save_rag_chunk(
         self,

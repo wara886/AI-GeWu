@@ -208,6 +208,7 @@ class P0BaselineTests(unittest.TestCase):
             def __init__(self):
                 self.loaded_user = None
                 self.saved = None
+                self.next_id = 1
 
             def load_long_term_items(self, user_id="default_user"):
                 self.loaded_user = user_id
@@ -215,7 +216,9 @@ class P0BaselineTests(unittest.TestCase):
 
             def save_long_term_item(self, content, importance, embedding_json, user_id="default_user"):
                 self.saved = (content, importance, embedding_json, user_id)
-                return 1
+                saved_id = self.next_id
+                self.next_id += 1
+                return saved_id
 
         inf = FakeInfra()
         memory = LongTerm(SimpleNamespace(memory_embedding_enabled=False), inf, user_id="alice")
@@ -224,6 +227,63 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(inf.loaded_user, "alice")
         self.assertEqual(inf.saved[3], "alice")
+
+    def test_long_term_memory_marks_conflicting_identity_as_superseded(self):
+        from internal.memory.memory import LongTerm
+
+        class FakeInfra:
+            def __init__(self):
+                self.next_id = 1
+                self.marked = None
+
+            def save_long_term_item(self, content, importance, embedding_json, user_id="default_user"):
+                saved_id = self.next_id
+                self.next_id += 1
+                return saved_id
+
+            def mark_long_term_superseded(self, old_ids, new_id, user_id="default_user"):
+                self.marked = (list(old_ids), new_id, user_id)
+                return len(old_ids)
+
+        inf = FakeInfra()
+        memory = LongTerm(SimpleNamespace(memory_embedding_enabled=False), inf, user_id="alice")
+
+        memory.add("我叫张三")
+        memory.add("我叫李四")
+        recalled = memory.recall_lexical("我叫什么", top_k=5)
+
+        self.assertTrue(memory.items[0].superseded)
+        self.assertFalse(memory.items[1].superseded)
+        self.assertEqual(memory.items[1].supersedes, [1])
+        self.assertEqual(inf.marked, ([1], 2, "alice"))
+        self.assertNotIn("张三", " ".join(item.content for item in recalled))
+        self.assertIn("李四", " ".join(item.content for item in recalled))
+
+    def test_long_term_memory_marks_like_dislike_conflict_as_superseded(self):
+        from internal.memory.memory import LongTerm
+
+        class FakeInfra:
+            def __init__(self):
+                self.next_id = 1
+                self.marked = []
+
+            def save_long_term_item(self, content, importance, embedding_json, user_id="default_user"):
+                saved_id = self.next_id
+                self.next_id += 1
+                return saved_id
+
+            def mark_long_term_superseded(self, old_ids, new_id, user_id="default_user"):
+                self.marked.append((list(old_ids), new_id, user_id))
+                return len(old_ids)
+
+        inf = FakeInfra()
+        memory = LongTerm(SimpleNamespace(memory_embedding_enabled=False), inf, user_id="alice")
+
+        memory.add("我喜欢咖啡")
+        memory.add("我不喜欢咖啡")
+
+        self.assertTrue(memory.items[0].superseded)
+        self.assertEqual(memory.items[1].supersedes, [1])
 
     def test_text_splitter_preserves_overlap(self):
         chunks = TextSplitter(chunk_size=4, overlap=1).split("abcdefgh")
@@ -1030,6 +1090,13 @@ class P0BaselineTests(unittest.TestCase):
         self.assertFalse(agent._is_identity_question("DeepSeek API 怎么配置？"))
         self.assertTrue(agent._need_rag("DeepSeek API 怎么配置？"))
 
+    def test_memory_write_requests_bypass_rag_routing(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.rag = SimpleNamespace(loaded=True)
+        agent.tool_executor = ToolExecutor(default_tools())
+
+        self.assertFalse(agent._need_rag("我叫李四，请记住"))
+
     def test_async_memory_update_skips_ordinary_questions(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
         agent._memory_lock = MagicMock()
@@ -1500,6 +1567,41 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(docs[0]["doc_id"], "doc-1")
         self.assertEqual(docs[0]["source_path"], "agent_document")
         self.assertEqual(docs[0]["chunk_count"], 2)
+
+    def test_infrastructure_marks_long_term_memory_superseded(self):
+        from internal.infra.infra import Infrastructure
+
+        class FakeCursor:
+            def __init__(self):
+                self.calls = []
+                self.rowcount = 2
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, params=None):
+                self.calls.append((query, params))
+
+        class FakePG:
+            def __init__(self):
+                self.cursor_obj = FakeCursor()
+
+            def cursor(self):
+                return self.cursor_obj
+
+        pg = FakePG()
+        inf = Infrastructure.__new__(Infrastructure)
+        inf._pg = pg
+
+        updated = inf.mark_long_term_superseded([1, 2], 3, "alice")
+
+        self.assertEqual(updated, 2)
+        self.assertIn("superseded = TRUE", pg.cursor_obj.calls[0][0])
+        self.assertEqual(pg.cursor_obj.calls[0][1], (3, "alice", 1, 2))
+        self.assertIn("supersedes", pg.cursor_obj.calls[1][0])
 
     def test_load_rag_chunks_by_doc_ids_orders_upload_chunks_by_chunk_idx(self):
         from internal.infra.infra import Infrastructure

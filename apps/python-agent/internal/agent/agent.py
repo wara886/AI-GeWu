@@ -677,6 +677,7 @@ class UnifiedAgent:
         return (
             self.rag.loaded
             and not self._is_identity_question(query)
+            and not self._should_write_memory(query)
             and not self._need_tool(query)
             and not self._need_react(query)
         )
