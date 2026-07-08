@@ -1536,12 +1536,14 @@ class P0BaselineTests(unittest.TestCase):
     def test_agent_tool_response_contains_runtime_and_structured_tool_fields(self):
         from internal.memory.memory import ShortTerm
 
+        saved_snapshots = []
         agent = UnifiedAgent.__new__(UnifiedAgent)
         agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
         agent.stm = ShortTerm(5)
         agent.inf = SimpleNamespace(
-            save_chat_history=lambda role, content: None,
+            save_chat_history=lambda role, content, user_id="default_user": None,
             publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: saved_snapshots.append((task_id, json.loads(state_json))),
         )
         agent.preference = SimpleNamespace(get_all=lambda: {})
         agent.rag = SimpleNamespace(loaded=False)
@@ -1559,6 +1561,41 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(resp.task["mode"], "tool")
         self.assertIn("duration_ms", resp.tool_call)
         self.assertIn("metadata", resp.tool_call)
+        self.assertEqual(len(saved_snapshots), 1)
+        self.assertEqual(saved_snapshots[0][1]["type"], "runtime")
+        self.assertEqual(saved_snapshots[0][1]["mode"], "tool")
+        self.assertEqual(saved_snapshots[0][1]["status"], "completed")
+        self.assertEqual(saved_snapshots[0][1]["tool_call"]["tool_name"], resp.tool_call["tool_name"])
+
+    def test_agent_chat_response_persists_runtime_snapshot(self):
+        from internal.memory.memory import ShortTerm
+
+        saved_snapshots = []
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: saved_snapshots.append((task_id, json.loads(state_json))),
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor({})
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options("你好", ChatOptions(explicit=False))
+
+        self.assertEqual(resp.mode, "chat")
+        self.assertEqual(resp.task["status"], "completed")
+        self.assertEqual(len(saved_snapshots), 1)
+        self.assertEqual(saved_snapshots[0][1]["type"], "runtime")
+        self.assertEqual(saved_snapshots[0][1]["mode"], "chat")
+        self.assertEqual(saved_snapshots[0][1]["status"], "completed")
 
     def test_identity_prompt_uses_current_model_config(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)

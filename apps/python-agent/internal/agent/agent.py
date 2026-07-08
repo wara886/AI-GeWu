@@ -255,6 +255,7 @@ class UnifiedAgent:
             resp.answer = "[已中断] 请求在开始前被取消"
             runtime.interrupt()
             resp.task = runtime.snapshot()
+            self._save_runtime_snapshot(runtime, resp)
             return resp
 
         try:
@@ -321,6 +322,7 @@ class UnifiedAgent:
         except Exception as e:
             runtime.fail(str(e))
             resp.task = runtime.snapshot()
+            self._save_runtime_snapshot(runtime, resp)
             raise
 
         if self._cancel_event.is_set():
@@ -338,6 +340,7 @@ class UnifiedAgent:
             resp.task.setdefault("runtime", runtime.snapshot())
         else:
             resp.task = runtime.snapshot()
+        self._save_runtime_snapshot(runtime, resp)
         resp.short_term_count = self.stm.count()
         resp.long_term_count = len(self.ltm.items)
         resp.preferences = self._profile_preferences()
@@ -748,6 +751,20 @@ class UnifiedAgent:
             "timestamp": time.time(),
         }
         self.inf.save_snapshot(task_id, json.dumps(snapshot, ensure_ascii=False))
+
+    def _save_runtime_snapshot(self, runtime: RuntimeState, resp: Optional[Response] = None):
+        if not hasattr(self.inf, "save_snapshot"):
+            return
+        snapshot = runtime.snapshot()
+        snapshot["type"] = "runtime"
+        if resp:
+            snapshot["response_mode"] = resp.mode
+            snapshot["interrupted"] = resp.interrupted
+            if resp.tool_call:
+                snapshot["tool_call"] = resp.tool_call
+            if resp.task and isinstance(resp.task, dict) and "steps" in resp.task:
+                snapshot["steps"] = resp.task["steps"]
+        self.inf.save_snapshot(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
 
     # ── 异步记忆维护 ────────────────────────────────────────────────────────
 
