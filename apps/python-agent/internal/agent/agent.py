@@ -12,6 +12,7 @@ from config.config import APIConfig
 from internal.agent.subagents import SubAgentTask, default_subagents
 from internal.infra.infra import Infrastructure
 from internal.llm.llm import Client as LLMClient, Message
+from internal.memory.guard import filter_memory_kvs, inspect_memory_content
 from internal.memory.memory import LongTerm, Preference, ShortTerm
 from internal.promptctx.promptctx import (
     ContextQuery,
@@ -1056,11 +1057,15 @@ class UnifiedAgent:
         """单一入口：抽偏好 + 写长期记忆。结果通过 resp.extracted_info 反馈。"""
         if not self._should_write_memory(user_input):
             return
+        inspection = inspect_memory_content(user_input)
+        if not inspection.safe:
+            logger.info("跳过记忆写入: risk=%s reason=%s", inspection.risk, inspection.reason)
+            return
 
         # 同步规则提取（用于即时反馈）
         from internal.llm.llm import _extract_rule_based
         with self._memory_lock:
-            quick = _extract_rule_based(user_input)
+            quick = filter_memory_kvs(_extract_rule_based(user_input))
             if quick:
                 self.preference.save_batch(quick)
                 resp.extracted_info = "已记住：" + ", ".join(f"{k}={v}" for k, v in quick.items())
@@ -1068,7 +1073,7 @@ class UnifiedAgent:
         def update():
             try:
                 with self._memory_lock:
-                    extracted = self.llm.extract_preferences(user_input)
+                    extracted = filter_memory_kvs(self.llm.extract_preferences(user_input))
                     if extracted:
                         self.preference.save_batch(extracted)
                 self.ltm.add(user_input)
@@ -1082,6 +1087,8 @@ class UnifiedAgent:
         if not text:
             return False
         if not any(marker in text for marker in _MEMORY_WRITE_MARKERS):
+            return False
+        if not inspect_memory_content(text).safe:
             return False
         has_explicit_remember = any(marker in text for marker in ("记住", "帮我记", "请记", "以后"))
         if has_explicit_remember:
