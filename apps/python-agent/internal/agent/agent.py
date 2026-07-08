@@ -303,8 +303,13 @@ class UnifiedAgent:
         resume_opts = opts or ChatOptions(explicit=True)
         resume_opts.skip_memory_update = True
         resp = self.process_with_options(resume_query, resume_opts)
+        public_instruction = instruction.strip() or "从中断处继续，并给出当前可完成的结果。"
+        resp.query = f"继续任务 {task_id or 'snapshot'}：{public_instruction}"
+        if self._looks_like_resume_echo(resp.answer):
+            resp.answer = "已根据任务快照继续执行，并保留重规划结果。"
         if isinstance(getattr(resp, "task", None), dict):
             resp.task["replan"] = replan
+            resp.task["resume_query"] = resp.query
         return resp
 
     def process_with_options(self, query: str, opts: ChatOptions) -> Response:
@@ -609,6 +614,10 @@ class UnifiedAgent:
     def _looks_internal_preference_value(self, value: Any) -> bool:
         text = str(value or "")
         return any(marker in text for marker in _INTERNAL_PREFERENCE_VALUE_MARKERS)
+
+    def _looks_like_resume_echo(self, answer: str) -> bool:
+        text = str(answer or "")
+        return "继续执行历史任务" in text and "原任务ID:" in text and "重规划动作:" in text
 
     def _start_runtime(self, query: str) -> RuntimeState:
         runtime = RuntimeState(task_id=f"task_{int(time.time() * 1000)}", query=query)

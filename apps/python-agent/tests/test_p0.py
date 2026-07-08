@@ -898,6 +898,7 @@ class P0BaselineTests(unittest.TestCase):
         resp = agent.resume_from_snapshot(snapshot, "继续生成最终答案", ChatOptions(explicit=True, user_id="alice"))
 
         self.assertEqual(resp.answer, "resumed")
+        self.assertEqual(resp.query, "继续任务 task-1：继续生成最终答案")
         self.assertIn("继续执行历史任务", captured["query"])
         self.assertIn("原任务ID: task-1", captured["query"])
         self.assertIn("原任务状态: interrupted", captured["query"])
@@ -908,6 +909,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(captured["opts"].user_id, "alice")
         self.assertEqual(resp.task["replan"]["reason"], "interrupted")
         self.assertEqual(resp.task["replan"]["avoid_tools"], ["get_time"])
+        self.assertEqual(resp.task["resume_query"], "继续任务 task-1：继续生成最终答案")
 
     def test_agent_resume_from_snapshot_skips_memory_update(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
@@ -935,6 +937,34 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(resp.answer, "resumed")
         self.assertTrue(captured["skip_memory_update"])
         self.assertIn("我叫王五，请记住", captured["query"])
+
+    def test_agent_resume_from_snapshot_hides_mock_prompt_echo(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(graph_replan_enabled=True, graph_max_replan=2, graph_replan_on_failed=True)
+
+        def fake_process(query, opts):
+            return SimpleNamespace(
+                query=query,
+                answer=f"收到：「{query}」——这是模拟 LLM 回复，接入真实 API 后会更智能。",
+                task={},
+            )
+
+        agent.process_with_options = fake_process
+        snapshot = {
+            "task_id": "task-echo",
+            "state": {
+                "query": "原始任务",
+                "status": "completed",
+                "events": [{"event": "complete"}],
+                "graph": {"nodes": [{"id": "start"}, {"id": "end"}], "edges": [{"from": "start", "to": "end"}]},
+            },
+        }
+
+        resp = agent.resume_from_snapshot(snapshot, "继续生成简短答案", ChatOptions(explicit=True, user_id="alice"))
+
+        self.assertEqual(resp.query, "继续任务 task-echo：继续生成简短答案")
+        self.assertEqual(resp.answer, "已根据任务快照继续执行，并保留重规划结果。")
+        self.assertNotIn("继续执行历史任务", resp.answer)
 
     def test_replanner_builds_failure_plan_with_graph_patch(self):
         from internal.runtime import build_replan
