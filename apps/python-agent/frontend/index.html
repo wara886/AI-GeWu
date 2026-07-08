@@ -126,6 +126,33 @@ body {
   padding: 2px;
 }
 .doc-item .doc-del:hover { color: #dc2626; }
+.doc-item.library {
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+.doc-item.library:hover {
+  border-color: var(--primary);
+  background: #fff;
+}
+.doc-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.doc-action {
+  border: 1px solid var(--border2);
+  background: #fff;
+  color: var(--text2);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 6px;
+}
+.doc-action:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
 .doc-empty {
   font-size: 11px;
   color: var(--text3);
@@ -1037,6 +1064,13 @@ body {
     <div class="doc-list" id="docList"></div>
   </div>
 
+  <div class="sec-label">文档库</div>
+  <div class="blackhole">
+    <div class="doc-list" id="libraryDocList">
+      <div class="doc-empty">暂无文档库记录</div>
+    </div>
+  </div>
+
   <!-- 近期对话 -->
   <div class="sec-label">近期对话</div>
   <div class="recent" id="sessionList">
@@ -1140,6 +1174,7 @@ let availableTools = [];  // [{name, desc}]
 let sessions = JSON.parse(localStorage.getItem('ai_sessions') || '[]');
 let currentId = null;
 let uploadedDocs = [];
+let libraryDocs = [];
 let snapshots = [];
 let isLoading = false;
 let chatAbortCtrl = null;
@@ -1367,6 +1402,7 @@ async function uploadFile(file) {
     }
     renderDocs(`${file.name} 上传成功，正在刷新文档列表...`);
     await loadDocuments();
+    await loadLibraryDocuments();
   } catch(e) {
     console.error('上传失败', e);
     renderDocs(`上传失败：${e.message || '请检查后端服务'}`);
@@ -1419,6 +1455,91 @@ function renderDocs(errorText = '') {
       <span class="doc-chunks">${Number(d.chunk_count ?? d.chunks ?? 0)} 块</span>
       <button class="doc-del" title="删除" onclick="deleteDocument(event, '${escAttr(escJs(d.doc_id || d.doc_hash || ''))}')">✕</button>
     </div>`).join('');
+}
+
+async function loadLibraryDocuments() {
+  if (isFileMode) {
+    libraryDocs = [];
+    renderLibraryDocs('请通过 http://127.0.0.1:8080 打开应用');
+    return;
+  }
+  try {
+    const data = await fetch(apiUrl('/api/documents?limit=6'), {
+      headers: authHeaders()
+    }).then(r => r.json());
+    libraryDocs = Array.isArray(data) ? data : (data.documents || []);
+    renderLibraryDocs();
+  } catch(e) {
+    libraryDocs = [];
+    renderLibraryDocs('文档库不可用');
+  }
+}
+
+function renderLibraryDocs(errorText = '') {
+  const el = document.getElementById('libraryDocList');
+  if (!el) return;
+  if (errorText) {
+    el.innerHTML = `<div class="doc-empty">${escHtml(errorText)}</div>`;
+    return;
+  }
+  if (!libraryDocs.length) {
+    el.innerHTML = '<div class="doc-empty">暂无文档库记录</div>';
+    return;
+  }
+  el.innerHTML = libraryDocs.slice(0, 6).map(d => {
+    const docId = d.id || d.doc_id || '';
+    const version = d.latest_version ? `v${d.latest_version}` : 'v-';
+    return `<div class="doc-item library" onclick="viewLibraryDocument('${escAttr(escJs(docId))}')">
+      <span class="doc-icon">§</span>
+      <span class="doc-name" title="${escAttr(d.title || docId || 'Document')}">${escHtml(d.title || docId || 'Document')}</span>
+      <span class="doc-chunks">${escHtml(version)}</span>
+      <span class="doc-actions">
+        <button class="doc-action" title="入库" onclick="ingestLibraryDocument(event, '${escAttr(escJs(docId))}', '${escAttr(escJs(d.latest_version_id || ''))}')">入库</button>
+      </span>
+    </div>`;
+  }).join('');
+}
+
+async function viewLibraryDocument(docId) {
+  if (!docId || isFileMode) return;
+  try {
+    const data = await fetch(apiUrl(`/api/documents/${encodeURIComponent(docId)}`), {
+      headers: authHeaders()
+    }).then(async r => {
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+      return data;
+    });
+    const doc = data.document || {};
+    const version = data.version || {};
+    const content = version.content_md || '';
+    appendBubble('ai', `<div class="task-note">
+      <strong>${escHtml(doc.title || docId)}</strong>
+      <span>${escHtml(doc.doc_type || 'document')}</span>
+      <span>v${Number(version.version || doc.latest_version || 0)}</span>
+    </div><pre class="replay-lines">${escHtml(content.slice(0, 2400) || '暂无内容')}</pre>`, true);
+  } catch(e) {
+    appendBubble('ai', `读取文档失败：${escHtml(e.message || '未知错误')}`);
+  }
+}
+
+async function ingestLibraryDocument(e, docId, versionId = '') {
+  e.stopPropagation();
+  if (!docId || isFileMode) return;
+  try {
+    const data = await fetch(apiUrl(`/api/documents/${encodeURIComponent(docId)}/ingest`), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ version_id: versionId || '' })
+    }).then(async r => {
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+      return data;
+    });
+    appendBubble('ai', `文档已入库：${escHtml(docId)}，切片 ${Number(data.chunk_count || 0)} 个`);
+  } catch(e) {
+    appendBubble('ai', `文档入库失败：${escHtml(e.message || '未知错误')}`);
+  }
 }
 
 async function loadSnapshots() {
@@ -2104,6 +2225,7 @@ document.getElementById('authUsername').value = authUsername;
 verifyAuthSession();
 renderSessions();
 loadDocuments();
+loadLibraryDocuments();
 loadSnapshots();
 loadTools();
 loadStatus();

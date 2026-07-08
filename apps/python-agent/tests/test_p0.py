@@ -724,6 +724,12 @@ class P0BaselineTests(unittest.TestCase):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
         self.assertIn("fetch(apiUrl('/api/uploaded-documents'))", html)
+        self.assertIn("libraryDocList", html)
+        self.assertIn("loadLibraryDocuments()", html)
+        self.assertIn("/api/documents?limit=6", html)
+        self.assertIn("viewLibraryDocument", html)
+        self.assertIn("ingestLibraryDocument", html)
+        self.assertIn("/api/documents/${encodeURIComponent(docId)}/ingest", html)
         self.assertIn("deleteDocument(event", html)
         self.assertIn("loadDocuments();", html)
         self.assertNotIn("localStorage.setItem('ai_docs'", html)
