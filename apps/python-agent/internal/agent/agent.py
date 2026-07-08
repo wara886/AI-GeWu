@@ -144,6 +144,13 @@ _IDENTITY_PREFERENCE_KEYS = {
     "搜索关键词",
     "不查看历史记忆",
 }
+_INTERNAL_PREFERENCE_VALUE_MARKERS = (
+    "原任务ID:",
+    "原任务状态:",
+    "重规划原因:",
+    "重规划动作:",
+    "避免重复工具:",
+)
 _IDENTITY_QUERY_MARKERS = (
     "你是谁",
     "你是啥",
@@ -567,11 +574,7 @@ class UnifiedAgent:
 
     def _build_memory_system_prefix(self, query: str = "") -> str:
         parts: List[str] = []
-        prefs = {
-            key: value
-            for key, value in self.preference.get_all().items()
-            if key not in _IDENTITY_PREFERENCE_KEYS
-        }
+        prefs = self._profile_preferences()
         if prefs:
             parts.append(f"用户偏好: {json.dumps(prefs, ensure_ascii=False)}")
         memories = self.ltm.recall_lexical(query, self.cfg.long_term_top_k) if query else []
@@ -594,11 +597,18 @@ class UnifiedAgent:
         return rendered or self._build_memory_system_prefix(query)
 
     def _profile_preferences(self) -> Dict[str, str]:
+        return self._public_preferences(self.preference.get_all())
+
+    def _public_preferences(self, prefs: Dict[str, str]) -> Dict[str, str]:
         return {
             key: value
-            for key, value in self.preference.get_all().items()
-            if key not in _IDENTITY_PREFERENCE_KEYS
+            for key, value in (prefs or {}).items()
+            if key not in _IDENTITY_PREFERENCE_KEYS and not self._looks_internal_preference_value(value)
         }
+
+    def _looks_internal_preference_value(self, value: Any) -> bool:
+        text = str(value or "")
+        return any(marker in text for marker in _INTERNAL_PREFERENCE_VALUE_MARKERS)
 
     def _start_runtime(self, query: str) -> RuntimeState:
         runtime = RuntimeState(task_id=f"task_{int(time.time() * 1000)}", query=query)

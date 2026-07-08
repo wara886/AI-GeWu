@@ -760,6 +760,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('"sub_agents_count": len(getattr(agent, "subagents", {}) or {})', source)
         self.assertIn('"short_term_count": agent.stm.count()', source)
         self.assertIn('"long_term_count": len(agent.ltm.items)', source)
+        self.assertIn('"preferences": agent._profile_preferences()', source)
         self.assertIn('"sandbox": sandbox_status(cfg)', source)
 
     def test_frontend_has_mobile_layout_guardrails(self):
@@ -2425,6 +2426,19 @@ class P0BaselineTests(unittest.TestCase):
         resp = agent.process_with_options("你好", ChatOptions(explicit=False))
 
         self.assertEqual(resp.preferences, {"语言": "中文"})
+
+    def test_agent_response_filters_internal_resume_preferences(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.preference = SimpleNamespace(
+            get_all=lambda: {
+                "姓名": "王五\n原任务ID: task-1\n重规划动作:\n- 继续",
+                "语言": "中文",
+            }
+        )
+
+        prefs = agent._profile_preferences()
+
+        self.assertEqual(prefs, {"语言": "中文"})
 
     def test_agent_switches_user_memory_contexts(self):
         from internal.memory.memory import LongTerm, Preference, ShortTerm

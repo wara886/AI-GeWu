@@ -472,7 +472,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "rag_loaded": agent.rag.loaded,
             "short_term_count": agent.stm.count(),
             "long_term_count": len(agent.ltm.items),
-            "preferences": agent.preference.get_all(),
+            "preferences": agent._profile_preferences(),
             "tools_count": len(agent.get_tools()),
             "sub_agents_count": len(getattr(agent, "subagents", {}) or {}),
             "sandbox": sandbox_status(cfg),
@@ -514,7 +514,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "user_id": agent.user_id,
             "short_term_turns": agent.stm.count(),
             "long_term_count": len(agent.ltm.items),
-            "preferences": agent.preference.get_all(),
+            "preferences": agent._profile_preferences(),
         }
 
     @app.get("/api/snapshots")
