@@ -455,8 +455,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             logger.error("上传接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
-    @app.get("/api/documents")
-    async def documents(limit: int = 50):
+    @app.get("/api/uploaded-documents")
+    async def uploaded_documents(limit: int = 50):
         try:
             return {
                 "documents": inf.list_uploaded_documents(limit=limit),
@@ -495,17 +495,41 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/documents")
     async def documents_list(limit: int = 50):
-        docs = await asyncio.to_thread(inf.list_rag_documents, limit=max(1, min(int(limit or 50), 200)))
+        if hasattr(inf, "list_documents"):
+            docs = await asyncio.to_thread(inf.list_documents, limit=max(1, min(int(limit or 50), 200)))
+        else:
+            docs = await asyncio.to_thread(inf.list_rag_documents, limit=max(1, min(int(limit or 50), 200)))
         return {"documents": docs, "success": True}
 
     @app.post("/api/documents")
     async def documents_create(req: DocumentCreateRequest):
-        payload = {
+        if hasattr(inf, "write_document"):
+            data = await asyncio.to_thread(
+                inf.write_document,
+                document_id=req.document_id,
+                title=req.title,
+                doc_type=req.doc_type,
+                source=req.source,
+                created_by=req.created_by,
+                content_md=req.content_md,
+                summary=req.summary,
+                metadata=req.metadata,
+            )
+            data["success"] = True
+            if req.ingest_to_rag:
+                ingest_result = await asyncio.to_thread(agent._tool_ingest_document, {
+                    "document_id": data.get("document", {}).get("id", ""),
+                    "version_id": data.get("version", {}).get("id", ""),
+                    "title": req.title,
+                })
+                data["ingest"] = json.loads(ingest_result)
+            return data
+
+        result = await asyncio.to_thread(agent._tool_write_document, {
             "title": req.title,
             "content_md": req.content_md,
             "source": req.source or "api_document",
-        }
-        result = await asyncio.to_thread(agent._tool_write_document, payload)
+        })
         data = json.loads(result)
         if not data.get("success"):
             raise HTTPException(status_code=400, detail=data.get("error") or "文档写入失败")
@@ -521,6 +545,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/documents/{document_id}")
     async def document_get(document_id: str, max_chunks: int = 100):
+        if hasattr(inf, "get_document"):
+            try:
+                data = await asyncio.to_thread(inf.get_document, document_id)
+                return {**data, "success": True}
+            except Exception as e:
+                raise HTTPException(status_code=404, detail=str(e))
         result = await asyncio.to_thread(
             agent._tool_read_document,
             {"document_id": document_id, "max_chunks": max(1, min(int(max_chunks or 100), 200))},
@@ -532,6 +562,16 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/documents/{document_id}/ingest")
     async def document_ingest(document_id: str, req: DocumentIngestRequest):
+        if hasattr(inf, "get_document") or hasattr(inf, "get_document_version"):
+            result = await asyncio.to_thread(agent._tool_ingest_document, {
+                "document_id": document_id,
+                "version_id": req.version_id,
+            })
+            data = json.loads(result)
+            if not data.get("success"):
+                raise HTTPException(status_code=400, detail=data.get("error") or "文档入库失败")
+            return data
+
         read_result = await asyncio.to_thread(agent._tool_read_document, {"document_id": document_id, "max_chunks": 200})
         read_data = json.loads(read_result)
         if not read_data.get("success"):

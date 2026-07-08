@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import secrets
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -321,6 +322,26 @@ class Infrastructure:
                 embedding   JSONB,
                 created_at  TIMESTAMP DEFAULT NOW()
             )""",
+            """CREATE TABLE IF NOT EXISTS documents (
+                id          TEXT PRIMARY KEY,
+                title       TEXT NOT NULL,
+                doc_type    TEXT NOT NULL DEFAULT 'note',
+                source      TEXT NOT NULL DEFAULT 'agent_generated',
+                status      TEXT NOT NULL DEFAULT 'active',
+                created_by  TEXT NOT NULL DEFAULT 'agent',
+                created_at  TIMESTAMP DEFAULT NOW(),
+                updated_at  TIMESTAMP DEFAULT NOW()
+            )""",
+            """CREATE TABLE IF NOT EXISTS document_versions (
+                id          TEXT PRIMARY KEY,
+                document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                version     INT NOT NULL,
+                content_md  TEXT NOT NULL,
+                summary     TEXT,
+                metadata    JSONB,
+                created_at  TIMESTAMP DEFAULT NOW(),
+                UNIQUE(document_id, version)
+            )""",
         ]
         rag_chunk_alters = [
             "ALTER TABLE chat_history ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default_user'",
@@ -346,6 +367,7 @@ class Infrastructure:
             "CREATE UNIQUE INDEX IF NOT EXISTS rag_chunks_external_chunk_id_uidx ON rag_chunks (external_chunk_id)",
             "CREATE INDEX IF NOT EXISTS rag_chunks_source_created_idx ON rag_chunks (source_path, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS rag_chunks_doc_chunk_idx ON rag_chunks (doc_id, chunk_idx)",
+            "CREATE INDEX IF NOT EXISTS document_versions_document_idx ON document_versions (document_id, version DESC)",
         ]
         with self._pg.cursor() as cur:
             for ddl in ddls:
@@ -763,6 +785,188 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  RAG chunk 保存失败: %s", e)
             return -1
+
+    def write_document(
+        self,
+        *,
+        document_id: str = "",
+        title: str = "Agent Document",
+        doc_type: str = "note",
+        source: str = "agent_generated",
+        created_by: str = "agent",
+        content_md: str,
+        summary: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        if not self._pg:
+            raise RuntimeError("PostgreSQL 未连接，无法写入文档库")
+        content = str(content_md or "").strip()
+        if not content:
+            raise ValueError("content_md 不能为空")
+        title = str(title or "Agent Document").strip() or "Agent Document"
+        doc_type = str(doc_type or "note").strip() or "note"
+        source = str(source or "agent_generated").strip() or "agent_generated"
+        created_by = str(created_by or "agent").strip() or "agent"
+        doc_id = str(document_id or "").strip()
+        created = not bool(doc_id)
+        if created:
+            doc_id = self._new_document_id("doc")
+        version_id = self._new_document_id("ver")
+        try:
+            with self._pg.cursor() as cur:
+                if created:
+                    cur.execute(
+                        """INSERT INTO documents (id, title, doc_type, source, status, created_by)
+                           VALUES (%s, %s, %s, %s, 'active', %s)""",
+                        (doc_id, title, doc_type, source, created_by),
+                    )
+                    version = 1
+                else:
+                    cur.execute(
+                        "SELECT COALESCE(MAX(version), 0) + 1 FROM document_versions WHERE document_id = %s",
+                        (doc_id,),
+                    )
+                    row = cur.fetchone()
+                    version = int((row[0] if row else 1) or 1)
+                    cur.execute(
+                        """UPDATE documents
+                           SET title = %s, doc_type = %s, source = %s, status = 'active', updated_at = NOW()
+                           WHERE id = %s""",
+                        (title, doc_type, source, doc_id),
+                    )
+                    if not cur.rowcount:
+                        raise ValueError(f"document not found: {doc_id}")
+                cur.execute(
+                    """INSERT INTO document_versions (id, document_id, version, content_md, summary, metadata)
+                       VALUES (%s, %s, %s, %s, NULLIF(%s, ''), %s)""",
+                    (
+                        version_id,
+                        doc_id,
+                        version,
+                        content,
+                        summary or "",
+                        json.dumps(metadata or {}, ensure_ascii=False),
+                    ),
+                )
+            result = self.get_document(doc_id)
+            result["created"] = created
+            return result
+        except Exception as e:
+            logger.warning("⚠️  文档库写入失败: %s", e)
+            raise
+
+    def list_documents(self, limit: int = 50) -> List[Dict[str, Any]]:
+        if not self._pg:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT d.id, d.title, d.doc_type, d.source, d.status, d.created_by,
+                              d.created_at, d.updated_at,
+                              COALESCE(v.version, 0) AS latest_version,
+                              COALESCE(v.id, '') AS latest_version_id
+                       FROM documents d
+                       LEFT JOIN LATERAL (
+                           SELECT id, version
+                           FROM document_versions
+                           WHERE document_id = d.id
+                           ORDER BY version DESC
+                           LIMIT 1
+                       ) v ON TRUE
+                       WHERE d.status <> 'deleted'
+                       ORDER BY d.updated_at DESC
+                       LIMIT %s""",
+                    (max(1, min(int(limit or 50), 200)),),
+                )
+                return [self._document_row_to_dict(row) for row in cur.fetchall()]
+        except Exception as e:
+            logger.warning("⚠️  文档库列表加载失败: %s", e)
+            return []
+
+    def get_document(self, document_id: str) -> Dict[str, Any]:
+        if not self._pg:
+            raise RuntimeError("PostgreSQL 未连接，无法读取文档库")
+        doc_id = str(document_id or "").strip()
+        if not doc_id:
+            raise ValueError("document_id 不能为空")
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """SELECT d.id, d.title, d.doc_type, d.source, d.status, d.created_by,
+                          d.created_at, d.updated_at,
+                          COALESCE(v.version, 0) AS latest_version,
+                          COALESCE(v.id, '') AS latest_version_id
+                   FROM documents d
+                   LEFT JOIN LATERAL (
+                       SELECT id, version
+                       FROM document_versions
+                       WHERE document_id = d.id
+                       ORDER BY version DESC
+                       LIMIT 1
+                   ) v ON TRUE
+                   WHERE d.id = %s AND d.status <> 'deleted'""",
+                (doc_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise ValueError(f"document not found: {doc_id}")
+            doc = self._document_row_to_dict(row)
+        version = self.get_document_version(doc.get("latest_version_id", ""))
+        return {"document": doc, "version": version}
+
+    def get_document_version(self, version_id: str) -> Dict[str, Any]:
+        if not self._pg:
+            raise RuntimeError("PostgreSQL 未连接，无法读取文档版本")
+        ver_id = str(version_id or "").strip()
+        if not ver_id:
+            raise ValueError("version_id 不能为空")
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """SELECT id, document_id, version, content_md, COALESCE(summary, ''),
+                          COALESCE(metadata, '{}'::jsonb), created_at
+                   FROM document_versions
+                   WHERE id = %s""",
+                (ver_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise ValueError(f"document version not found: {ver_id}")
+            return self._document_version_row_to_dict(row)
+
+    def _new_document_id(self, prefix: str) -> str:
+        return f"{prefix}_{secrets.token_hex(8)}"
+
+    def _document_row_to_dict(self, row) -> Dict[str, Any]:
+        doc_id, title, doc_type, source, status, created_by, created_at, updated_at, latest_version, latest_version_id = row
+        return {
+            "id": str(doc_id or ""),
+            "doc_id": str(doc_id or ""),
+            "title": title or "",
+            "doc_type": doc_type or "note",
+            "source": source or "agent_generated",
+            "status": status or "active",
+            "created_by": created_by or "agent",
+            "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+            "updated_at": updated_at.isoformat() if hasattr(updated_at, "isoformat") else updated_at,
+            "latest_version": int(latest_version or 0),
+            "latest_version_id": str(latest_version_id or ""),
+        }
+
+    def _document_version_row_to_dict(self, row) -> Dict[str, Any]:
+        version_id, document_id, version, content_md, summary, metadata, created_at = row
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except Exception:
+                metadata = {}
+        return {
+            "id": str(version_id or ""),
+            "document_id": str(document_id or ""),
+            "version": int(version or 0),
+            "content_md": content_md or "",
+            "summary": summary or "",
+            "metadata": metadata or {},
+            "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        }
 
     def count_rag_chunks(self) -> int:
         """统计知识库中的切片数量"""

@@ -498,7 +498,9 @@ class UnifiedAgent:
 
     def _tool_list_documents(self, args: Dict[str, Any]) -> str:
         limit = self._bounded_int(args.get("limit"), 10, 1, 50)
-        if hasattr(self.inf, "list_rag_documents"):
+        if hasattr(self.inf, "list_documents"):
+            docs = self.inf.list_documents(limit=limit)
+        elif hasattr(self.inf, "list_rag_documents"):
             docs = self.inf.list_rag_documents(limit=limit)
         else:
             docs = self.inf.list_uploaded_documents(limit=limit)
@@ -508,6 +510,21 @@ class UnifiedAgent:
         doc_id = str(args.get("document_id") or args.get("doc_id") or "").strip()
         if not doc_id:
             return self._json_tool_payload({"success": False, "error": "document_id 不能为空"})
+        if hasattr(self.inf, "get_document"):
+            try:
+                data = self.inf.get_document(doc_id)
+                document = data.get("document") or {}
+                version = data.get("version") or {}
+                return self._json_tool_payload({
+                    "success": True,
+                    "document_id": document.get("id") or doc_id,
+                    "title": document.get("title") or "Document",
+                    "content": version.get("content_md") or "",
+                    "document": document,
+                    "version": version,
+                })
+            except Exception:
+                pass
         max_chunks = self._bounded_int(args.get("max_chunks"), 20, 1, 100)
         rows = self.inf.load_rag_chunks_by_doc_ids([doc_id], limit=max_chunks) if hasattr(self.inf, "load_rag_chunks_by_doc_ids") else []
         if not rows:
@@ -533,6 +550,22 @@ class UnifiedAgent:
     def _tool_write_document(self, args: Dict[str, Any]) -> str:
         title = str(args.get("title") or "Agent Document").strip() or "Agent Document"
         content = str(args.get("content_md") or args.get("content") or "").strip()
+        if hasattr(self.inf, "write_document"):
+            try:
+                data = self.inf.write_document(
+                    document_id=str(args.get("document_id") or "").strip(),
+                    title=title,
+                    doc_type=str(args.get("doc_type") or "note").strip() or "note",
+                    source=str(args.get("source") or "agent_generated").strip() or "agent_generated",
+                    created_by=str(args.get("created_by") or "agent").strip() or "agent",
+                    content_md=content,
+                    summary=str(args.get("summary") or ""),
+                    metadata=args.get("metadata") if isinstance(args.get("metadata"), dict) else {},
+                )
+                data["success"] = True
+                return self._json_tool_payload(data)
+            except Exception as e:
+                return self._json_tool_payload({"success": False, "error": str(e)})
         source = str(args.get("source") or "agent_document").strip() or "agent_document"
         return self._ingest_document_content(title, content, source)
 
@@ -544,6 +577,27 @@ class UnifiedAgent:
         doc_id = str(args.get("document_id") or args.get("doc_id") or "").strip()
         if not doc_id:
             return self._json_tool_payload({"success": False, "error": "请提供 document_id 或 content_md"})
+        if hasattr(self.inf, "get_document") or hasattr(self.inf, "get_document_version"):
+            try:
+                version_id = str(args.get("version_id") or "").strip()
+                if version_id and hasattr(self.inf, "get_document_version"):
+                    version = self.inf.get_document_version(version_id)
+                else:
+                    data = self.inf.get_document(doc_id)
+                    version = data.get("version") or {}
+                chunk_count = self.rag_ingest(
+                    version.get("content_md") or "",
+                    title=title,
+                    source_path=f"document:{doc_id}",
+                )
+                return self._json_tool_payload({
+                    "success": chunk_count > 0,
+                    "document_id": doc_id or version.get("document_id", ""),
+                    "version_id": version.get("id") or version_id,
+                    "chunk_count": chunk_count,
+                })
+            except Exception as e:
+                return self._json_tool_payload({"success": False, "document_id": doc_id, "error": str(e)})
         rows = self.inf.load_rag_chunks_by_doc_ids([doc_id], limit=100) if hasattr(self.inf, "load_rag_chunks_by_doc_ids") else []
         return self._json_tool_payload({
             "success": bool(rows),

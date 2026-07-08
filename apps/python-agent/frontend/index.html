@@ -1382,7 +1382,7 @@ async function loadDocuments() {
     return;
   }
   try {
-    const data = await fetch(apiUrl('/api/documents')).then(r => r.json());
+    const data = await fetch(apiUrl('/api/uploaded-documents')).then(r => r.json());
     uploadedDocs = Array.isArray(data) ? data : (data.documents || []);
     renderDocs();
   } catch(e) {

@@ -723,7 +723,7 @@ class P0BaselineTests(unittest.TestCase):
     def test_frontend_uses_backend_document_list_and_delete(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
-        self.assertIn("fetch(apiUrl('/api/documents'))", html)
+        self.assertIn("fetch(apiUrl('/api/uploaded-documents'))", html)
         self.assertIn("deleteDocument(event", html)
         self.assertIn("loadDocuments();", html)
         self.assertNotIn("localStorage.setItem('ai_docs'", html)
@@ -1763,6 +1763,23 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(docs[0]["source_path"], "agent_document")
         self.assertEqual(docs[0]["chunk_count"], 2)
 
+    def test_infrastructure_document_library_row_mappers_match_go_shape(self):
+        from internal.infra.infra import Infrastructure
+
+        inf = Infrastructure.__new__(Infrastructure)
+        ts = SimpleNamespace(isoformat=lambda: "2026-07-08T00:00:00")
+
+        doc = inf._document_row_to_dict(("doc-1", "Plan", "note", "agent_generated", "active", "agent", ts, ts, 2, "ver-2"))
+        ver = inf._document_version_row_to_dict(("ver-2", "doc-1", 2, "content", "summary", '{"k":"v"}', ts))
+
+        self.assertEqual(doc["id"], "doc-1")
+        self.assertEqual(doc["doc_id"], "doc-1")
+        self.assertEqual(doc["latest_version"], 2)
+        self.assertEqual(doc["latest_version_id"], "ver-2")
+        self.assertEqual(ver["document_id"], "doc-1")
+        self.assertEqual(ver["content_md"], "content")
+        self.assertEqual(ver["metadata"], {"k": "v"})
+
     def test_infrastructure_marks_long_term_memory_superseded(self):
         from internal.infra.infra import Infrastructure
 
@@ -2130,6 +2147,37 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(checked["status"], "already_indexed")
         self.assertEqual(ingested[0], ("hello", "New", "agent_document"))
 
+    def test_agent_document_tools_use_versioned_document_library(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        ingested = []
+        doc = {
+            "id": "doc-1",
+            "doc_id": "doc-1",
+            "title": "Plan",
+            "latest_version": 1,
+            "latest_version_id": "ver-1",
+        }
+        version = {"id": "ver-1", "document_id": "doc-1", "version": 1, "content_md": "hello"}
+        agent.inf = SimpleNamespace(
+            list_documents=lambda limit=50: [doc],
+            get_document=lambda document_id: {"document": doc, "version": version},
+            get_document_version=lambda version_id: version,
+            write_document=lambda **kwargs: {"document": doc, "version": version, "created": True},
+        )
+        agent.rag_ingest = lambda content, title="Uploaded Document", source_path="upload": ingested.append((content, title, source_path)) or 1
+
+        listed = json.loads(agent._tool_list_documents({}))
+        read = json.loads(agent._tool_read_document({"document_id": "doc-1"}))
+        written = json.loads(agent._tool_write_document({"title": "Plan", "content_md": "hello"}))
+        ingested_doc = json.loads(agent._tool_ingest_document({"document_id": "doc-1", "version_id": "ver-1"}))
+
+        self.assertEqual(listed["documents"][0]["latest_version_id"], "ver-1")
+        self.assertEqual(read["version"]["content_md"], "hello")
+        self.assertTrue(written["success"])
+        self.assertEqual(written["document"]["id"], "doc-1")
+        self.assertEqual(ingested_doc["version_id"], "ver-1")
+        self.assertEqual(ingested[0], ("hello", "Agent Document", "document:doc-1"))
+
     def test_handler_exposes_document_rest_api_like_go_version(self):
         import inspect
         from internal.handler.handler import DocumentCreateRequest, DocumentIngestRequest, setup_routes
@@ -2140,6 +2188,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('@app.post("/api/documents")', source)
         self.assertIn('@app.get("/api/documents/{document_id}")', source)
         self.assertIn('@app.post("/api/documents/{document_id}/ingest")', source)
+        self.assertIn('@app.get("/api/uploaded-documents")', source)
+        self.assertEqual(source.count('@app.get("/api/documents")'), 1)
         self.assertIn("agent._tool_write_document", source)
         self.assertIn("agent._tool_read_document", source)
         self.assertEqual(DocumentCreateRequest(content_md="hello").title, "Agent Document")
