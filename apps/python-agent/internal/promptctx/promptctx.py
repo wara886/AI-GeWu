@@ -449,7 +449,7 @@ def default_schemas() -> Dict[str, RuntimeContextSchema]:
         "chat": RuntimeContextSchema(
             mode="chat",
             slots=[
-                Slot(SlotKind.CONSTRAINTS, filter=SlotFilter(top_k=5, token_budget=220)),
+                Slot(SlotKind.CONSTRAINTS, required=True, filter=SlotFilter(top_k=5, token_budget=220)),
                 Slot(SlotKind.PROFILE, filter=SlotFilter(categories=["identity", "preference"], top_k=10, token_budget=300)),
                 Slot(
                     SlotKind.RECALL,
@@ -460,7 +460,7 @@ def default_schemas() -> Dict[str, RuntimeContextSchema]:
         "tool": RuntimeContextSchema(
             mode="tool",
             slots=[
-                Slot(SlotKind.CONSTRAINTS, filter=SlotFilter(top_k=8, token_budget=320)),
+                Slot(SlotKind.CONSTRAINTS, required=True, filter=SlotFilter(top_k=8, token_budget=320)),
                 Slot(SlotKind.PROFILE, filter=SlotFilter(categories=["identity", "preference"], top_k=8, token_budget=250)),
                 Slot(SlotKind.TOOL_STATE, required=True, filter=SlotFilter(top_k=6, token_budget=350)),
                 Slot(
@@ -486,7 +486,7 @@ def default_schemas() -> Dict[str, RuntimeContextSchema]:
         "rag": RuntimeContextSchema(
             mode="rag",
             slots=[
-                Slot(SlotKind.CONSTRAINTS, filter=SlotFilter(top_k=5, token_budget=220)),
+                Slot(SlotKind.CONSTRAINTS, required=True, filter=SlotFilter(top_k=5, token_budget=220)),
                 Slot(SlotKind.PROFILE, filter=SlotFilter(categories=["identity", "preference"], top_k=8, token_budget=300)),
                 Slot(
                     SlotKind.RECALL,

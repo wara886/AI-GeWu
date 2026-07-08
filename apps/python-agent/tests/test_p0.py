@@ -2480,6 +2480,26 @@ class P0BaselineTests(unittest.TestCase):
         self.assertTrue(items)
         self.assertTrue(all(item.text.startswith("[禁止]") for item in items))
 
+    def test_prompt_context_keeps_required_constraints_under_tiny_budget(self):
+        assembler = build_default_assembler(
+            preference_provider=lambda user_id: {"语言": "中文", "偏好": "x" * 300},
+            recall_fn=lambda text, top_k: [
+                SimpleNamespace(content="长期记忆" + "x" * 300, importance=0.9),
+                SimpleNamespace(content="更多记忆" + "y" * 300, importance=0.8),
+            ],
+            tool_provider=lambda: {"search_web": default_tools()[2]},
+            planner_provider=lambda: None,
+            task_mem=TaskMemBuffer(),
+            tool_tracker=ToolStateTracker(),
+        )
+        assembler.global_limit = 180
+
+        rendered = assembler.assemble(ContextQuery(text="执行命令", mode="tool", user_id="u1")).render()
+
+        self.assertIn("【硬性约束】", rendered)
+        self.assertIn("[禁止]", rendered)
+        self.assertNotIn("长期记忆", rendered)
+
     def test_runtime_state_tracks_status_and_snapshot(self):
         runtime = RuntimeState(task_id="task-1", query="hello")
 
