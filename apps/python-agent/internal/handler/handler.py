@@ -60,6 +60,10 @@ class DocumentDeleteRequest(BaseModel):
     doc_id: str = Field(..., min_length=1)
 
 
+class DocumentHashDeleteRequest(BaseModel):
+    doc_hash: str = Field(..., min_length=1)
+
+
 class DocumentCreateRequest(BaseModel):
     document_id: str = ""
     title: str = "Agent Document"
@@ -468,6 +472,15 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         try:
             deleted = await asyncio.to_thread(inf.delete_uploaded_document, req.doc_id)
             return {"deleted_chunks": deleted, "success": True}
+        except Exception as e:
+            logger.error("文档删除接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/docs/delete")
+    async def delete_docs_post(req: DocumentHashDeleteRequest):
+        try:
+            deleted = await asyncio.to_thread(inf.delete_uploaded_document, req.doc_hash)
+            return {"ok": True, "doc_hash": req.doc_hash, "deleted_chunks": deleted, "success": True}
         except Exception as e:
             logger.error("文档删除接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
