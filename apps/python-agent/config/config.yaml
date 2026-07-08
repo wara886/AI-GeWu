@@ -88,8 +88,12 @@ rag:
   reranker_max_length: 512
   reranker_input_mode: metadata_context
   reranker_input_neighbor_window: 1
-  reranker_final_score_mode: rerank_candidate_z
-  reranker_candidate_score_weight: 0.4
+  reranker_final_score_mode: rerank_candidate_group_z
+  reranker_candidate_score_weight: 0.1
+  reranker_group_score_mode: doc
+  reranker_group_score_weight: 1.1
+  reranker_group_score_top_n: 2
+  reranker_metadata_score_weight: 0.8
   rag_milvus_dim: 1024
 
 memory:

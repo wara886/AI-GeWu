@@ -154,14 +154,21 @@ class P0BaselineTests(unittest.TestCase):
 
     def test_reranker_candidate_score_fusion_config_can_be_overridden_by_env(self):
         env = {
-            "AGI_RAG_RERANKER_FINAL_SCORE_MODE": "rerank",
+            "AGI_RAG_RERANKER_FINAL_SCORE_MODE": "rerank_candidate_group_z",
             "AGI_RAG_RERANKER_CANDIDATE_SCORE_WEIGHT": "0.25",
+            "AGI_RAG_RERANKER_GROUP_SCORE_WEIGHT": "0.75",
+            "AGI_RAG_RERANKER_GROUP_SCORE_TOP_N": "3",
+            "AGI_RAG_RERANKER_METADATA_SCORE_WEIGHT": "0.5",
         }
         with patch.dict(os.environ, env, clear=False):
             cfg = default_config()
 
-        self.assertEqual(cfg.rag_reranker_final_score_mode, "rerank")
+        self.assertEqual(cfg.rag_reranker_final_score_mode, "rerank_candidate_group_z")
         self.assertEqual(cfg.rag_reranker_candidate_score_weight, 0.25)
+        self.assertEqual(cfg.rag_reranker_group_score_mode, "doc")
+        self.assertEqual(cfg.rag_reranker_group_score_weight, 0.75)
+        self.assertEqual(cfg.rag_reranker_group_score_top_n, 3)
+        self.assertEqual(cfg.rag_reranker_metadata_score_weight, 0.5)
 
     def test_local_embedding_provider_missing_model_path_raises_clear_error(self):
         from internal.llm.local_embedding import LocalBGEEmbedder, LocalEmbeddingError, QUERY_PREFIX
@@ -530,6 +537,74 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(fused[0]["final_score_mode"], "rerank_candidate_z")
         self.assertIn("candidate_score_z", fused[0])
         self.assertEqual(fused[0]["pre_rerank_score"], 100.0)
+
+    def test_rerank_candidate_group_metadata_fusion_matches_v219_shape(self):
+        from internal.rag.reranker import rerank_results
+
+        class FakeReranker:
+            def score(self, query, pairs):
+                by_id = {1: 0.2, 2: 0.99, 3: 0.98, 4: 1.0}
+                return [by_id[item["pg_id"]] for item in pairs]
+
+        rows = [
+            {"pg_id": 1, "doc_id": "doc-low", "content": "low signal", "score": 0.1, "metadata_score": 0.0},
+            {"pg_id": 2, "doc_id": "doc-api", "content": "api symbol section", "score": 0.9, "metadata_score": 20.0},
+            {"pg_id": 3, "doc_id": "doc-api", "content": "same doc supporting section", "score": 0.8, "metadata_score": 18.0},
+            {"pg_id": 4, "doc_id": "doc-other", "content": "isolated best rerank", "score": 0.7, "metadata_score": 0.0},
+        ]
+
+        pure = rerank_results("q", rows, FakeReranker(), top_k=2, final_score_mode="rerank")
+        fused = rerank_results(
+            "q",
+            rows,
+            FakeReranker(),
+            top_k=2,
+            final_score_mode="rerank_candidate_group_z",
+            candidate_score_weight=0.1,
+            group_score_mode="doc",
+            group_score_weight=1.1,
+            group_score_top_n=2,
+            metadata_score_weight=0.8,
+        )
+
+        self.assertEqual(pure[0]["pg_id"], 4)
+        self.assertEqual(fused[0]["doc_id"], "doc-api")
+        self.assertEqual(fused[0]["final_score_mode"], "rerank_candidate_group_z")
+        self.assertEqual(fused[0]["group_score_mode"], "doc")
+        self.assertEqual(fused[0]["group_score_weight"], 1.1)
+        self.assertEqual(fused[0]["metadata_score_weight"], 0.8)
+        self.assertIn("group", fused[0]["scores"])
+        self.assertIn("metadata_z", fused[0]["scores"])
+
+    def test_benchmark_v219_artifact_improves_over_v25_before_product_migration(self):
+        root = os.path.dirname(os.path.dirname(FINAL_ROOT))
+        v25_path = os.path.join(
+            root,
+            "benchmarks",
+            "rag-benchmark",
+            "results",
+            "experiments",
+            "v2-5-rerank-fusion",
+            "retrieval_metrics.json",
+        )
+        v219_path = os.path.join(
+            root,
+            "benchmarks",
+            "rag-benchmark",
+            "results",
+            "experiments",
+            "v2-19-metadata-final-score",
+            "retrieval_bge_candidate_grid_formal.json",
+        )
+        with open(v25_path, encoding="utf-8") as handle:
+            v25 = json.load(handle)["best_ndcg10"]
+        with open(v219_path, encoding="utf-8") as handle:
+            v219 = json.load(handle)["best"]["summary"]
+
+        self.assertAlmostEqual(v25, 0.6419787892633181)
+        self.assertAlmostEqual(v219["ndcg@10"], 0.7245549517336562)
+        self.assertGreater(v219["ndcg@10"], v25)
+        self.assertGreaterEqual(v219["hit_rate@10"], 0.98)
 
     def test_query_variants_survive_llm_rewrite_timeout(self):
         from concurrent.futures import ThreadPoolExecutor

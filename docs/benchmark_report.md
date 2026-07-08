@@ -29,30 +29,34 @@ and write artifacts under `results/experiments/`; they are retrieval-only unless
 | v2.2 | Weighted Hybrid + doc-window + BGE reranker | 0.6120 | 0.5275 | 0.9267 | 0.7800 | Retrieval-only; generation not rerun. |
 | v2.3 | Candidate grid best: Weighted Hybrid + doc-window + BGE reranker | 0.6163 | 0.5310 | 0.9133 | 0.7800 | Retrieval-only; generation/RAGAS not rerun. |
 | v2.4 | Plain Weighted Hybrid in deterministic-routes no-rerank check | 0.4383 | 0.3858 | 0.8600 | 0.6200 | No-rerank diagnostic; deterministic variants/routes path dropped to NDCG@10=0.2665. |
-| v2.5 | Weighted Hybrid + doc-window + BGE reranker + candidate-score fusion | 0.6420 | 0.5678 | 0.9400 | 0.7867 | Retrieval-only; current best strict aggregate result. |
+| v2.5 | Weighted Hybrid + doc-window + BGE reranker + candidate-score fusion | 0.6420 | 0.5678 | 0.9400 | 0.7867 | Retrieval-only; first strong fusion result. |
+| v2.14 | Metadata grid + group-aware candidate fusion | 0.6886 | 0.6149 | 0.9267 | 0.8133 | Retrieval-only; added metadata/doc grouping. |
+| v2.16 | Metadata symbol boost + group-aware fusion | 0.7064 | 0.6356 | 0.9667 | 0.8267 | Retrieval-only; stronger API/symbol matching. |
+| v2.18 | Exact symbol boost strengthened | 0.7123 | 0.6401 | 0.9733 | 0.8333 | Retrieval-only; exact symbol cases improved. |
+| v2.19 | Metadata final-score fusion | 0.7246 | 0.6480 | 0.9800 | 0.8600 | Retrieval-only; current best strict aggregate result. |
 
-The latest best strict retrieval-only result is `v2.5 NDCG@10=0.6420`. v2.4 is a
-diagnostic negative result for broad deterministic routes, not a new best run. v2.5 shows that
-ranking improves when the BGE reranker score is fused with the original candidate acquisition
-score. These results do not support claiming aggregate `NDCG@10=0.76`, `0.83`, `0.86`, or
-`0.87`.
+The latest best strict retrieval-only result is `v2.19 NDCG@10=0.7246`. v2.4 is a
+diagnostic negative result for broad deterministic routes, not a new best run. The improvement
+from v2.5 to v2.19 comes from fusing reranker score, original candidate score, doc-level group
+score, and metadata/symbol score. These results do not support claiming aggregate
+`NDCG@10=0.76`, `0.83`, `0.86`, or `0.87`.
 
 ### Metric Reading
 
-| Metric | What it tests | Current v2.5 interpretation |
+| Metric | What it tests | Current v2.19 interpretation |
 |---|---|---|
-| Hit@10 | Whether top 10 contains at least one relevant chunk. | 0.9400 means most questions find some evidence. |
-| Recall@10 | How many of all graded relevant chunks appear in top 10. | 0.5678 means evidence coverage improved but is still incomplete. |
-| NDCG@10 | Whether highly relevant chunks are ranked early in top 10. | 0.6420 shows useful ranking, but not near an ideal order. |
-| Oracle NDCG@10 | Best possible top-10 order if candidate chunks were perfectly reranked. | v2.5 doc-window candidate pool can reach oracle 0.8321, so ranking and candidate gaps both remain. |
+| Hit@10 | Whether top 10 contains at least one relevant chunk. | 0.9800 means almost every query finds at least one relevant chunk. |
+| Recall@10 | How many of all graded relevant chunks appear in top 10. | 0.6480 means evidence coverage is materially better but still incomplete for multi-evidence questions. |
+| NDCG@10 | Whether highly relevant chunks are ranked early in top 10. | 0.7246 is the current best strict ranking result. |
+| Oracle NDCG@10 | Best possible top-10 order if candidate chunks were perfectly reranked. | v2.5 doc-window candidate pool reached oracle 0.8321, so v2.19 still has room in ranking and candidate acquisition. |
 
 The current bottleneck is candidate acquisition rather than basic hit rate. Candidate-grid
 expansion slightly improves strict NDCG, but low-ceiling review still shows missing evidence for
 procedural, document-origin, and English-document queries. v2.4 shows that broad deterministic
-query variants/routes are noisy and should remain opt-in. v2.5 shows pure reranker sorting loses
-some useful upstream candidate signal. The next retrieval work should target a productized
-candidate-score fusion path, narrower exact metadata/API-symbol boosts, better heading-aware
-indexing, graph/path-aware recall, and low-ceiling label review.
+query variants/routes are noisy and should remain opt-in. v2.19 shows that pure reranker sorting
+still benefits from upstream candidate, doc-group, and metadata/symbol signals. The next retrieval
+work should target better heading-aware indexing, graph/path-aware recall, and low-ceiling label
+review.
 
 ### About the 0.76 Number
 
@@ -97,7 +101,7 @@ Generation is evaluated with each benchmark version's selected retriever:
 The current strict exact/graded chunk metric should not be presented as `NDCG@10=0.86` or
 `0.87`. The reproducible v1 result is `BGE-M3 Dense NDCG@10=0.4045`; the frozen v2
 formal result is `Weighted Hybrid RRF NDCG@10=0.4338`; the latest retrieval-only
-best experiment is `v2.5 rerank fusion NDCG@10=0.6420`. The v2.4 deterministic routes check
+best experiment is `v2.19 metadata final-score fusion NDCG@10=0.7246`. The v2.4 deterministic routes check
 did not improve the best result. Older `0.76`-level numbers refer to document-level hit/recall,
 candidate recall, group-level recall, oracle-related ceilings, or individual query scores, not
 the final aggregate strict chunk-level NDCG@10.
@@ -108,6 +112,5 @@ many queries are Chinese. BM25 is lexical, so it helps only when the query conta
 technical terms; weighted RRF works by downweighting BM25 noise rather than treating it as
 equal to Dense.
 
-Next optimization paths include narrower query translation/keyword expansion, exact
-title/source-path/API-symbol boosting, parent-section indexing, graph/path-aware recall, and a
-focused human review pass over low-ceiling v2 queries.
+Next optimization paths include narrower query translation/keyword expansion, parent-section
+indexing, graph/path-aware recall, and a focused human review pass over low-ceiling v2 queries.

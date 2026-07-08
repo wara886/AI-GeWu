@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 from pathlib import Path
+from collections import defaultdict
 from typing import Dict, List, Sequence
 
 
@@ -167,9 +168,15 @@ def rerank_results(
     scoring_rows: Sequence[Dict] | None = None,
     final_score_mode: str = "rerank",
     candidate_score_weight: float = 0.0,
+    group_score_mode: str = "doc",
+    group_score_weight: float = 0.0,
+    group_score_top_n: int = 2,
+    metadata_score_weight: float = 0.0,
 ) -> List[Dict]:
     if not rows:
         return []
+    if final_score_mode not in {"rerank", "rerank_candidate_z", "rerank_candidate_group_z"}:
+        raise LocalRerankerError(f"不支持的 reranker final score mode: {final_score_mode}")
     scoring = list(scoring_rows) if scoring_rows is not None else list(rows)
     scores = reranker.score(query, scoring)
     if len(scores) != len(rows):
@@ -180,6 +187,10 @@ def rerank_results(
         item = dict(row)
         item["pre_rerank_score"] = float(row.get("score", 0.0) or 0.0)
         item["rerank_score"] = float(score)
+        scores_map = dict(row.get("scores") or {})
+        scores_map["pre_rerank"] = item["pre_rerank_score"]
+        scores_map["reranker"] = float(score)
+        item["scores"] = scores_map
         item["score"] = float(score)
         if scoring_row.get("rerank_input_mode"):
             item["rerank_input_mode"] = scoring_row.get("rerank_input_mode")
@@ -187,10 +198,22 @@ def rerank_results(
             item["rerank_input_sha256"] = scoring_row.get("rerank_input_sha256")
         reranked.append(item)
 
-    if final_score_mode == "rerank_candidate_z" and candidate_score_weight > 0:
-        _apply_candidate_score_fusion(reranked, candidate_score_weight)
+    _apply_final_scores(
+        reranked,
+        final_score_mode=final_score_mode,
+        candidate_score_weight=float(candidate_score_weight),
+        group_score_mode=group_score_mode,
+        group_score_weight=float(group_score_weight),
+        group_score_top_n=int(group_score_top_n),
+        metadata_score_weight=float(metadata_score_weight),
+    )
 
-    reranked.sort(key=lambda item: float(item.get("score", 0.0) or 0.0), reverse=True)
+    reranked.sort(
+        key=lambda item: (
+            -float(item.get("score", 0.0) or 0.0),
+            int(item.get("rank") or item.get("candidate_rank") or 0),
+        )
+    )
     for rank, item in enumerate(reranked, start=1):
         item["rank"] = rank
     return reranked[:top_k]
@@ -206,16 +229,106 @@ def _z_scores(values: Sequence[float]) -> List[float]:
     return [(float(value) - mean) / stdev for value in values]
 
 
-def _apply_candidate_score_fusion(rows: List[Dict], candidate_score_weight: float) -> None:
+def _apply_final_scores(
+    rows: List[Dict],
+    *,
+    final_score_mode: str,
+    candidate_score_weight: float,
+    group_score_mode: str,
+    group_score_weight: float,
+    group_score_top_n: int,
+    metadata_score_weight: float,
+) -> None:
+    if final_score_mode == "rerank":
+        for row in rows:
+            row["score"] = float(row.get("rerank_score", 0.0) or 0.0)
+            row["final_score_mode"] = "rerank"
+            row["scores"]["final"] = row["score"]
+        return
+
     rerank_z = _z_scores([float(row.get("rerank_score", 0.0) or 0.0) for row in rows])
     candidate_z = _z_scores([float(row.get("pre_rerank_score", 0.0) or 0.0) for row in rows])
-    for row, rz, cz in zip(rows, rerank_z, candidate_z):
-        fused = rz + float(candidate_score_weight) * cz
+    metadata_z = _z_scores([_metadata_score(row) for row in rows])
+    base_scores = [rz + float(candidate_score_weight) * cz for rz, cz in zip(rerank_z, candidate_z)]
+    group_scores = (
+        _group_aggregate_scores(
+            rows,
+            base_scores,
+            group_score_mode=group_score_mode,
+            group_score_top_n=group_score_top_n,
+        )
+        if final_score_mode == "rerank_candidate_group_z"
+        else [0.0 for _row in rows]
+    )
+    for row, rz, cz, mz, base_score, group_score in zip(
+        rows,
+        rerank_z,
+        candidate_z,
+        metadata_z,
+        base_scores,
+        group_scores,
+    ):
+        fused = base_score + float(group_score_weight) * group_score + float(metadata_score_weight) * mz
         row["rerank_score_z"] = rz
         row["candidate_score_z"] = cz
-        row["final_score_mode"] = "rerank_candidate_z"
+        row["metadata_score_z"] = mz
+        row["group_score"] = group_score
+        row["group_score_mode"] = group_score_mode
+        row["group_score_weight"] = float(group_score_weight)
+        row["group_score_top_n"] = int(group_score_top_n)
+        row["metadata_score_weight"] = float(metadata_score_weight)
+        row["final_score_mode"] = final_score_mode
         row["candidate_score_weight"] = float(candidate_score_weight)
         row["score"] = fused
+        row["scores"]["final"] = fused
+        row["scores"]["reranker_z"] = rz
+        row["scores"]["pre_rerank_z"] = cz
+        row["scores"]["metadata_z"] = mz
+        row["scores"]["group"] = group_score
+
+
+def _metadata_score(row: Dict) -> float:
+    value = row.get("metadata_score")
+    if value is None:
+        value = (row.get("scores") or {}).get("metadata")
+    try:
+        return float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _group_aggregate_scores(
+    rows: Sequence[Dict],
+    base_scores: Sequence[float],
+    *,
+    group_score_mode: str,
+    group_score_top_n: int,
+) -> List[float]:
+    if group_score_mode not in {"doc", "parent", "section"}:
+        raise LocalRerankerError(f"不支持的 reranker group score mode: {group_score_mode}")
+    top_n = max(1, int(group_score_top_n))
+    grouped: Dict[object, List[float]] = defaultdict(list)
+    for row, score in zip(rows, base_scores):
+        grouped[_group_key(row, group_score_mode)].append(float(score))
+    group_values = {key: sum(sorted(values, reverse=True)[:top_n]) for key, values in grouped.items()}
+    return [float(group_values.get(_group_key(row, group_score_mode), 0.0)) for row in rows]
+
+
+def _group_key(row: Dict, group_score_mode: str):
+    if group_score_mode == "doc":
+        return row.get("doc_id") or row.get("external_chunk_id") or row.get("pg_id")
+    if group_score_mode == "parent":
+        return (
+            row.get("doc_id") or row.get("external_chunk_id") or row.get("pg_id"),
+            row.get("parent_chunk_idx"),
+        )
+    if group_score_mode == "section":
+        metadata = row.get("metadata") or {}
+        section = row.get("section_title_path") or metadata.get("section_title_path") or row.get("section_heading") or ""
+        if isinstance(section, list):
+            section = " > ".join(str(item) for item in section)
+        return (row.get("doc_id") or row.get("external_chunk_id") or row.get("pg_id"), str(section))
+    raise LocalRerankerError(f"不支持的 reranker group score mode: {group_score_mode}")
 
 
 def text_sha256(text: str) -> str:

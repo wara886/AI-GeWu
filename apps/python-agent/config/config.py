@@ -148,8 +148,12 @@ class APIConfig:
         self.rag_reranker_max_length = 512
         self.rag_reranker_input_mode = "metadata_context"
         self.rag_reranker_input_neighbor_window = 1
-        self.rag_reranker_final_score_mode = "rerank_candidate_z"
-        self.rag_reranker_candidate_score_weight = 0.4
+        self.rag_reranker_final_score_mode = "rerank_candidate_group_z"
+        self.rag_reranker_candidate_score_weight = 0.1
+        self.rag_reranker_group_score_mode = "doc"
+        self.rag_reranker_group_score_weight = 1.1
+        self.rag_reranker_group_score_top_n = 2
+        self.rag_reranker_metadata_score_weight = 0.8
         self.enable_hybrid_search = False
         self.rag_milvus_dim = 1024
 
@@ -324,8 +328,12 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_reranker_max_length = rag.get("reranker_max_length", 512)
         c.rag_reranker_input_mode = rag.get("reranker_input_mode", "metadata_context")
         c.rag_reranker_input_neighbor_window = rag.get("reranker_input_neighbor_window", 1)
-        c.rag_reranker_final_score_mode = rag.get("reranker_final_score_mode", "rerank_candidate_z")
-        c.rag_reranker_candidate_score_weight = rag.get("reranker_candidate_score_weight", 0.4)
+        c.rag_reranker_final_score_mode = rag.get("reranker_final_score_mode", "rerank_candidate_group_z")
+        c.rag_reranker_candidate_score_weight = rag.get("reranker_candidate_score_weight", 0.1)
+        c.rag_reranker_group_score_mode = rag.get("reranker_group_score_mode", "doc")
+        c.rag_reranker_group_score_weight = rag.get("reranker_group_score_weight", 1.1)
+        c.rag_reranker_group_score_top_n = rag.get("reranker_group_score_top_n", 2)
+        c.rag_reranker_metadata_score_weight = rag.get("reranker_metadata_score_weight", 0.8)
         c.enable_hybrid_search = rag.get("enable_hybrid_search", False)
         c.rag_milvus_dim = rag.get("rag_milvus_dim", 1024)
 
@@ -473,6 +481,32 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
                 "忽略无效浮点环境变量 AGI_RAG_RERANKER_CANDIDATE_SCORE_WEIGHT=%r",
                 reranker_candidate_weight,
             )
+    c.rag_reranker_group_score_mode = os.environ.get(
+        "AGI_RAG_RERANKER_GROUP_SCORE_MODE",
+        c.rag_reranker_group_score_mode,
+    )
+    reranker_group_weight = os.environ.get("AGI_RAG_RERANKER_GROUP_SCORE_WEIGHT")
+    if reranker_group_weight is not None:
+        try:
+            c.rag_reranker_group_score_weight = float(reranker_group_weight)
+        except ValueError:
+            logger.warning(
+                "忽略无效浮点环境变量 AGI_RAG_RERANKER_GROUP_SCORE_WEIGHT=%r",
+                reranker_group_weight,
+            )
+    c.rag_reranker_group_score_top_n = _env_int(
+        "AGI_RAG_RERANKER_GROUP_SCORE_TOP_N",
+        c.rag_reranker_group_score_top_n,
+    )
+    reranker_metadata_weight = os.environ.get("AGI_RAG_RERANKER_METADATA_SCORE_WEIGHT")
+    if reranker_metadata_weight is not None:
+        try:
+            c.rag_reranker_metadata_score_weight = float(reranker_metadata_weight)
+        except ValueError:
+            logger.warning(
+                "忽略无效浮点环境变量 AGI_RAG_RERANKER_METADATA_SCORE_WEIGHT=%r",
+                reranker_metadata_weight,
+            )
     c.memory_embedding_enabled = _env_bool("AGI_MEMORY_EMBEDDING_ENABLED", c.memory_embedding_enabled)
 
     if c.rrf_constant_k <= 0:
@@ -518,11 +552,20 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_reranker_input_mode = "metadata_context"
     if c.rag_reranker_input_neighbor_window < 0:
         c.rag_reranker_input_neighbor_window = 1
-    c.rag_reranker_final_score_mode = (c.rag_reranker_final_score_mode or "rerank_candidate_z").strip().lower()
-    if c.rag_reranker_final_score_mode not in {"rerank", "rerank_candidate_z"}:
-        c.rag_reranker_final_score_mode = "rerank_candidate_z"
+    c.rag_reranker_final_score_mode = (c.rag_reranker_final_score_mode or "rerank_candidate_group_z").strip().lower()
+    if c.rag_reranker_final_score_mode not in {"rerank", "rerank_candidate_z", "rerank_candidate_group_z"}:
+        c.rag_reranker_final_score_mode = "rerank_candidate_group_z"
     if c.rag_reranker_candidate_score_weight < 0:
-        c.rag_reranker_candidate_score_weight = 0.4
+        c.rag_reranker_candidate_score_weight = 0.1
+    c.rag_reranker_group_score_mode = (c.rag_reranker_group_score_mode or "doc").strip().lower()
+    if c.rag_reranker_group_score_mode not in {"doc", "parent", "section"}:
+        c.rag_reranker_group_score_mode = "doc"
+    if c.rag_reranker_group_score_weight < 0:
+        c.rag_reranker_group_score_weight = 1.1
+    if c.rag_reranker_group_score_top_n <= 0:
+        c.rag_reranker_group_score_top_n = 2
+    if c.rag_reranker_metadata_score_weight < 0:
+        c.rag_reranker_metadata_score_weight = 0.8
     if c.rag_milvus_dim <= 0:
         c.rag_milvus_dim = 1024
     if c.rag_rewrite_num_queries <= 0:
