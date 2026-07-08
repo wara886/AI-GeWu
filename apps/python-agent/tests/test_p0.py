@@ -298,6 +298,36 @@ class P0BaselineTests(unittest.TestCase):
         self.assertTrue(memory.items[0].superseded)
         self.assertEqual(memory.items[1].supersedes, [1])
 
+    def test_long_term_memory_quarantine_filters_recall_and_restores(self):
+        from internal.memory.memory import LongTerm
+
+        class FakeInfra:
+            def __init__(self):
+                self.next_id = 1
+                self.quarantined = []
+
+            def save_long_term_item(self, content, importance, embedding_json, user_id="default_user"):
+                saved_id = self.next_id
+                self.next_id += 1
+                return saved_id
+
+            def set_long_term_quarantine(self, item_id, quarantined, reason="", user_id="default_user"):
+                self.quarantined.append((item_id, quarantined, reason, user_id))
+                return True
+
+        inf = FakeInfra()
+        memory = LongTerm(SimpleNamespace(memory_embedding_enabled=False), inf, user_id="alice")
+        memory.add("我喜欢 Python RAG")
+
+        self.assertTrue(memory.quarantine(1, "manual"))
+        self.assertEqual(inf.quarantined[-1], (1, True, "manual", "alice"))
+        self.assertEqual(memory.recall("Python RAG", top_k=3), [])
+        self.assertEqual(memory.quarantined_items()[0]["quarantine_reason"], "manual")
+
+        self.assertTrue(memory.unquarantine(1))
+        self.assertEqual(inf.quarantined[-1], (1, False, "", "alice"))
+        self.assertEqual(memory.recall("Python RAG", top_k=3)[0].id, 1)
+
     def test_text_splitter_preserves_overlap(self):
         chunks = TextSplitter(chunk_size=4, overlap=1).split("abcdefgh")
         self.assertEqual([chunk.content for chunk in chunks], ["abcd", "defg", "gh"])
@@ -1113,7 +1143,12 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("user_id = _user_id_from_auth(authorization, user_id)", source)
         self.assertIn('@app.get("/api/memory/superseded")', source)
         self.assertIn('@app.get("/api/memory/quarantined")', source)
+        self.assertIn('@app.post("/api/memory/quarantine")', source)
+        self.assertIn('@app.post("/api/memory/unquarantine")', source)
         self.assertIn("list_superseded_long_term_items", source)
+        self.assertIn("list_quarantined_long_term_items", source)
+        self.assertIn("agent.ltm.quarantine", source)
+        self.assertIn("agent.ltm.unquarantine", source)
 
     def test_sse_helpers_emit_json_events_and_chunk_text(self):
         from internal.handler.handler import (

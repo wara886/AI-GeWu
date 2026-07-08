@@ -232,6 +232,8 @@ class LongTermRow:
     embedding: Optional[List[float]] = None
     superseded: bool = False
     supersedes: Optional[List[int]] = None
+    quarantined: bool = False
+    quarantine_reason: str = ""
 
 
 class Infrastructure:
@@ -327,6 +329,8 @@ class Infrastructure:
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS superseded_by INT",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS superseded_at TIMESTAMP",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS supersedes JSONB",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS quarantined BOOLEAN NOT NULL DEFAULT FALSE",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS quarantine_reason TEXT",
             "CREATE INDEX IF NOT EXISTS chat_history_user_created_idx ON chat_history (user_id, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_id_idx ON long_term_memory (user_id, id)",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS external_chunk_id TEXT",
@@ -543,15 +547,18 @@ class Infrastructure:
                 cur.execute(
                     """SELECT id, content, importance, embedding,
                               COALESCE(superseded, FALSE) AS superseded,
-                              COALESCE(supersedes, '[]'::jsonb) AS supersedes
+                              COALESCE(supersedes, '[]'::jsonb) AS supersedes,
+                              COALESCE(quarantined, FALSE) AS quarantined,
+                              COALESCE(quarantine_reason, '') AS quarantine_reason
                        FROM long_term_memory
                        WHERE user_id = %s
                          AND COALESCE(superseded, FALSE) = FALSE
+                         AND COALESCE(quarantined, FALSE) = FALSE
                        ORDER BY id""",
                     (user_id or "default_user",),
                 )
                 rows = []
-                for rid, content, importance, emb_json, superseded, supersedes in cur.fetchall():
+                for rid, content, importance, emb_json, superseded, supersedes, quarantined, quarantine_reason in cur.fetchall():
                     emb = None
                     if emb_json:
                         try:
@@ -565,6 +572,8 @@ class Infrastructure:
                         embedding=emb,
                         superseded=bool(superseded),
                         supersedes=list(supersedes or []),
+                        quarantined=bool(quarantined),
+                        quarantine_reason=str(quarantine_reason or ""),
                     ))
                 return rows
         except Exception as e:
@@ -600,6 +609,52 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  加载已替换长期记忆失败: %s", e)
             return []
+
+    def list_quarantined_long_term_items(self, user_id: str = "default_user", limit: int = 50) -> List[Dict[str, Any]]:
+        if not self._pg:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT id, content, importance, quarantine_reason, created_at
+                       FROM long_term_memory
+                       WHERE user_id = %s
+                         AND COALESCE(quarantined, FALSE) = TRUE
+                       ORDER BY id DESC
+                       LIMIT %s""",
+                    (user_id or "default_user", max(1, min(int(limit or 50), 200))),
+                )
+                return [
+                    {
+                        "id": rid,
+                        "content": content,
+                        "importance": float(importance or 0.0),
+                        "quarantined": True,
+                        "quarantine_reason": str(reason or ""),
+                        "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+                    }
+                    for rid, content, importance, reason, created_at in cur.fetchall()
+                ]
+        except Exception as e:
+            logger.warning("⚠️  加载隔离长期记忆失败: %s", e)
+            return []
+
+    def set_long_term_quarantine(self, item_id: int, quarantined: bool, reason: str = "", user_id: str = "default_user") -> bool:
+        if not self._pg or not item_id:
+            return False
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """UPDATE long_term_memory
+                       SET quarantined = %s,
+                           quarantine_reason = NULLIF(%s, '')
+                       WHERE id = %s AND user_id = %s""",
+                    (bool(quarantined), reason if quarantined else "", int(item_id), user_id or "default_user"),
+                )
+                return bool(cur.rowcount)
+        except Exception as e:
+            logger.warning("⚠️  更新长期记忆隔离状态失败: %s", e)
+            return False
 
     def mark_long_term_superseded(self, old_ids: List[int], new_id: int = 0, user_id: str = "default_user") -> int:
         if not self._pg or not old_ids:

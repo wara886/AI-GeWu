@@ -76,6 +76,11 @@ class DocumentIngestRequest(BaseModel):
     version_id: str = ""
 
 
+class MemoryQuarantineRequest(BaseModel):
+    id: int = Field(..., gt=0)
+    reason: str = ""
+
+
 class MCPParam(BaseModel):
     name: str
     description: str = ""
@@ -630,10 +635,36 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return {"items": items[: max(1, min(int(limit or 50), 200))], "success": True}
 
     @app.get("/api/memory/quarantined")
-    async def memory_quarantined(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+    async def memory_quarantined(limit: int = 50, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         user_id = _user_id_from_auth(authorization, user_id)
         agent._ensure_user_context(user_id)
-        return {"items": [], "supported": False, "reason": "quarantine_not_enabled", "success": True}
+        items = []
+        if hasattr(inf, "list_quarantined_long_term_items"):
+            items.extend(inf.list_quarantined_long_term_items(user_id, limit=limit))
+        seen = {item.get("id") for item in items if item.get("id")}
+        if hasattr(agent.ltm, "quarantined_items"):
+            for item in agent.ltm.quarantined_items(limit=limit):
+                if item.get("id") not in seen:
+                    items.append(item)
+        return {"items": items[: max(1, min(int(limit or 50), 200))], "success": True}
+
+    @app.post("/api/memory/quarantine")
+    async def memory_quarantine(req: MemoryQuarantineRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        user_id = _user_id_from_auth(authorization, user_id)
+        agent._ensure_user_context(user_id)
+        ok = agent.ltm.quarantine(req.id, req.reason)
+        if not ok:
+            raise HTTPException(status_code=404, detail="长期记忆不存在")
+        return {"ok": True, "id": req.id, "success": True}
+
+    @app.post("/api/memory/unquarantine")
+    async def memory_unquarantine(req: MemoryQuarantineRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        user_id = _user_id_from_auth(authorization, user_id)
+        agent._ensure_user_context(user_id)
+        ok = agent.ltm.unquarantine(req.id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="长期记忆不存在")
+        return {"ok": True, "id": req.id, "success": True}
 
     @app.get("/api/snapshots")
     async def snapshots(limit: int = 50):

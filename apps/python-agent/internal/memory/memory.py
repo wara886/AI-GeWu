@@ -21,6 +21,8 @@ class Item:
     id: int = 0
     superseded: bool = False
     supersedes: Optional[List[int]] = None
+    quarantined: bool = False
+    quarantine_reason: str = ""
 
 
 class ShortTerm:
@@ -100,6 +102,8 @@ class LongTerm:
                 embedding=r.embedding,
                 superseded=bool(getattr(r, "superseded", False)),
                 supersedes=list(getattr(r, "supersedes", []) or []),
+                quarantined=bool(getattr(r, "quarantined", False)),
+                quarantine_reason=str(getattr(r, "quarantine_reason", "") or ""),
             )
             for r in rows
         ]
@@ -146,11 +150,15 @@ class LongTerm:
                 query_emb = None
 
         if not query_emb:
-            return [item for item in self.items if not getattr(item, "superseded", False)][:top_k]
+            return [
+                item
+                for item in self.items
+                if not getattr(item, "superseded", False) and not getattr(item, "quarantined", False)
+            ][:top_k]
 
         scored: List[tuple] = []
         for item in self.items:
-            if getattr(item, "superseded", False):
+            if getattr(item, "superseded", False) or getattr(item, "quarantined", False):
                 continue
             if item.embedding:
                 sim = self._cosine_similarity(query_emb, item.embedding)
@@ -167,7 +175,7 @@ class LongTerm:
             return []
         scored: List[tuple] = []
         for item in self.items:
-            if getattr(item, "superseded", False):
+            if getattr(item, "superseded", False) or getattr(item, "quarantined", False):
                 continue
             item_tokens = set(_tokenize_zh(item.content or ""))
             if not item_tokens:
@@ -246,13 +254,70 @@ class LongTerm:
                 item.supersedes = existing
         return marked
 
+    def quarantine(self, item_id: int, reason: str = "") -> bool:
+        target_id = int(item_id or 0)
+        if not target_id:
+            return False
+        updated = False
+        for item in self.items:
+            if item.id == target_id:
+                item.quarantined = True
+                item.quarantine_reason = reason or ""
+                updated = True
+                break
+        if hasattr(self.inf, "set_long_term_quarantine"):
+            try:
+                stored = self.inf.set_long_term_quarantine(target_id, True, reason or "", self.user_id)
+            except TypeError:
+                stored = self.inf.set_long_term_quarantine(target_id, True, reason or "")
+            updated = bool(stored) or updated
+            if stored and not updated and hasattr(self.inf, "load_long_term_items"):
+                self.load_from_storage()
+        return updated
+
+    def unquarantine(self, item_id: int) -> bool:
+        target_id = int(item_id or 0)
+        if not target_id:
+            return False
+        updated = False
+        for item in self.items:
+            if item.id == target_id:
+                item.quarantined = False
+                item.quarantine_reason = ""
+                updated = True
+                break
+        if hasattr(self.inf, "set_long_term_quarantine"):
+            try:
+                stored = self.inf.set_long_term_quarantine(target_id, False, "", self.user_id)
+            except TypeError:
+                stored = self.inf.set_long_term_quarantine(target_id, False, "")
+            updated = bool(stored) or updated
+            if stored and hasattr(self.inf, "load_long_term_items"):
+                self.load_from_storage()
+        return updated
+
+    def quarantined_items(self, limit: int = 50) -> List[Dict[str, Any]]:
+        max_items = max(1, min(int(limit or 50), 200))
+        items = []
+        for item in self.items:
+            if not getattr(item, "quarantined", False):
+                continue
+            items.append({
+                "id": getattr(item, "id", 0),
+                "content": getattr(item, "content", ""),
+                "importance": float(getattr(item, "importance", 0.0) or 0.0),
+                "quarantined": True,
+                "quarantine_reason": str(getattr(item, "quarantine_reason", "") or ""),
+            })
+        return items[:max_items]
+
     def _conflicting_item_ids(self, content: str) -> List[int]:
         category, value = _memory_fact_signature(content)
         if not category or not value:
             return []
         old_ids = []
         for item in self.items:
-            if getattr(item, "superseded", False) or not getattr(item, "id", 0):
+            if getattr(item, "superseded", False) or getattr(item, "quarantined", False) or not getattr(item, "id", 0):
                 continue
             old_category, old_value = _memory_fact_signature(item.content)
             if old_category == category and old_value and old_value != value:
