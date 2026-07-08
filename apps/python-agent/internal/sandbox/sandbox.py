@@ -250,6 +250,27 @@ class DockerSandbox:
         )
 
 
+class MockSandbox:
+    backend = "mock"
+
+    def __init__(self, cfg: SandboxConfig):
+        self.cfg = cfg
+
+    def exec(self, command: str, validation: ValidationResult, timeout_s: int, max_output: int) -> ExecResult:
+        stdout = f"[mock sandbox] command accepted but not executed: {command}\n"
+        stdout, stderr, truncated = _truncate_outputs(stdout, "", max_output)
+        return ExecResult(
+            command=command,
+            validation=validation,
+            stdout=stdout,
+            stderr=stderr,
+            exit_code=0,
+            duration_ms=0,
+            backend=self.backend,
+            truncated=truncated,
+        )
+
+
 def build_docker_args(command: str, cfg: SandboxConfig) -> List[str]:
     args = [
         "run",
@@ -287,7 +308,12 @@ def exec_command_sandbox(args: Dict[str, Any], cfg: Optional[Any] = None) -> Exe
     if validation.level == "warn" and not confirm:
         return ExecResult(command=command, validation=validation, exit_code=-2, backend=_backend_name(sandbox_cfg))
 
-    backend = DockerSandbox(sandbox_cfg) if sandbox_cfg.backend == "docker" else LocalSandbox(sandbox_cfg)
+    if sandbox_cfg.backend == "docker":
+        backend = DockerSandbox(sandbox_cfg)
+    elif sandbox_cfg.backend == "mock":
+        backend = MockSandbox(sandbox_cfg)
+    else:
+        backend = LocalSandbox(sandbox_cfg)
     return backend.exec(command, validation, timeout_s, max_output)
 
 
@@ -298,6 +324,9 @@ def sandbox_status(cfg: Optional[Any] = None) -> Dict[str, Any]:
         docker = DockerSandbox(sandbox_cfg)
         available = docker.available()
         effective_backend = "docker" if available else "unavailable"
+    elif configured_backend == "mock":
+        available = True
+        effective_backend = "mock"
     else:
         available = True
         effective_backend = "local-restricted"
@@ -318,7 +347,11 @@ def sandbox_status(cfg: Optional[Any] = None) -> Dict[str, Any]:
 
 
 def _backend_name(cfg: SandboxConfig) -> str:
-    return "docker" if cfg.backend == "docker" else "local-restricted"
+    if cfg.backend == "docker":
+        return "docker"
+    if cfg.backend == "mock":
+        return "mock"
+    return "local-restricted"
 
 
 def _truncate_outputs(stdout: str, stderr: str, max_output: int) -> tuple:
