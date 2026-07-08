@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import statistics
 import os
 import sys
 import threading
@@ -164,6 +165,8 @@ def rerank_results(
     *,
     top_k: int,
     scoring_rows: Sequence[Dict] | None = None,
+    final_score_mode: str = "rerank",
+    candidate_score_weight: float = 0.0,
 ) -> List[Dict]:
     if not rows:
         return []
@@ -184,10 +187,35 @@ def rerank_results(
             item["rerank_input_sha256"] = scoring_row.get("rerank_input_sha256")
         reranked.append(item)
 
+    if final_score_mode == "rerank_candidate_z" and candidate_score_weight > 0:
+        _apply_candidate_score_fusion(reranked, candidate_score_weight)
+
     reranked.sort(key=lambda item: float(item.get("score", 0.0) or 0.0), reverse=True)
     for rank, item in enumerate(reranked, start=1):
         item["rank"] = rank
     return reranked[:top_k]
+
+
+def _z_scores(values: Sequence[float]) -> List[float]:
+    if not values:
+        return []
+    if len(values) == 1:
+        return [0.0]
+    mean = statistics.mean(values)
+    stdev = statistics.pstdev(values) or 1.0
+    return [(float(value) - mean) / stdev for value in values]
+
+
+def _apply_candidate_score_fusion(rows: List[Dict], candidate_score_weight: float) -> None:
+    rerank_z = _z_scores([float(row.get("rerank_score", 0.0) or 0.0) for row in rows])
+    candidate_z = _z_scores([float(row.get("pre_rerank_score", 0.0) or 0.0) for row in rows])
+    for row, rz, cz in zip(rows, rerank_z, candidate_z):
+        fused = rz + float(candidate_score_weight) * cz
+        row["rerank_score_z"] = rz
+        row["candidate_score_z"] = cz
+        row["final_score_mode"] = "rerank_candidate_z"
+        row["candidate_score_weight"] = float(candidate_score_weight)
+        row["score"] = fused
 
 
 def text_sha256(text: str) -> str:

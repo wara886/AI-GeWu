@@ -13,6 +13,7 @@ This document tracks the Python agent runtime alignment against the local Go ref
 | P3 | Runtime stream events | Done | `graph_ready`, `node_start`, `step`, `node_done`, `replan` emitted from task snapshots, stream smoke |
 | P4 | Document library frontend | Done | `/api/documents` list/read/ingest wired into client, frontend tests, API smoke |
 | P5 | Go-compatible SSE event display | Done | Client renders `route`, `tool_call`, `rag_result`, runtime graph events, memory events; frontend tests and stream smoke |
+| P6 | Product RAG v2.5 rerank fusion | Done | Candidate-score fusion productized as `rerank_candidate_z` with weight 0.4; config/env tests and full P0 |
 
 ## Current Functional Coverage
 
@@ -25,6 +26,7 @@ This document tracks the Python agent runtime alignment against the local Go ref
 | Sandbox execution | Implemented with Docker/local/mock | Mostly aligned |
 | Health/readiness endpoints | Implemented | Mostly aligned |
 | Memory quarantine controls | Implemented | Mostly aligned |
+| Product RAG ranking | v2.5 candidate-score fusion implemented behind reranker config | Mostly aligned |
 | Frontend user flow | Usable demo client | Partially aligned; Python client has its own UI |
 
 ## Remaining Gaps
@@ -56,4 +58,6 @@ start, stage, graph_ready, node_start, step, node_done, route, tool_call, token,
 
 - The root `README.md` is intentionally left as the Go-style project README per repository publishing preference.
 - Python-specific runtime notes remain under `apps/python-agent/README.md` and `docs/demo_runbook.md`.
-- All P2-P5 commits were pushed to `https://github.com/wara886/AGI-saber.git` on branch `main`.
+- P6 ports the benchmark-proven v2.5 rerank fusion path into product RAG. It only changes ranking
+  when local reranking is enabled; no-rerank retrieval keeps the existing order.
+- All P2-P6 commits were pushed to `https://github.com/wara886/AGI-saber.git` on branch `main`.

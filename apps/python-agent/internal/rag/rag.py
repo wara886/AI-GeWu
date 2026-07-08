@@ -852,6 +852,8 @@ class Engine:
                 reranker,
                 top_k=top_k,
                 scoring_rows=scoring_rows,
+                final_score_mode=getattr(self.cfg, "rag_reranker_final_score_mode", "rerank"),
+                candidate_score_weight=float(getattr(self.cfg, "rag_reranker_candidate_score_weight", 0.0) or 0.0),
             )
         except LocalRerankerError as e:
             logger.warning("⚠️  RAG reranker 不可用，保留 RRF 顺序: %s", e)

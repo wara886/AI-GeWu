@@ -42,3 +42,7 @@ This public log summarizes the clean repository history and major engineering mi
   - Strict aggregate NDCG@10=0.6420, Recall@10=0.5678, Hit@10=0.9400.
   - Clarified that older 0.76-level values are document-hit/candidate-recall diagnostics,
     not aggregate NDCG@10.
+- Productized the v2.5 RAG rerank fusion strategy in the Python agent:
+  - Added `rerank_candidate_z` final scoring with candidate-score weight 0.4.
+  - Kept the behavior gated behind local reranker configuration.
+  - Verified with targeted rerank tests and the full Python agent P0 suite.

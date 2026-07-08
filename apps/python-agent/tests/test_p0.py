@@ -152,6 +152,17 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(cfg.embedding_device, "cpu")
         self.assertEqual(cfg.embedding_batch_size, 2)
 
+    def test_reranker_candidate_score_fusion_config_can_be_overridden_by_env(self):
+        env = {
+            "AGI_RAG_RERANKER_FINAL_SCORE_MODE": "rerank",
+            "AGI_RAG_RERANKER_CANDIDATE_SCORE_WEIGHT": "0.25",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            cfg = default_config()
+
+        self.assertEqual(cfg.rag_reranker_final_score_mode, "rerank")
+        self.assertEqual(cfg.rag_reranker_candidate_score_weight, 0.25)
+
     def test_local_embedding_provider_missing_model_path_raises_clear_error(self):
         from internal.llm.local_embedding import LocalBGEEmbedder, LocalEmbeddingError, QUERY_PREFIX
 
@@ -492,6 +503,33 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(queries[0], "如何通过CSV文件为Docker组织邀请多名成员？")
         self.assertEqual(len(queries), 3)
         self.assertTrue(any("invite" in item.lower() for item in queries[1:]))
+
+    def test_rerank_candidate_score_fusion_keeps_upstream_candidate_signal(self):
+        from internal.rag.reranker import rerank_results
+
+        class FakeReranker:
+            def score(self, query, pairs):
+                return [0.99, 1.0] + [0.0] * 8
+
+        rows = [{"pg_id": idx + 1, "content": f"candidate {idx + 1}", "score": 1.0} for idx in range(10)]
+        rows[0]["content"] = "strong upstream candidate"
+        rows[0]["score"] = 100.0
+
+        pure = rerank_results("q", rows, FakeReranker(), top_k=2, final_score_mode="rerank")
+        fused = rerank_results(
+            "q",
+            rows,
+            FakeReranker(),
+            top_k=2,
+            final_score_mode="rerank_candidate_z",
+            candidate_score_weight=0.4,
+        )
+
+        self.assertEqual(pure[0]["pg_id"], 2)
+        self.assertEqual(fused[0]["pg_id"], 1)
+        self.assertEqual(fused[0]["final_score_mode"], "rerank_candidate_z")
+        self.assertIn("candidate_score_z", fused[0])
+        self.assertEqual(fused[0]["pre_rerank_score"], 100.0)
 
     def test_query_variants_survive_llm_rewrite_timeout(self):
         from concurrent.futures import ThreadPoolExecutor

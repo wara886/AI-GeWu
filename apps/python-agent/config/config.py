@@ -148,6 +148,8 @@ class APIConfig:
         self.rag_reranker_max_length = 512
         self.rag_reranker_input_mode = "metadata_context"
         self.rag_reranker_input_neighbor_window = 1
+        self.rag_reranker_final_score_mode = "rerank_candidate_z"
+        self.rag_reranker_candidate_score_weight = 0.4
         self.enable_hybrid_search = False
         self.rag_milvus_dim = 1024
 
@@ -322,6 +324,8 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_reranker_max_length = rag.get("reranker_max_length", 512)
         c.rag_reranker_input_mode = rag.get("reranker_input_mode", "metadata_context")
         c.rag_reranker_input_neighbor_window = rag.get("reranker_input_neighbor_window", 1)
+        c.rag_reranker_final_score_mode = rag.get("reranker_final_score_mode", "rerank_candidate_z")
+        c.rag_reranker_candidate_score_weight = rag.get("reranker_candidate_score_weight", 0.4)
         c.enable_hybrid_search = rag.get("enable_hybrid_search", False)
         c.rag_milvus_dim = rag.get("rag_milvus_dim", 1024)
 
@@ -456,6 +460,19 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         "AGI_RAG_RERANKER_INPUT_NEIGHBOR_WINDOW",
         c.rag_reranker_input_neighbor_window,
     )
+    c.rag_reranker_final_score_mode = os.environ.get(
+        "AGI_RAG_RERANKER_FINAL_SCORE_MODE",
+        c.rag_reranker_final_score_mode,
+    )
+    reranker_candidate_weight = os.environ.get("AGI_RAG_RERANKER_CANDIDATE_SCORE_WEIGHT")
+    if reranker_candidate_weight is not None:
+        try:
+            c.rag_reranker_candidate_score_weight = float(reranker_candidate_weight)
+        except ValueError:
+            logger.warning(
+                "忽略无效浮点环境变量 AGI_RAG_RERANKER_CANDIDATE_SCORE_WEIGHT=%r",
+                reranker_candidate_weight,
+            )
     c.memory_embedding_enabled = _env_bool("AGI_MEMORY_EMBEDDING_ENABLED", c.memory_embedding_enabled)
 
     if c.rrf_constant_k <= 0:
@@ -501,6 +518,11 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_reranker_input_mode = "metadata_context"
     if c.rag_reranker_input_neighbor_window < 0:
         c.rag_reranker_input_neighbor_window = 1
+    c.rag_reranker_final_score_mode = (c.rag_reranker_final_score_mode or "rerank_candidate_z").strip().lower()
+    if c.rag_reranker_final_score_mode not in {"rerank", "rerank_candidate_z"}:
+        c.rag_reranker_final_score_mode = "rerank_candidate_z"
+    if c.rag_reranker_candidate_score_weight < 0:
+        c.rag_reranker_candidate_score_weight = 0.4
     if c.rag_milvus_dim <= 0:
         c.rag_milvus_dim = 1024
     if c.rag_rewrite_num_queries <= 0:
