@@ -691,6 +691,11 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("localStorage.getItem('agi_user_id')", html)
         self.assertIn("user_id: currentUserId", html)
         self.assertIn("当前用户", html)
+        self.assertIn("agi_auth_token", html)
+        self.assertIn("authHeaders", html)
+        self.assertIn("'Authorization': `Bearer ${authToken}`", html)
+        self.assertIn("/api/auth/login", html)
+        self.assertIn("/api/auth/register", html)
 
     def test_frontend_exposes_task_snapshots(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:

@@ -262,6 +262,38 @@ body {
   border-color: var(--primary);
   background: #fff;
 }
+.auth-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.auth-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.auth-btn {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 8px;
+  cursor: pointer;
+}
+.auth-btn.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.auth-btn:hover { border-color: var(--primary); }
+.auth-status {
+  min-height: 16px;
+  color: var(--text3);
+  font-size: 11px;
+  line-height: 1.4;
+}
 
 /* ════════════════════════════════════
    MAIN
@@ -945,6 +977,16 @@ body {
 
   <button class="new-chat-btn" onclick="newSession()">＋ 新建对话</button>
   <div class="user-switcher">
+    <label for="authUsername">账户</label>
+    <div class="auth-row">
+      <input class="user-input" id="authUsername" placeholder="用户名" maxlength="32">
+      <input class="user-input" id="authPassword" placeholder="密码" type="password" maxlength="64">
+    </div>
+    <div class="auth-actions">
+      <button class="auth-btn primary" onclick="loginUser()">登录</button>
+      <button class="auth-btn" onclick="registerUser()">注册</button>
+    </div>
+    <div class="auth-status" id="authStatus">未登录</div>
     <label for="userIdInput">当前用户</label>
     <input class="user-input" id="userIdInput" value="default_user" maxlength="64" oninput="setUserId(this.value)">
   </div>
@@ -1024,6 +1066,8 @@ let snapshots = [];
 let isLoading = false;
 let chatAbortCtrl = null;
 let currentUserId = localStorage.getItem('agi_user_id') || 'default_user';
+let authToken = localStorage.getItem('agi_auth_token') || '';
+let authUsername = localStorage.getItem('agi_auth_username') || '';
 const isFileMode = window.location.protocol === 'file:';
 const appOrigin = isFileMode ? 'http://127.0.0.1:8080' : '';
 
@@ -1038,6 +1082,55 @@ function normalizeUserId(value) {
 function setUserId(value) {
   currentUserId = normalizeUserId(value);
   localStorage.setItem('agi_user_id', currentUserId);
+}
+
+function authHeaders(extra = {}) {
+  return authToken ? { ...extra, 'Authorization': `Bearer ${authToken}` } : extra;
+}
+
+function renderAuthStatus(message = '') {
+  const el = document.getElementById('authStatus');
+  if (!el) return;
+  el.textContent = message || (authToken ? `已登录：${authUsername || currentUserId}` : '未登录');
+}
+
+async function authRequest(path) {
+  const username = document.getElementById('authUsername').value.trim();
+  const password = document.getElementById('authPassword').value;
+  if (!username || !password) {
+    renderAuthStatus('请输入用户名和密码');
+    return;
+  }
+  try {
+    renderAuthStatus('正在处理...');
+    const data = await fetch(apiUrl(path), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    }).then(async r => {
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : (data.detail?.error || `HTTP ${r.status}`));
+      return data;
+    });
+    authToken = data.token || '';
+    authUsername = data.username || username;
+    localStorage.setItem('agi_auth_token', authToken);
+    localStorage.setItem('agi_auth_username', authUsername);
+    setUserId(data.user_id || authUsername);
+    document.getElementById('userIdInput').value = currentUserId;
+    document.getElementById('authPassword').value = '';
+    renderAuthStatus();
+  } catch(e) {
+    renderAuthStatus(e.message || '认证失败');
+  }
+}
+
+function loginUser() {
+  authRequest('/api/auth/login');
+}
+
+function registerUser() {
+  authRequest('/api/auth/register');
 }
 
 // ══════════════════════════════════════════
@@ -1617,7 +1710,7 @@ function parseSSE(buffer, onEvent) {
 async function postChat(body, signal) {
   return await fetch(apiUrl('/api/chat'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
     signal
   }).then(r => r.json());
@@ -1626,7 +1719,7 @@ async function postChat(body, signal) {
 async function streamChat(body, typingRow, signal) {
   const res = await fetch(apiUrl('/api/chat/stream'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+    headers: authHeaders({ 'Content-Type': 'application/json', 'Accept': 'text/event-stream' }),
     body: JSON.stringify(body),
     signal
   });
@@ -1815,6 +1908,8 @@ function renderAppWarning() {
 
 renderAppWarning();
 document.getElementById('userIdInput').value = currentUserId;
+document.getElementById('authUsername').value = authUsername;
+renderAuthStatus();
 renderSessions();
 loadDocuments();
 loadSnapshots();
