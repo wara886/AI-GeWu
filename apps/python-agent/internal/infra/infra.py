@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from config.config import APIConfig
 
@@ -569,6 +569,36 @@ class Infrastructure:
                 return rows
         except Exception as e:
             logger.warning("⚠️  加载长期记忆失败: %s", e)
+            return []
+
+    def list_superseded_long_term_items(self, user_id: str = "default_user", limit: int = 50) -> List[Dict[str, Any]]:
+        if not self._pg:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT id, content, importance, superseded_by, superseded_at, COALESCE(supersedes, '[]'::jsonb)
+                       FROM long_term_memory
+                       WHERE user_id = %s
+                         AND COALESCE(superseded, FALSE) = TRUE
+                       ORDER BY COALESCE(superseded_at, created_at) DESC, id DESC
+                       LIMIT %s""",
+                    (user_id or "default_user", max(1, min(int(limit or 50), 200))),
+                )
+                items = []
+                for rid, content, importance, superseded_by, superseded_at, supersedes in cur.fetchall():
+                    items.append({
+                        "id": rid,
+                        "content": content,
+                        "importance": float(importance or 0.0),
+                        "superseded": True,
+                        "superseded_by": superseded_by,
+                        "superseded_at": superseded_at.isoformat() if hasattr(superseded_at, "isoformat") else superseded_at,
+                        "supersedes": list(supersedes or []),
+                    })
+                return items
+        except Exception as e:
+            logger.warning("⚠️  加载已替换长期记忆失败: %s", e)
             return []
 
     def mark_long_term_superseded(self, old_ids: List[int], new_id: int = 0, user_id: str = "default_user") -> int:

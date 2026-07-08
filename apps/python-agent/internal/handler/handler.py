@@ -538,6 +538,34 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "preferences": agent._profile_preferences(),
         }
 
+    @app.get("/api/memory/superseded")
+    async def memory_superseded(limit: int = 50, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        user_id = _user_id_from_auth(authorization, user_id)
+        agent._ensure_user_context(user_id)
+        items = []
+        if hasattr(inf, "list_superseded_long_term_items"):
+            items.extend(inf.list_superseded_long_term_items(user_id, limit=limit))
+        seen = {item.get("id") for item in items if item.get("id")}
+        for item in getattr(agent.ltm, "items", []) or []:
+            item_id = getattr(item, "id", 0)
+            if getattr(item, "superseded", False) and item_id not in seen:
+                items.append({
+                    "id": item_id,
+                    "content": getattr(item, "content", ""),
+                    "importance": getattr(item, "importance", 0.0),
+                    "superseded": True,
+                    "superseded_by": None,
+                    "superseded_at": None,
+                    "supersedes": list(getattr(item, "supersedes", []) or []),
+                })
+        return {"items": items[: max(1, min(int(limit or 50), 200))], "success": True}
+
+    @app.get("/api/memory/quarantined")
+    async def memory_quarantined(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        user_id = _user_id_from_auth(authorization, user_id)
+        agent._ensure_user_context(user_id)
+        return {"items": [], "supported": False, "reason": "quarantine_not_enabled", "success": True}
+
     @app.get("/api/snapshots")
     async def snapshots(limit: int = 50):
         try:

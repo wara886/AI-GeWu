@@ -1111,6 +1111,9 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("_payload_from_auth(authorization)", source)
         self.assertIn("user_id = _user_id_from_auth(authorization, req.user_id)", source)
         self.assertIn("user_id = _user_id_from_auth(authorization, user_id)", source)
+        self.assertIn('@app.get("/api/memory/superseded")', source)
+        self.assertIn('@app.get("/api/memory/quarantined")', source)
+        self.assertIn("list_superseded_long_term_items", source)
 
     def test_sse_helpers_emit_json_events_and_chunk_text(self):
         from internal.handler.handler import (
@@ -1754,6 +1757,46 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("superseded = TRUE", pg.cursor_obj.calls[0][0])
         self.assertEqual(pg.cursor_obj.calls[0][1], (3, "alice", 1, 2))
         self.assertIn("supersedes", pg.cursor_obj.calls[1][0])
+
+    def test_infrastructure_lists_superseded_long_term_memory(self):
+        from datetime import datetime
+        from internal.infra.infra import Infrastructure
+
+        class FakeCursor:
+            def __init__(self):
+                self.calls = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, params=None):
+                self.calls.append((query, params))
+
+            def fetchall(self):
+                return [(1, "我叫张三", 0.7, 2, datetime(2026, 1, 2, 3, 4, 5), [])]
+
+        class FakePG:
+            def __init__(self):
+                self.cursor_obj = FakeCursor()
+
+            def cursor(self):
+                return self.cursor_obj
+
+        pg = FakePG()
+        inf = Infrastructure.__new__(Infrastructure)
+        inf._pg = pg
+
+        items = inf.list_superseded_long_term_items("alice", limit=5)
+
+        self.assertEqual(items[0]["id"], 1)
+        self.assertTrue(items[0]["superseded"])
+        self.assertEqual(items[0]["superseded_by"], 2)
+        self.assertEqual(items[0]["superseded_at"], "2026-01-02T03:04:05")
+        self.assertIn("COALESCE(superseded, FALSE) = TRUE", pg.cursor_obj.calls[0][0])
+        self.assertEqual(pg.cursor_obj.calls[0][1], ("alice", 5))
 
     def test_load_rag_chunks_by_doc_ids_orders_upload_chunks_by_chunk_idx(self):
         from internal.infra.infra import Infrastructure
