@@ -709,6 +709,9 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("replaySnapshot", html)
         self.assertIn("/api/snapshots/${encodeURIComponent(taskId)}/replay", html)
         self.assertIn("replay-lines", html)
+        self.assertIn("resumeSnapshot", html)
+        self.assertIn("/api/snapshots/${encodeURIComponent(taskId)}/resume", html)
+        self.assertIn("resume-btn", html)
 
     def test_snapshot_replay_payload_builds_timeline_from_runtime_events(self):
         from internal.handler.handler import _snapshot_replay_payload
@@ -767,6 +770,49 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('@app.get("/api/snapshots/{task_id}")', source)
         self.assertIn('@app.post("/api/snapshots/{task_id}/replay")', source)
         self.assertTrue(hasattr(Infrastructure, "get_snapshot"))
+
+    def test_agent_resume_from_snapshot_builds_continuation_request(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        captured = {}
+
+        def fake_process(query, opts):
+            captured["query"] = query
+            captured["opts"] = opts
+            return SimpleNamespace(answer="resumed")
+
+        agent.process_with_options = fake_process
+        snapshot = {
+            "task_id": "task-1",
+            "state": {
+                "query": "现在几点？",
+                "mode": "tool",
+                "status": "interrupted",
+                "events": [
+                    {"event": "start", "mode": "tool"},
+                    {"event": "step", "name": "调用工具 get_time", "tool": "get_time"},
+                ],
+            },
+        }
+
+        resp = agent.resume_from_snapshot(snapshot, "继续生成最终答案", ChatOptions(explicit=True, user_id="alice"))
+
+        self.assertEqual(resp.answer, "resumed")
+        self.assertIn("继续执行历史任务", captured["query"])
+        self.assertIn("原任务ID: task-1", captured["query"])
+        self.assertIn("原任务状态: interrupted", captured["query"])
+        self.assertIn("调用工具 get_time (get_time)", captured["query"])
+        self.assertIn("不要重复已完成且有副作用的工具调用", captured["query"])
+        self.assertEqual(captured["opts"].user_id, "alice")
+
+    def test_snapshot_resume_route_exists(self):
+        import inspect
+        from internal.handler.handler import ResumeRequest, setup_routes
+
+        source = inspect.getsource(setup_routes)
+
+        self.assertIn('@app.post("/api/snapshots/{task_id}/resume")', source)
+        self.assertIn("agent.resume_from_snapshot", source)
+        self.assertEqual(ResumeRequest().explicit, True)
 
     def test_auth_service_register_login_and_verify_token(self):
         from internal.auth import AuthService

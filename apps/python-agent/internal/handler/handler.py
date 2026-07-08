@@ -38,6 +38,14 @@ class ChatRequest(BaseModel):
     user_id: str = "default_user"
 
 
+class ResumeRequest(BaseModel):
+    instruction: str = ""
+    use_rag: bool = False
+    selected_tools: Optional[List[str]] = None
+    explicit: bool = True
+    user_id: str = "default_user"
+
+
 class AuthRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=32)
     password: str = Field(..., min_length=8, max_length=64)
@@ -522,6 +530,25 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if not snapshot:
             raise HTTPException(status_code=404, detail="任务快照不存在")
         return _snapshot_replay_payload(snapshot)
+
+    @app.post("/api/snapshots/{task_id}/resume")
+    async def snapshot_resume(task_id: str, req: ResumeRequest, authorization: Optional[str] = Header(default=None)):
+        snapshot = inf.get_snapshot(task_id)
+        if not snapshot:
+            raise HTTPException(status_code=404, detail="任务快照不存在")
+        user_id = _user_id_from_auth(authorization, req.user_id)
+        opts = ChatOptions(
+            use_rag=req.use_rag,
+            selected_tools=req.selected_tools,
+            explicit=req.explicit,
+            user_id=user_id,
+        )
+        try:
+            resp = await asyncio.to_thread(agent.resume_from_snapshot, snapshot, req.instruction, opts)
+            return _response_to_dict(resp)
+        except Exception as e:
+            logger.error("恢复任务失败: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
 
     # 静态前端：仅在目录存在时挂载，避免容器内缺失目录直接崩
     frontend_dir = os.environ.get("FRONTEND_DIR", "frontend")

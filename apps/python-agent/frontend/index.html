@@ -709,6 +709,17 @@ body {
   font-size: 12px;
   line-height: 1.5;
 }
+.resume-btn {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 9px;
+  cursor: pointer;
+}
+.resume-btn:hover { border-color: var(--primary); background: var(--primary-l); }
 .task-status {
   border-radius: 8px;
   padding: 1px 6px;
@@ -1372,11 +1383,45 @@ async function replaySnapshot(taskId) {
       <span>${escHtml(data.status || 'saved')}</span>
       <span>${escHtml(data.mode || 'task')}</span>
       <span>${escHtml(data.task_id || taskId)}</span>
+      <button class="resume-btn" onclick="resumeSnapshot('${escAttr(escJs(data.task_id || taskId))}')">继续</button>
     </div><pre class="replay-lines">${escHtml(lines.join('\n') || '暂无可回放步骤')}</pre>`;
     appendBubble('ai', html, true);
     pushMessage('ai', html);
   } catch(e) {
     appendBubble('ai', `任务回放失败：${escHtml(e.message || '未知错误')}`);
+  }
+}
+
+async function resumeSnapshot(taskId) {
+  if (!taskId || isLoading || isFileMode) return;
+  const input = document.getElementById('input');
+  const instruction = input.value.trim() || '从中断处继续，并给出当前可完成的结果。';
+  setLoadingState(true);
+  try {
+    const body = {
+      instruction,
+      use_rag: ragOn,
+      selected_tools: selectedTools,
+      explicit: true,
+      user_id: currentUserId
+    };
+    const data = await fetch(apiUrl(`/api/snapshots/${encodeURIComponent(taskId)}/resume`), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body)
+    }).then(async r => {
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+      return data;
+    });
+    const html = buildReply(data);
+    appendBubble('ai', html, true);
+    pushMessage('ai', html);
+    await loadSnapshots();
+  } catch(e) {
+    appendBubble('ai', `任务继续失败：${escHtml(e.message || '未知错误')}`);
+  } finally {
+    setLoadingState(false);
   }
 }
 

@@ -237,6 +237,35 @@ class UnifiedAgent:
     def process(self, query: str) -> Response:
         return self.process_with_options(query, ChatOptions(explicit=False))
 
+    def resume_from_snapshot(self, snapshot: Dict[str, Any], instruction: str = "", opts: Optional[ChatOptions] = None) -> Response:
+        state = (snapshot or {}).get("state") or {}
+        task_id = (snapshot or {}).get("task_id") or state.get("task_id", "")
+        original_query = state.get("query", "")
+        status = state.get("status", "saved")
+        mode = state.get("mode") or state.get("response_mode") or "chat"
+        timeline = []
+        for event in state.get("events") or []:
+            label = event.get("name") or event.get("event", "event")
+            tool = f" ({event.get('tool')})" if event.get("tool") else ""
+            timeline.append(f"- {label}{tool}")
+        if not timeline:
+            for step in state.get("steps") or []:
+                label = step.get("content") or step.get("type", "step")
+                tool = f" ({step.get('tool')})" if step.get("tool") else ""
+                timeline.append(f"- {label}{tool}")
+        resume_query = f"""继续执行历史任务，不要重复已完成且有副作用的工具调用。
+
+原任务ID: {task_id}
+原任务状态: {status}
+原任务模式: {mode}
+原始请求: {original_query or '（无）'}
+已完成步骤:
+{chr(10).join(timeline) if timeline else '（无）'}
+
+继续要求: {instruction.strip() or '从中断处继续，并给出当前可完成的结果。'}"""
+        resume_opts = opts or ChatOptions(explicit=True)
+        return self.process_with_options(resume_query, resume_opts)
+
     def process_with_options(self, query: str, opts: ChatOptions) -> Response:
         user_id = self._ensure_user_context(getattr(opts, "user_id", "default_user"))
         self._reset_cancel()
