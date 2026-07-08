@@ -1419,6 +1419,46 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(docs[0]["title"], "notes.md")
         self.assertEqual(docs[0]["chunk_count"], 3)
 
+    def test_infrastructure_lists_all_rag_documents(self):
+        from internal.infra.infra import Infrastructure
+
+        class FakeCursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, params=None):
+                self.query = query
+                self.params = params
+
+            def fetchall(self):
+                return [
+                    (
+                        "doc-1",
+                        "hash-1",
+                        "report.md",
+                        "agent_document",
+                        2,
+                        SimpleNamespace(isoformat=lambda: "2026-07-06T10:00:00"),
+                        SimpleNamespace(isoformat=lambda: "2026-07-06T10:01:00"),
+                    )
+                ]
+
+        class FakePG:
+            def cursor(self):
+                return FakeCursor()
+
+        inf = Infrastructure.__new__(Infrastructure)
+        inf._pg = FakePG()
+
+        docs = inf.list_rag_documents(limit=10)
+
+        self.assertEqual(docs[0]["doc_id"], "doc-1")
+        self.assertEqual(docs[0]["source_path"], "agent_document")
+        self.assertEqual(docs[0]["chunk_count"], 2)
+
     def test_load_rag_chunks_by_doc_ids_orders_upload_chunks_by_chunk_idx(self):
         from internal.infra.infra import Infrastructure
 
@@ -1675,6 +1715,69 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(resp.task["graph"]["nodes"][1]["tool"], "research_agent")
         self.assertEqual(saved_snapshots[0][1]["mode"], "subagents")
         self.assertEqual(len(saved_snapshots[0][1]["graph"]["nodes"]), 5)
+
+    def test_agent_registers_document_tools(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.inf = SimpleNamespace()
+        agent.rag = SimpleNamespace(ingest=lambda *args, **kwargs: 1)
+        agent.tool_executor = ToolExecutor(default_tools())
+
+        agent._register_document_tools()
+
+        tool_names = {item["name"] for item in agent.get_tools()}
+        self.assertTrue({"write_document", "list_documents", "read_document", "ingest_document"}.issubset(tool_names))
+
+    def test_agent_document_tools_list_read_and_ingest(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        ingested = []
+        agent.inf = SimpleNamespace(
+            list_rag_documents=lambda limit=50: [{"doc_id": "doc-1", "title": "Report", "chunk_count": 2}],
+            load_rag_chunks_by_doc_ids=lambda doc_ids, limit=20: [
+                {"chunk_idx": 0, "content": "first", "external_chunk_id": "doc-1_000000", "title": "Report"},
+                {"chunk_idx": 1, "content": "second", "external_chunk_id": "doc-1_000001", "title": "Report"},
+            ],
+        )
+        agent.rag_ingest = lambda content, title="Uploaded Document", source_path="upload": ingested.append((content, title, source_path)) or 2
+
+        listed = json.loads(agent._tool_list_documents({"limit": "3"}))
+        read = json.loads(agent._tool_read_document({"document_id": "doc-1"}))
+        written = json.loads(agent._tool_write_document({"title": "New", "content_md": "hello"}))
+        checked = json.loads(agent._tool_ingest_document({"document_id": "doc-1"}))
+
+        self.assertEqual(listed["documents"][0]["doc_id"], "doc-1")
+        self.assertEqual(read["content"], "first\n\nsecond")
+        self.assertTrue(written["success"])
+        self.assertEqual(written["source_path"], "agent_document")
+        self.assertEqual(checked["status"], "already_indexed")
+        self.assertEqual(ingested[0], ("hello", "New", "agent_document"))
+
+    def test_agent_routes_document_tool_request(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+            list_rag_documents=lambda limit=50: [{"doc_id": "doc-1", "title": "Report", "chunk_count": 1}],
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._register_document_tools()
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options("列出文档", ChatOptions(explicit=False))
+
+        self.assertEqual(resp.mode, "tool")
+        self.assertEqual(resp.tool_call["tool_name"], "list_documents")
+        self.assertIn("doc-1", resp.answer)
 
     def test_tool_executor_returns_structured_tool_result(self):
         executor = ToolExecutor(default_tools())

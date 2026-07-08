@@ -1,4 +1,5 @@
 # agent — Python 版统一智能体：对齐主分支 Go 版的路由与响应结构
+import hashlib
 import json
 import logging
 import re
@@ -82,6 +83,20 @@ _TOOL_TRIGGERS = [
     ("搜索", "search_web"),
     ("查找", "search_web"),
     ("联网", "search_web"),
+    ("写文档", "write_document"),
+    ("保存文档", "write_document"),
+    ("生成文档", "write_document"),
+    ("列出文档", "list_documents"),
+    ("文档列表", "list_documents"),
+    ("读取文档", "read_document"),
+    ("查看文档", "read_document"),
+    ("文档内容", "read_document"),
+    ("文档入库", "ingest_document"),
+    ("索引文档", "ingest_document"),
+    ("ingest_document", "ingest_document"),
+    ("write_document", "write_document"),
+    ("list_documents", "list_documents"),
+    ("read_document", "read_document"),
     ("知识", "rag_search"),
     ("文档", "rag_search"),
     ("执行命令", "exec_command"),
@@ -91,6 +106,8 @@ _TOOL_TRIGGERS = [
 ]
 
 _DIRECT_TOOL_NAMES = {"get_time", "get_weather", "search_web", "exec_command"}
+_DOCUMENT_TOOL_NAMES = {"write_document", "list_documents", "read_document", "ingest_document"}
+_DIRECT_TOOL_NAMES.update(_DOCUMENT_TOOL_NAMES)
 _MEMORY_WRITE_MARKERS = (
     "记住",
     "帮我记",
@@ -161,6 +178,7 @@ class UnifiedAgent:
         self.preference = Preference(self.user_id, inf)
         self.rag = RAGEngine(cfg, inf, self.llm)
         self.tool_executor = ToolExecutor(default_tools(cfg))
+        self._register_document_tools()
         self.max_iterations = cfg.max_iterations
         self.max_retries = cfg.max_retries
         self._cancel_event = threading.Event()
@@ -346,6 +364,11 @@ class UnifiedAgent:
                     resp.mode = "subagents"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer, resp.steps = self._run_subagents(query, runtime.task_id)
+                elif self._need_document_tool(query):
+                    resp.mode = "tool"
+                    self._activate_runtime(runtime, resp.mode)
+                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    resp.answer, resp.tool_call = self._run_tool_from_set(query, self.tool_executor._tool_map, mem_prefix, hist_msgs)
                 elif self._need_react(query):
                     resp.mode = "react"
                     self._activate_runtime(runtime, resp.mode)
@@ -413,6 +436,128 @@ class UnifiedAgent:
 
     def rag_query(self, question: str) -> tuple:
         return self.rag.query(question)
+
+    def _register_document_tools(self):
+        for tool in self._document_tools():
+            self.add_tool(tool)
+
+    def _document_tools(self) -> List[Tool]:
+        return [
+            Tool(
+                name="write_document",
+                description="将 Markdown 文档写入本地 RAG 文档库，可用于保存报告、总结或研究结果。",
+                params=[
+                    {"name": "title", "type": "string", "description": "文档标题"},
+                    {"name": "content_md", "type": "string", "description": "Markdown 正文"},
+                    {"name": "source", "type": "string", "description": "来源标识，默认 agent_document"},
+                ],
+                func=self._tool_write_document,
+            ),
+            Tool(
+                name="list_documents",
+                description="列出本地 RAG 文档库中的文档。",
+                params=[{"name": "limit", "type": "integer", "description": "返回数量上限"}],
+                func=self._tool_list_documents,
+            ),
+            Tool(
+                name="read_document",
+                description="读取本地 RAG 文档库中的指定文档内容。",
+                params=[
+                    {"name": "document_id", "type": "string", "description": "文档 ID"},
+                    {"name": "max_chunks", "type": "integer", "description": "最多读取的切片数量"},
+                ],
+                func=self._tool_read_document,
+            ),
+            Tool(
+                name="ingest_document",
+                description="将传入文本写入 RAG 索引；也可检查指定文档是否已入库。",
+                params=[
+                    {"name": "document_id", "type": "string", "description": "已有文档 ID"},
+                    {"name": "title", "type": "string", "description": "文档标题"},
+                    {"name": "content_md", "type": "string", "description": "Markdown 正文"},
+                ],
+                func=self._tool_ingest_document,
+            ),
+        ]
+
+    def _tool_list_documents(self, args: Dict[str, Any]) -> str:
+        limit = self._bounded_int(args.get("limit"), 10, 1, 50)
+        if hasattr(self.inf, "list_rag_documents"):
+            docs = self.inf.list_rag_documents(limit=limit)
+        else:
+            docs = self.inf.list_uploaded_documents(limit=limit)
+        return self._json_tool_payload({"documents": docs, "count": len(docs)})
+
+    def _tool_read_document(self, args: Dict[str, Any]) -> str:
+        doc_id = str(args.get("document_id") or args.get("doc_id") or "").strip()
+        if not doc_id:
+            return self._json_tool_payload({"success": False, "error": "document_id 不能为空"})
+        max_chunks = self._bounded_int(args.get("max_chunks"), 20, 1, 100)
+        rows = self.inf.load_rag_chunks_by_doc_ids([doc_id], limit=max_chunks) if hasattr(self.inf, "load_rag_chunks_by_doc_ids") else []
+        if not rows:
+            return self._json_tool_payload({"success": False, "document_id": doc_id, "error": "未找到文档"})
+        chunks = [
+            {
+                "chunk_idx": int(row.get("chunk_idx") or 0),
+                "content": row.get("content", ""),
+                "external_chunk_id": row.get("external_chunk_id", ""),
+            }
+            for row in rows
+        ]
+        content = "\n\n".join(item["content"] for item in chunks if item["content"])
+        return self._json_tool_payload({
+            "success": True,
+            "document_id": doc_id,
+            "title": rows[0].get("title") or "Document",
+            "chunk_count": len(chunks),
+            "content": content,
+            "chunks": chunks,
+        })
+
+    def _tool_write_document(self, args: Dict[str, Any]) -> str:
+        title = str(args.get("title") or "Agent Document").strip() or "Agent Document"
+        content = str(args.get("content_md") or args.get("content") or "").strip()
+        source = str(args.get("source") or "agent_document").strip() or "agent_document"
+        return self._ingest_document_content(title, content, source)
+
+    def _tool_ingest_document(self, args: Dict[str, Any]) -> str:
+        content = str(args.get("content_md") or args.get("content") or "").strip()
+        title = str(args.get("title") or "Agent Document").strip() or "Agent Document"
+        if content:
+            return self._ingest_document_content(title, content, str(args.get("source") or "agent_document"))
+        doc_id = str(args.get("document_id") or args.get("doc_id") or "").strip()
+        if not doc_id:
+            return self._json_tool_payload({"success": False, "error": "请提供 document_id 或 content_md"})
+        rows = self.inf.load_rag_chunks_by_doc_ids([doc_id], limit=100) if hasattr(self.inf, "load_rag_chunks_by_doc_ids") else []
+        return self._json_tool_payload({
+            "success": bool(rows),
+            "document_id": doc_id,
+            "status": "already_indexed" if rows else "not_found",
+            "chunk_count": len(rows),
+        })
+
+    def _ingest_document_content(self, title: str, content: str, source: str = "agent_document") -> str:
+        if not content:
+            return self._json_tool_payload({"success": False, "error": "content_md 不能为空"})
+        chunk_count = self.rag_ingest(content, title=title, source_path=source or "agent_document")
+        doc_id = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16] if chunk_count > 0 else ""
+        return self._json_tool_payload({
+            "success": chunk_count > 0,
+            "document_id": doc_id,
+            "title": title,
+            "source_path": source or "agent_document",
+            "chunk_count": chunk_count,
+        })
+
+    def _bounded_int(self, value: Any, default: int, lower: int, upper: int) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            parsed = default
+        return min(max(parsed, lower), upper)
+
+    def _json_tool_payload(self, payload: Dict[str, Any]) -> str:
+        return json.dumps(payload, ensure_ascii=False, indent=2, default=str)
 
     # ── Memory / Prompt 拼装 ────────────────────────────────────────────────
 
@@ -523,6 +668,10 @@ class UnifiedAgent:
         tool_name = self._detect_tool(query, self.tool_executor._tool_map)
         return tool_name in _DIRECT_TOOL_NAMES
 
+    def _need_document_tool(self, query: str) -> bool:
+        tool_name = self._detect_tool(query, self.tool_executor._tool_map)
+        return tool_name in _DOCUMENT_TOOL_NAMES
+
     def _need_rag(self, query: str) -> bool:
         return (
             self.rag.loaded
@@ -615,6 +764,26 @@ class UnifiedAgent:
         elif tool_name == "exec_command":
             match = re.search(r"(?:执行命令|运行命令|终端命令|exec)\s*[:：]?\s*(.+)", user_input, re.I | re.S)
             params["command"] = (match.group(1).strip() if match else user_input.strip())
+        elif tool_name == "list_documents":
+            match = re.search(r"(?:limit|数量|最多)\s*[:：]?\s*(\d+)", user_input, re.I)
+            if match:
+                params["limit"] = match.group(1)
+        elif tool_name == "read_document":
+            match = re.search(r"(?:document_id|doc_id|文档ID|文档id|读取文档|查看文档)\s*[:：]?\s*([A-Za-z0-9_.@-]{4,128})", user_input, re.I)
+            if match:
+                params["document_id"] = match.group(1)
+        elif tool_name in {"write_document", "ingest_document"}:
+            title_match = re.search(r"(?:标题|title)\s*[:：]\s*(.+)", user_input)
+            content_match = re.search(r"(?:内容|正文|content_md|content)\s*[:：]\s*(.+)", user_input, re.I | re.S)
+            if title_match:
+                params["title"] = title_match.group(1).strip().splitlines()[0][:120]
+            if content_match:
+                params["content_md"] = content_match.group(1).strip()
+            elif tool_name == "write_document":
+                params["content_md"] = user_input.strip()
+            doc_match = re.search(r"(?:document_id|doc_id|文档ID|文档id)\s*[:：]?\s*([A-Za-z0-9_.@-]{4,128})", user_input, re.I)
+            if doc_match:
+                params["document_id"] = doc_match.group(1)
         return params
 
     def _run_tool_from_set(self, query: str, tools_map: Dict[str, Tool], mem_prefix: str, hist_msgs: List[Message]):

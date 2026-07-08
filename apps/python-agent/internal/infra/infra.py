@@ -814,6 +814,43 @@ class Infrastructure:
             logger.warning("⚠️  加载上传文档列表失败: %s", e)
             return []
 
+    def list_rag_documents(self, limit: int = 50) -> List[dict]:
+        if not self._pg:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT
+                           COALESCE(NULLIF(doc_id, ''), doc_hash) AS doc_id,
+                           doc_hash,
+                           COALESCE(NULLIF(MAX(title), ''), 'Document') AS title,
+                           COALESCE(NULLIF(MAX(source_path), ''), 'rag') AS source_path,
+                           COUNT(*) AS chunk_count,
+                           MIN(created_at) AS created_at,
+                           MAX(created_at) AS updated_at
+                       FROM rag_chunks
+                       WHERE NULLIF(COALESCE(NULLIF(doc_id, ''), doc_hash), '') IS NOT NULL
+                       GROUP BY COALESCE(NULLIF(doc_id, ''), doc_hash), doc_hash
+                       ORDER BY MAX(created_at) DESC
+                       LIMIT %s""",
+                    (max(1, int(limit)),),
+                )
+                docs = []
+                for doc_id, doc_hash, title, source_path, chunk_count, created_at, updated_at in cur.fetchall():
+                    docs.append({
+                        "doc_id": str(doc_id or ""),
+                        "doc_hash": str(doc_hash or ""),
+                        "title": title or "Document",
+                        "source_path": source_path or "rag",
+                        "chunk_count": int(chunk_count or 0),
+                        "created_at": created_at.isoformat() if created_at else None,
+                        "updated_at": updated_at.isoformat() if updated_at else None,
+                    })
+                return docs
+        except Exception as e:
+            logger.warning("⚠️  加载 RAG 文档列表失败: %s", e)
+            return []
+
     def delete_uploaded_document(self, doc_id: str) -> int:
         doc_id = str(doc_id or "").strip()
         if not doc_id:
