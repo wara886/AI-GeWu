@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from config.config import APIConfig
+from internal.agent.subagents import SubAgentTask, default_subagents
 from internal.infra.infra import Infrastructure
 from internal.llm.llm import Client as LLMClient, Message
 from internal.memory.memory import LongTerm, Preference, ShortTerm
@@ -168,6 +169,7 @@ class UnifiedAgent:
         self._runtime_state: Optional[RuntimeState] = None
         self._task_mem = TaskMemBuffer(max_items=20)
         self._tool_tracker = ToolStateTracker(max_items=10)
+        self.subagents = default_subagents(self)
 
         self.ltm.set_embed_fn(self.llm.embed)
         self.ltm.set_query_embed_fn(lambda text: self.llm.embed(text, purpose="query"))
@@ -312,6 +314,10 @@ class UnifiedAgent:
                         self._activate_runtime(runtime, resp.mode)
                         mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
                         resp.answer, resp.tool_call = self._run_tool_from_set(query, filtered, mem_prefix, hist_msgs)
+                elif self._need_subagents(query):
+                    resp.mode = "subagents"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.steps = self._run_subagents(query, runtime.task_id)
                 elif self._need_direct_tool(query):
                     resp.mode = "tool"
                     self._activate_runtime(runtime, resp.mode)
@@ -336,7 +342,11 @@ class UnifiedAgent:
                     mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
                     resp.answer = self._chat_response(mem_prefix, hist_msgs)
             else:
-                if self._need_react(query):
+                if self._need_subagents(query):
+                    resp.mode = "subagents"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.steps = self._run_subagents(query, runtime.task_id)
+                elif self._need_react(query):
                     resp.mode = "react"
                     self._activate_runtime(runtime, resp.mode)
                     mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
@@ -553,6 +563,22 @@ class UnifiedAgent:
     def _need_react_from_tools(self, tools_map: Dict[str, Tool]) -> bool:
         return len(tools_map) > 1
 
+    def _need_subagents(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", (query or "").strip().lower())
+        return any(
+            marker in compact
+            for marker in (
+                "多智能体",
+                "子agent",
+                "子智能体",
+                "subagent",
+                "subagents",
+                "research_agent",
+                "writer_agent",
+                "review_agent",
+            )
+        )
+
     def _filter_tools(self, names: List[str]) -> Dict[str, Tool]:
         return {n: self.tool_executor._tool_map[n] for n in names if n in self.tool_executor._tool_map}
 
@@ -623,6 +649,53 @@ class UnifiedAgent:
             if trigger in q and tool_name in tools_map:
                 return tool_name
         return None
+
+    # ── Subagents ──────────────────────────────────────────────────────────
+
+    def _run_subagents(self, query: str, task_id: str) -> tuple[str, List[ReActStep]]:
+        if not hasattr(self, "subagents"):
+            self.subagents = default_subagents(self)
+        runtime = getattr(self, "_runtime_state", None)
+        steps: List[ReActStep] = []
+        upstream: Dict[str, str] = {}
+        for name in ("research_agent", "writer_agent", "review_agent"):
+            subagent = self.subagents.get(name)
+            if not subagent:
+                continue
+            if self._cancel_event.is_set():
+                steps.append(ReActStep(type=StepType.OBSERVATION, content="[已中断]", tool=name))
+                break
+            task = SubAgentTask(
+                task_id=task_id,
+                goal=subagent.description,
+                query=query,
+                upstream=dict(upstream),
+            )
+            result = subagent.run(task)
+            upstream[name] = result
+            if runtime:
+                runtime.step(name=f"子 Agent {name}", tool=name)
+            steps.append(ReActStep(type=StepType.ACTION, content=subagent.description, tool=name))
+            steps.append(ReActStep(type=StepType.OBSERVATION, content=result, tool=name))
+
+        if runtime:
+            runtime.set_phase(RuntimePhase.GENERATING)
+        final = self._format_subagent_answer(query, upstream)
+        steps.append(ReActStep(type=StepType.FINAL_ANSWER, content=final))
+        return final, steps
+
+    def _format_subagent_answer(self, query: str, upstream: Dict[str, str]) -> str:
+        research = upstream.get("research_agent", "").strip()
+        draft = upstream.get("writer_agent", "").strip()
+        review = upstream.get("review_agent", "").strip()
+        lines = [f"多智能体结果：{query}"]
+        if research:
+            lines.append(research)
+        if draft and draft != research:
+            lines.append(draft)
+        if review:
+            lines.append(review)
+        return "\n\n".join(lines)
 
     # ── ReAct ───────────────────────────────────────────────────────────────
 

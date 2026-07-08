@@ -720,6 +720,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("resumeSnapshot", html)
         self.assertIn("/api/snapshots/${encodeURIComponent(taskId)}/resume", html)
         self.assertIn("resume-btn", html)
+        self.assertIn("subagents:'子 Agent'", html)
 
     def test_snapshot_replay_payload_builds_timeline_from_runtime_events(self):
         from internal.handler.handler import _snapshot_replay_payload
@@ -1629,6 +1630,51 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(resp.mode, "tool")
         self.assertEqual(resp.tool_call["tool_name"], "get_time")
+
+    def test_default_subagents_are_available(self):
+        from internal.agent.subagents import default_subagents
+
+        agent = SimpleNamespace(rag=SimpleNamespace(loaded=False))
+        subagents = default_subagents(agent)
+
+        self.assertEqual(list(subagents.keys()), ["research_agent", "writer_agent", "review_agent"])
+        self.assertIn("未启用知识库检索", subagents["research_agent"].run(SimpleNamespace(query="RAG 评测", upstream={})))
+
+    def test_agent_routes_explicit_subagent_requests_and_tracks_graph(self):
+        from internal.agent.subagents import default_subagents
+        from internal.memory.memory import ShortTerm
+
+        saved_snapshots = []
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: saved_snapshots.append((task_id, json.loads(state_json))),
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent.subagents = default_subagents(agent)
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options("用多智能体帮我分析这个问题：如何做 RAG 评测？", ChatOptions(explicit=False))
+
+        self.assertEqual(resp.mode, "subagents")
+        self.assertIn("多智能体结果", resp.answer)
+        self.assertEqual(
+            [step.tool for step in resp.steps if step.type == "Action"],
+            ["research_agent", "writer_agent", "review_agent"],
+        )
+        self.assertEqual(resp.task["mode"], "subagents")
+        self.assertEqual(len(resp.task["graph"]["nodes"]), 5)
+        self.assertEqual(resp.task["graph"]["nodes"][1]["tool"], "research_agent")
+        self.assertEqual(saved_snapshots[0][1]["mode"], "subagents")
+        self.assertEqual(len(saved_snapshots[0][1]["graph"]["nodes"]), 5)
 
     def test_tool_executor_returns_structured_tool_result(self):
         executor = ToolExecutor(default_tools())

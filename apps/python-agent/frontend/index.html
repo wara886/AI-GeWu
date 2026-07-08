@@ -1718,8 +1718,8 @@ function buildReply(data) {
   const mode       = data.mode || 'chat';
 
   if (hasSteps || hasTool || hasRAG) {
-    const badgeClass = { react:'badge-react', tool:'badge-tool', rag:'badge-rag', memory:'badge-memory' }[mode] || '';
-    const badgeText  = { react:'ReAct 推理', tool:'工具调用', rag:'知识检索', memory:'记忆增强' }[mode] || mode;
+    const badgeClass = { react:'badge-react', tool:'badge-tool', rag:'badge-rag', memory:'badge-memory', subagents:'badge-react' }[mode] || '';
+    const badgeText  = { react:'ReAct 推理', tool:'工具调用', rag:'知识检索', memory:'记忆增强', subagents:'子 Agent' }[mode] || mode;
     const sectionLabel = mode === 'rag' && !hasSteps && !hasTool ? '检索来源' : '思考过程';
     const thinkId    = 'think_' + Date.now();
 
