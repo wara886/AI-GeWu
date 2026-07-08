@@ -2156,6 +2156,19 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("【可用工具】", rendered)
         self.assertIn("语言: 中文", rendered)
         self.assertIn("长期记忆", rendered)
+        self.assertIn("[禁止]", rendered)
+
+    def test_sandbox_policy_snapshot_feeds_constraints_source(self):
+        from internal.promptctx.promptctx import ConstraintsSource, Slot, SlotFilter, SlotKind
+        from internal.sandbox import policy_snapshot
+
+        policies = policy_snapshot()
+        source = ConstraintsSource(policies=policies)
+        items = source.fetch(Slot(SlotKind.CONSTRAINTS, filter=SlotFilter(top_k=3)), ContextQuery(text="执行命令", mode="tool"))
+
+        self.assertTrue(any(policy["level"] == "block" for policy in policies))
+        self.assertTrue(items)
+        self.assertTrue(all(item.text.startswith("[禁止]") for item in items))
 
     def test_runtime_state_tracks_status_and_snapshot(self):
         runtime = RuntimeState(task_id="task-1", query="hello")

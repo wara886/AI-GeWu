@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
 
+from internal.sandbox import policy_snapshot
+
 
 class SlotKind(str, Enum):
     PROFILE = "profile"
@@ -391,11 +393,9 @@ class ToolStateSource:
 
 
 class ConstraintsSource:
-    def __init__(self, constraints: Optional[List[str]] = None):
-        self.constraints = constraints or [
-            "不要执行危险或破坏性命令。",
-            "工具结果失败时需要明确说明失败原因。",
-        ]
+    def __init__(self, constraints: Optional[List[str]] = None, policies: Optional[List[Dict[str, str]]] = None):
+        self.constraints = constraints
+        self.policies = list(policies or policy_snapshot())
 
     def source_id(self) -> str:
         return "constraints"
@@ -404,7 +404,25 @@ class ConstraintsSource:
         return kind == SlotKind.CONSTRAINTS
 
     def fetch(self, slot: Slot, query: ContextQuery) -> List[ContextItem]:
-        return [ContextItem(text=text, score=1.0, source=self.source_id()) for text in self.constraints]
+        if self.constraints is not None:
+            return [ContextItem(text=text, score=1.0, source=self.source_id()) for text in self.constraints]
+        blocks = [policy for policy in self.policies if policy.get("level") == "block"]
+        warns = [policy for policy in self.policies if policy.get("level") == "warn"]
+        ordered = blocks + warns
+        top_k = slot.filter.top_k or len(ordered)
+        items: List[ContextItem] = []
+        for policy in ordered[:top_k]:
+            level = "禁止" if policy.get("level") == "block" else "告警"
+            score = 1.0 if policy.get("level") == "block" else 0.5
+            items.append(
+                ContextItem(
+                    text=f"[{level}] {policy.get('reason', '')}",
+                    score=score,
+                    source=self.source_id(),
+                    meta={"level": policy.get("level", ""), "pattern": policy.get("pattern", "")},
+                )
+            )
+        return items
 
 
 def build_default_assembler(
@@ -431,7 +449,7 @@ def default_schemas() -> Dict[str, RuntimeContextSchema]:
         "chat": RuntimeContextSchema(
             mode="chat",
             slots=[
-                Slot(SlotKind.CONSTRAINTS, filter=SlotFilter(token_budget=200)),
+                Slot(SlotKind.CONSTRAINTS, filter=SlotFilter(top_k=5, token_budget=220)),
                 Slot(SlotKind.PROFILE, filter=SlotFilter(categories=["identity", "preference"], top_k=10, token_budget=300)),
                 Slot(
                     SlotKind.RECALL,
@@ -442,7 +460,7 @@ def default_schemas() -> Dict[str, RuntimeContextSchema]:
         "tool": RuntimeContextSchema(
             mode="tool",
             slots=[
-                Slot(SlotKind.CONSTRAINTS, filter=SlotFilter(token_budget=200)),
+                Slot(SlotKind.CONSTRAINTS, filter=SlotFilter(top_k=8, token_budget=320)),
                 Slot(SlotKind.PROFILE, filter=SlotFilter(categories=["identity", "preference"], top_k=8, token_budget=250)),
                 Slot(SlotKind.TOOL_STATE, required=True, filter=SlotFilter(top_k=6, token_budget=350)),
                 Slot(
@@ -454,7 +472,7 @@ def default_schemas() -> Dict[str, RuntimeContextSchema]:
         "react": RuntimeContextSchema(
             mode="react",
             slots=[
-                Slot(SlotKind.CONSTRAINTS, required=True, filter=SlotFilter(token_budget=280)),
+                Slot(SlotKind.CONSTRAINTS, required=True, filter=SlotFilter(top_k=10, token_budget=380)),
                 Slot(SlotKind.PLANNER, required=True, filter=SlotFilter(token_budget=300)),
                 Slot(SlotKind.TASK_MEMORY, filter=SlotFilter(top_k=8, max_age_hours=24, token_budget=350)),
                 Slot(SlotKind.TOOL_STATE, required=True, filter=SlotFilter(top_k=8, token_budget=350)),
@@ -468,7 +486,7 @@ def default_schemas() -> Dict[str, RuntimeContextSchema]:
         "rag": RuntimeContextSchema(
             mode="rag",
             slots=[
-                Slot(SlotKind.CONSTRAINTS, filter=SlotFilter(token_budget=200)),
+                Slot(SlotKind.CONSTRAINTS, filter=SlotFilter(top_k=5, token_budget=220)),
                 Slot(SlotKind.PROFILE, filter=SlotFilter(categories=["identity", "preference"], top_k=8, token_budget=300)),
                 Slot(
                     SlotKind.RECALL,

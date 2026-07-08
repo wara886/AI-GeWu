@@ -138,6 +138,15 @@ def validate_command(command: str, cfg: Optional[SandboxConfig] = None) -> Valid
     return ValidationResult(level="safe")
 
 
+def policy_snapshot() -> List[Dict[str, str]]:
+    policies: List[Dict[str, str]] = []
+    for pattern, reason in _EXEC_BLOCK_RULES:
+        policies.append({"level": "block", "reason": reason, "pattern": pattern.pattern})
+    for pattern, reason in _EXEC_WARN_RULES:
+        policies.append({"level": "warn", "reason": reason, "pattern": pattern.pattern})
+    return policies
+
+
 class LocalSandbox:
     backend = "local-restricted"
 
