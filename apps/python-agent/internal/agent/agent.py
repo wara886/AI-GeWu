@@ -52,6 +52,7 @@ class ChatOptions:
     selected_tools: Optional[List[str]] = None
     explicit: bool = False
     user_id: str = "default_user"
+    skip_memory_update: bool = False
 
 
 @dataclass
@@ -293,6 +294,7 @@ class UnifiedAgent:
 
 继续要求: {instruction.strip() or '从中断处继续，并给出当前可完成的结果。'}"""
         resume_opts = opts or ChatOptions(explicit=True)
+        resume_opts.skip_memory_update = True
         resp = self.process_with_options(resume_query, resume_opts)
         if isinstance(getattr(resp, "task", None), dict):
             resp.task["replan"] = replan
@@ -307,7 +309,8 @@ class UnifiedAgent:
         self._save_chat_history("user", query, user_id)
 
         # 偏好提取统一在异步线程做（避免主线程阻塞 + 重复提取）
-        self._async_update_memory(query, resp)
+        if not opts.skip_memory_update:
+            self._async_update_memory(query, resp)
 
         hist_msgs = self._build_history_messages(query)
 

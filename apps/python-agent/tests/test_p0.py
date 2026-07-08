@@ -908,6 +908,33 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(resp.task["replan"]["reason"], "interrupted")
         self.assertEqual(resp.task["replan"]["avoid_tools"], ["get_time"])
 
+    def test_agent_resume_from_snapshot_skips_memory_update(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(graph_replan_enabled=True, graph_max_replan=2, graph_replan_on_failed=True)
+        captured = {}
+
+        def fake_process(query, opts):
+            captured["query"] = query
+            captured["skip_memory_update"] = opts.skip_memory_update
+            return SimpleNamespace(answer="resumed", task={})
+
+        agent.process_with_options = fake_process
+        snapshot = {
+            "task_id": "task-memory",
+            "state": {
+                "query": "我叫王五，请记住",
+                "status": "completed",
+                "events": [{"event": "complete"}],
+                "graph": {"nodes": [{"id": "start"}, {"id": "end"}], "edges": [{"from": "start", "to": "end"}]},
+            },
+        }
+
+        resp = agent.resume_from_snapshot(snapshot, "继续生成简短答案", ChatOptions(explicit=True, user_id="alice"))
+
+        self.assertEqual(resp.answer, "resumed")
+        self.assertTrue(captured["skip_memory_update"])
+        self.assertIn("我叫王五，请记住", captured["query"])
+
     def test_replanner_builds_failure_plan_with_graph_patch(self):
         from internal.runtime import build_replan
 
