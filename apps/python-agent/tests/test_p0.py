@@ -2090,6 +2090,21 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(checked["status"], "already_indexed")
         self.assertEqual(ingested[0], ("hello", "New", "agent_document"))
 
+    def test_handler_exposes_document_rest_api_like_go_version(self):
+        import inspect
+        from internal.handler.handler import DocumentCreateRequest, DocumentIngestRequest, setup_routes
+
+        source = inspect.getsource(setup_routes)
+
+        self.assertIn('@app.get("/api/documents")', source)
+        self.assertIn('@app.post("/api/documents")', source)
+        self.assertIn('@app.get("/api/documents/{document_id}")', source)
+        self.assertIn('@app.post("/api/documents/{document_id}/ingest")', source)
+        self.assertIn("agent._tool_write_document", source)
+        self.assertIn("agent._tool_read_document", source)
+        self.assertEqual(DocumentCreateRequest(content_md="hello").title, "Agent Document")
+        self.assertEqual(DocumentIngestRequest().version_id, "")
+
     def test_agent_routes_document_tool_request(self):
         from internal.memory.memory import ShortTerm
 

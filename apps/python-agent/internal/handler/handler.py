@@ -60,6 +60,22 @@ class DocumentDeleteRequest(BaseModel):
     doc_id: str = Field(..., min_length=1)
 
 
+class DocumentCreateRequest(BaseModel):
+    document_id: str = ""
+    title: str = "Agent Document"
+    doc_type: str = "markdown"
+    source: str = "api_document"
+    created_by: str = "api"
+    content_md: str = Field(..., min_length=1)
+    summary: str = ""
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    ingest_to_rag: bool = True
+
+
+class DocumentIngestRequest(BaseModel):
+    version_id: str = ""
+
+
 class MCPParam(BaseModel):
     name: str
     description: str = ""
@@ -450,6 +466,59 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         except Exception as e:
             logger.error("文档删除接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/documents")
+    async def documents_list(limit: int = 50):
+        docs = await asyncio.to_thread(inf.list_rag_documents, limit=max(1, min(int(limit or 50), 200)))
+        return {"documents": docs, "success": True}
+
+    @app.post("/api/documents")
+    async def documents_create(req: DocumentCreateRequest):
+        payload = {
+            "title": req.title,
+            "content_md": req.content_md,
+            "source": req.source or "api_document",
+        }
+        result = await asyncio.to_thread(agent._tool_write_document, payload)
+        data = json.loads(result)
+        if not data.get("success"):
+            raise HTTPException(status_code=400, detail=data.get("error") or "文档写入失败")
+        if req.document_id:
+            data["requested_document_id"] = req.document_id
+        data.update({
+            "doc_type": req.doc_type,
+            "created_by": req.created_by,
+            "summary": req.summary,
+            "metadata": req.metadata,
+        })
+        return data
+
+    @app.get("/api/documents/{document_id}")
+    async def document_get(document_id: str, max_chunks: int = 100):
+        result = await asyncio.to_thread(
+            agent._tool_read_document,
+            {"document_id": document_id, "max_chunks": max(1, min(int(max_chunks or 100), 200))},
+        )
+        data = json.loads(result)
+        if not data.get("success"):
+            raise HTTPException(status_code=404, detail=data.get("error") or "文档不存在")
+        return {"document": data, "version": {"id": "rag_chunks", "chunk_count": data.get("chunk_count", 0)}, "success": True}
+
+    @app.post("/api/documents/{document_id}/ingest")
+    async def document_ingest(document_id: str, req: DocumentIngestRequest):
+        read_result = await asyncio.to_thread(agent._tool_read_document, {"document_id": document_id, "max_chunks": 200})
+        read_data = json.loads(read_result)
+        if not read_data.get("success"):
+            raise HTTPException(status_code=404, detail=read_data.get("error") or "文档不存在")
+        ingest_result = await asyncio.to_thread(agent._tool_write_document, {
+            "title": read_data.get("title") or document_id,
+            "content_md": read_data.get("content") or "",
+            "source": f"document_ingest:{document_id}",
+        })
+        data = json.loads(ingest_result)
+        data["source_document_id"] = document_id
+        data["version_id"] = req.version_id or "rag_chunks"
+        return data
 
     @app.post("/api/rag/query")
     async def rag_query(req: RAGQueryRequest):
