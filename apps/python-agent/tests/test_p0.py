@@ -1133,6 +1133,8 @@ class P0BaselineTests(unittest.TestCase):
 
         source = inspect.getsource(setup_routes)
 
+        self.assertIn('@app.get("/healthz", response_class=PlainTextResponse)', source)
+        self.assertIn('@app.get("/readyz", response_class=PlainTextResponse)', source)
         self.assertIn('@app.post("/api/auth/register")', source)
         self.assertIn('@app.post("/api/auth/login")', source)
         self.assertIn('@app.get("/api/auth/me")', source)

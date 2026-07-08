@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -273,6 +273,14 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "kafka": inf.ready.kafka,
             "neo4j": inf.ready.neo4j,
         }
+
+    @app.get("/healthz", response_class=PlainTextResponse)
+    async def healthz():
+        return "ok"
+
+    @app.get("/readyz", response_class=PlainTextResponse)
+    async def readyz():
+        return "ok"
 
     def _user_id_from_auth(authorization: Optional[str], fallback: str = "default_user") -> str:
         if not authorization:
