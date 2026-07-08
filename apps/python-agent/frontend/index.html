@@ -237,18 +237,6 @@ body {
 }
 .new-chat-btn:hover { background: #ddd6fe; }
 
-.user-switcher {
-  margin: 0 12px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.user-switcher label {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: .6px;
-  color: var(--text3);
-}
 .user-input {
   width: 100%;
   border: 1.5px solid var(--border);
@@ -295,6 +283,48 @@ body {
   color: var(--text3);
   font-size: 11px;
   line-height: 1.4;
+}
+.account-wrap {
+  position: relative;
+  margin-left: auto;
+}
+.account-btn {
+  border: 1.5px solid var(--border);
+  border-radius: 20px;
+  background: var(--card);
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.account-btn:hover { border-color: var(--primary); color: var(--primary); }
+.account-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 120;
+  width: 300px;
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(0,0,0,.10);
+}
+.account-panel.open { display: flex; }
+.account-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .6px;
+  color: var(--text3);
+}
+.account-note {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text3);
 }
 
 /* ════════════════════════════════════
@@ -860,10 +890,6 @@ body {
     margin: 0 12px 10px;
   }
 
-  .user-switcher {
-    margin-bottom: 8px;
-  }
-
   .main {
     width: 100%;
     min-height: 0;
@@ -896,6 +922,15 @@ body {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .account-wrap {
+    margin-left: auto;
+  }
+
+  .account-panel {
+    right: -2px;
+    width: min(300px, calc(100vw - 24px));
   }
 
   .tool-picker {
@@ -996,20 +1031,6 @@ body {
   </div>
 
   <button class="new-chat-btn" onclick="newSession()">＋ 新建对话</button>
-  <div class="user-switcher">
-    <label for="authUsername">账户</label>
-    <div class="auth-row">
-      <input class="user-input" id="authUsername" placeholder="用户名" maxlength="32">
-      <input class="user-input" id="authPassword" placeholder="密码" type="password" maxlength="64">
-    </div>
-    <div class="auth-actions">
-      <button class="auth-btn primary" onclick="loginUser()">登录</button>
-      <button class="auth-btn" onclick="registerUser()">注册</button>
-    </div>
-    <div class="auth-status" id="authStatus">未登录</div>
-    <label for="userIdInput">当前用户</label>
-    <input class="user-input" id="userIdInput" value="default_user" maxlength="64" oninput="setUserId(this.value)">
-  </div>
 </aside>
 
 <!-- ═══════════════ MAIN ═══════════════ -->
@@ -1044,6 +1065,24 @@ body {
 
     <div class="controls-right" id="modeHint">直接对话模式</div>
     <div class="runtime-status" id="runtimeStatus">状态加载中</div>
+    <div class="account-wrap">
+      <button class="account-btn" id="accountBtn" onclick="toggleAccountPanel()">账户</button>
+      <div class="account-panel" id="accountPanel">
+        <div class="account-label">可选登录</div>
+        <div class="account-note">不注册也能直接使用；注册/登录仅用于多用户记忆隔离。</div>
+        <div class="auth-row">
+          <input class="user-input" id="authUsername" placeholder="用户名" maxlength="32">
+          <input class="user-input" id="authPassword" placeholder="密码" type="password" maxlength="64">
+        </div>
+        <div class="auth-actions">
+          <button class="auth-btn primary" onclick="loginUser()">登录</button>
+          <button class="auth-btn" onclick="registerUser()">注册</button>
+        </div>
+        <div class="auth-status" id="authStatus">免登录：default_user</div>
+        <div class="account-label">当前用户</div>
+        <input class="user-input" id="userIdInput" value="default_user" maxlength="64" oninput="setUserId(this.value)">
+      </div>
+    </div>
   </div>
 
   <!-- Messages -->
@@ -1102,6 +1141,7 @@ function normalizeUserId(value) {
 function setUserId(value) {
   currentUserId = normalizeUserId(value);
   localStorage.setItem('agi_user_id', currentUserId);
+  renderAuthStatus();
 }
 
 function authHeaders(extra = {}) {
@@ -1111,7 +1151,13 @@ function authHeaders(extra = {}) {
 function renderAuthStatus(message = '') {
   const el = document.getElementById('authStatus');
   if (!el) return;
-  el.textContent = message || (authToken ? `已登录：${authUsername || currentUserId}` : '未登录');
+  el.textContent = message || (authToken ? `已登录：${authUsername || currentUserId}` : `免登录：${currentUserId}`);
+}
+
+function toggleAccountPanel() {
+  const panel = document.getElementById('accountPanel');
+  if (!panel) return;
+  panel.classList.toggle('open');
 }
 
 async function authRequest(path) {
