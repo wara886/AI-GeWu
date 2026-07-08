@@ -1162,6 +1162,7 @@ class P0BaselineTests(unittest.TestCase):
             _rag_results_payload,
             _sse_event,
             _stream_compat_events,
+            _stream_runtime_events,
             _stream_stage_plan,
             ChatRequest,
         )
@@ -1193,6 +1194,20 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("token", event_names)
         self.assertEqual(event_names[-1], "done")
 
+        runtime_events = _stream_runtime_events({
+            "task": {
+                "events": [{"event": "step", "name": "调用工具 get_time", "tool": "get_time"}],
+                "graph": {"nodes": [{"id": "start"}], "edges": []},
+                "replan": {"reason": "interrupted"},
+            }
+        })
+        runtime_names = [name for name, _payload in runtime_events]
+        self.assertEqual(runtime_names[0], "graph_ready")
+        self.assertIn("node_start", runtime_names)
+        self.assertIn("step", runtime_names)
+        self.assertIn("node_done", runtime_names)
+        self.assertEqual(runtime_names[-1], "replan")
+
     def test_stream_chat_route_uses_agent_process_with_options(self):
         import inspect
         from internal.handler.handler import setup_routes
@@ -1201,6 +1216,7 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertIn("agent.process_with_options", source)
         self.assertIn('_sse_event("start"', source)
+        self.assertIn("_stream_runtime_events(data)", source)
         self.assertIn("_stream_compat_events(data)", source)
         self.assertIn('if event == "token"', source)
         self.assertIn("_sse_event(event, payload)", source)

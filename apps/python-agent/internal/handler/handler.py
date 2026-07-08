@@ -263,6 +263,39 @@ def _stream_compat_events(data: Dict[str, Any]) -> List[tuple[str, Dict[str, Any
     return events
 
 
+def _stream_runtime_events(data: Dict[str, Any]) -> List[tuple[str, Dict[str, Any]]]:
+    task = data.get("task") if isinstance(data.get("task"), dict) else {}
+    graph = task.get("graph") if isinstance(task.get("graph"), dict) else {}
+    events: List[tuple[str, Dict[str, Any]]] = []
+    if graph.get("nodes"):
+        events.append(("graph_ready", {
+            "nodes": graph.get("nodes") or [],
+            "edges": graph.get("edges") or [],
+        }))
+
+    step_idx = 0
+    for event in task.get("events") or []:
+        if event.get("event") != "step":
+            continue
+        step_idx += 1
+        node_id = f"step_{step_idx}"
+        tool = str(event.get("tool") or "")
+        step_payload = {
+            "type": "Action" if tool else "Thought",
+            "content": event.get("name") or f"步骤 {step_idx}",
+            "tool": tool,
+            "params": None,
+        }
+        events.append(("node_start", {"id": node_id, "tool": tool}))
+        events.append(("step", step_payload))
+        events.append(("node_done", {"id": node_id, "tool": tool, "status": "done"}))
+
+    replan = task.get("replan") if isinstance(task.get("replan"), dict) else None
+    if replan:
+        events.append(("replan", replan))
+    return events
+
+
 # ─── 路由组装 ───────────────────────────────────────────────────────────────
 
 def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> FastAPI:
@@ -419,6 +452,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 return
 
             data = _response_to_dict(resp)
+            for event, payload in _stream_runtime_events(data):
+                yield _sse_event(event, payload)
             for event, payload in _stream_compat_events(data):
                 if event == "token":
                     yield _sse_event(event, payload)
