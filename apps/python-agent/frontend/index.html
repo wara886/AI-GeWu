@@ -428,6 +428,7 @@ body {
 }
 .tools-btn:hover { border-color: var(--amber); }
 .tools-btn.active { border-color: var(--amber); background: var(--amber-l); color: var(--amber); }
+.tools-btn.expanded { border-color: var(--amber); box-shadow: 0 0 0 3px rgba(245,158,11,.12); }
 .tools-btn .tool-count {
   background: var(--amber);
   color: #fff;
@@ -917,7 +918,7 @@ body {
     width: 100%;
     min-width: 0;
     height: auto;
-    max-height: 250px;
+    max-height: 168px;
     border-right: 0;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
@@ -941,8 +942,18 @@ body {
     padding: 0 12px 8px;
   }
 
+  .library-label,
+  .library-section,
+  .recent-label,
+  .snapshot-label,
+  .recent,
+  .snapshot-list {
+    display: none;
+  }
+
   .upload-zone {
     padding: 9px 12px;
+    min-height: 50px;
   }
 
   .upload-zone .uz-icon {
@@ -950,18 +961,17 @@ body {
   }
 
   .doc-list {
-    max-height: 38px;
+    max-height: 30px;
     overflow-y: auto;
   }
 
-  .blackhole + .sec-label,
-  .recent,
-  .snapshot-list {
-    display: none;
-  }
-
   .new-chat-btn {
-    margin: 0 12px 10px;
+    position: absolute;
+    top: 14px;
+    right: 12px;
+    width: auto;
+    margin: 0;
+    padding: 7px 10px;
   }
 
   .main {
@@ -1015,7 +1025,7 @@ body {
     position: fixed;
     left: 10px;
     right: 10px;
-    top: 188px;
+    top: 210px;
     min-width: 0;
     max-width: none;
   }
@@ -1085,8 +1095,8 @@ body {
   </div>
 
   <!-- 个人知识库 -->
-  <div class="sec-label">个人知识库</div>
-  <div class="blackhole">
+  <div class="sec-label kb-label">个人知识库</div>
+  <div class="blackhole kb-section">
     <div class="upload-zone" id="uploadZone" onclick="document.getElementById('fileInput').click()">
       <div class="uz-icon">📄</div>
       <div class="uz-text">上传个人文件</div>
@@ -1097,20 +1107,20 @@ body {
     <div class="doc-list" id="docList"></div>
   </div>
 
-  <div class="sec-label">文档库</div>
-  <div class="blackhole">
+  <div class="sec-label library-label">文档库</div>
+  <div class="blackhole library-section">
     <div class="doc-list" id="libraryDocList">
       <div class="doc-empty">暂无文档库记录</div>
     </div>
   </div>
 
   <!-- 近期对话 -->
-  <div class="sec-label">近期对话</div>
+  <div class="sec-label recent-label">近期对话</div>
   <div class="recent" id="sessionList">
     <div class="sess-empty">暂无对话记录</div>
   </div>
 
-  <div class="sec-label">任务快照</div>
+  <div class="sec-label snapshot-label">任务快照</div>
   <div class="snapshot-list" id="snapshotList">
     <div class="snapshot-empty">暂无任务快照</div>
   </div>
@@ -1129,17 +1139,17 @@ body {
     </div>
 
     <div class="tools-btn-wrap" id="toolsBtnWrap">
-      <div class="tools-btn" id="toolsBtn" onclick="toggleToolPicker()">
+      <div class="tools-btn" id="toolsBtn" onclick="toggleToolPicker()" aria-label="工具，未选择">
         <span>🔧</span>
         <span>工具</span>
         <span class="tool-count" id="toolCount" style="display:none">0</span>
       </div>
-      <div class="tool-picker" id="toolPicker">
+      <div class="tool-picker" id="toolPicker" aria-hidden="true" inert>
         <div class="picker-title">选择工具（支持多选）</div>
         <div id="pickerItems"></div>
         <div class="picker-divider"></div>
         <button class="mcp-add-btn" onclick="toggleMCPForm()">＋ 接入 MCP 工具</button>
-        <div class="mcp-form" id="mcpForm">
+        <div class="mcp-form" id="mcpForm" aria-hidden="true" inert>
           <input class="mcp-input" id="mcpName"     placeholder="工具名称（英文，如 my_tool）">
           <input class="mcp-input" id="mcpDesc"     placeholder="工具描述">
           <input class="mcp-input" id="mcpEndpoint" placeholder="HTTP 端点（如 http://host/tool）">
@@ -1152,7 +1162,7 @@ body {
     <div class="runtime-status" id="runtimeStatus">状态加载中</div>
     <div class="account-wrap">
       <button class="account-btn" id="accountBtn" onclick="toggleAccountPanel()">账户</button>
-      <div class="account-panel" id="accountPanel">
+      <div class="account-panel" id="accountPanel" aria-hidden="true" inert>
         <div class="account-label">可选登录</div>
         <div class="account-note">不注册也能直接使用；注册/登录仅用于多用户记忆隔离。</div>
         <div class="auth-row">
@@ -1252,7 +1262,25 @@ function clearAuthState(message = '') {
 function toggleAccountPanel() {
   const panel = document.getElementById('accountPanel');
   if (!panel) return;
-  panel.classList.toggle('open');
+  setPanelOpen(panel, !panel.classList.contains('open'));
+}
+
+function setPanelOpen(panel, open) {
+  if (!panel) return;
+  panel.classList.toggle('open', open);
+  panel.setAttribute('aria-hidden', open ? 'false' : 'true');
+  if (open) {
+    panel.removeAttribute('inert');
+  } else {
+    panel.setAttribute('inert', '');
+  }
+}
+
+function initHiddenPanels() {
+  ['toolPicker', 'mcpForm', 'accountPanel'].forEach(id => {
+    const panel = document.getElementById(id);
+    if (panel) setPanelOpen(panel, panel.classList.contains('open'));
+  });
 }
 
 async function authRequest(path) {
@@ -1589,7 +1617,13 @@ async function loadSnapshots() {
   }
   try {
     const data = await fetch(apiUrl('/api/snapshots?limit=5')).then(r => r.json());
-    snapshots = Array.isArray(data) ? data : (data.snapshots || []);
+    const rawSnapshots = Array.isArray(data) ? data : (data.snapshots || []);
+    snapshots = rawSnapshots.filter(s => {
+      const state = s.state || {};
+      const query = String(state.query || '');
+      const userId = String(state.user_id || state.user || '');
+      return userId !== 'client_smoke' && !query.includes('client-smoke-ok');
+    });
     renderSnapshots();
   } catch(e) {
     snapshots = [];
@@ -1754,10 +1788,12 @@ function renderPicker() {
         <div class="p-desc">${t.description || t.desc || ''}</div>
       </div>
     </label>`).join('');
+  syncToolButton();
 }
 
 function toggleMCPForm() {
-  document.getElementById('mcpForm').classList.toggle('open');
+  const form = document.getElementById('mcpForm');
+  setPanelOpen(form, !form.classList.contains('open'));
 }
 
 async function submitMCPTool() {
@@ -1775,7 +1811,7 @@ async function submitMCPTool() {
       document.getElementById('mcpName').value = '';
       document.getElementById('mcpDesc').value = '';
       document.getElementById('mcpEndpoint').value = '';
-      document.getElementById('mcpForm').classList.remove('open');
+      setPanelOpen(document.getElementById('mcpForm'), false);
       await loadTools(); // 刷新工具列表
     }
   } catch(e) { alert('注册失败：' + e.message); }
@@ -1795,6 +1831,8 @@ function syncToolButton() {
   const btn   = document.getElementById('toolsBtn');
   const count = document.getElementById('toolCount');
   btn.classList.toggle('active', selectedTools.length > 0);
+  btn.title = selectedTools.length > 0 ? `已选择：${selectedTools.join(', ')}` : '选择工具';
+  btn.setAttribute('aria-label', selectedTools.length > 0 ? `工具，已选择 ${selectedTools.length} 个` : '工具，未选择');
   if (selectedTools.length > 0) {
     count.textContent = selectedTools.length;
     count.style.display = 'inline-block';
@@ -1804,13 +1842,19 @@ function syncToolButton() {
 }
 
 function toggleToolPicker() {
-  document.getElementById('toolPicker').classList.toggle('open');
+  const picker = document.getElementById('toolPicker');
+  const open = !picker.classList.contains('open');
+  setPanelOpen(picker, open);
+  document.getElementById('toolsBtn').classList.toggle('expanded', open);
 }
 
 // Close picker on outside click
 document.addEventListener('click', e => {
   const wrap = document.getElementById('toolsBtnWrap');
-  if (!wrap.contains(e.target)) document.getElementById('toolPicker').classList.remove('open');
+  if (!wrap.contains(e.target)) {
+    setPanelOpen(document.getElementById('toolPicker'), false);
+    document.getElementById('toolsBtn').classList.remove('expanded');
+  }
 });
 
 function updateModeHint() {
@@ -1845,7 +1889,7 @@ function appendBubble(role, html, isHtml = false) {
   const wrap = document.createElement('div');
   wrap.className = 'msg-row ' + role;
   const name = role === 'user' ? '你' : 'AI';
-  const initial = role === 'user' ? '你' : 'AI';
+  const initial = role === 'user' ? 'U' : '✦';
   wrap.innerHTML = `
     <div class="avatar ${role}">${initial}</div>
     <div class="msg-body">
@@ -1984,12 +2028,22 @@ function userFacingAnswer(data) {
   if (tc && tc.tool_name) {
     const result = String(tc.tool_result || raw || '').trim();
     const firstLine = result.split('\n').map(s => s.trim()).find(Boolean) || '工具已执行完成。';
+    if (tc.tool_name === 'get_time') {
+      const time = result.match(/\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/)?.[0] || firstLine;
+      return `现在是 ${time}`;
+    }
+    if (tc.tool_name === 'get_weather') {
+      return firstLine.replace(/^get_weather\s*已执行完成[:：]?\s*/i, '') || '天气查询已完成。';
+    }
+    if (tc.tool_name === 'search_web') {
+      return raw && raw !== result ? raw : `搜索完成。${firstLine}`;
+    }
     if (tc.tool_name === 'exec_command') {
       const exit = result.match(/退出码:\s*([^\s|]+)/);
       const backend = result.match(/沙箱后端:\s*([^\s|]+)/);
       return `命令已在${backend ? backend[1] + ' ' : ''}沙箱执行完成${exit ? `，退出码 ${exit[1]}` : ''}。详情见上方思考过程。`;
     }
-    return `${tc.tool_name} 已执行完成：${firstLine}`;
+    return firstLine;
   }
   if (/^收到：「[\s\S]+」——这是模拟 LLM 回复/.test(raw)) {
     const questionMatch = raw.match(/问题：([^\n」]+)/);
@@ -2037,7 +2091,7 @@ function buildRagSourcesHtml(searchResults, summary = '') {
 }
 
 function buildStreamEventHtml(events) {
-  const rows = Array.isArray(events) ? events.slice(-8) : [];
+  const rows = Array.isArray(events) ? events.slice(-4) : [];
   if (!rows.length) return '';
   return `<div class="stream-events">${rows.map(item => `
     <div class="stream-event">
@@ -2121,12 +2175,13 @@ async function streamChat(body, typingRow, signal) {
           stageEl.textContent = payload.message;
         }
       }
-    } else if (['route', 'tool_call', 'rag_result', 'graph_ready', 'node_start', 'node_done', 'step', 'replan', 'memory'].includes(event)) {
+    } else if (['route', 'tool_call', 'rag_result', 'rag_diagnostics', 'graph_ready', 'node_start', 'node_done', 'step', 'replan', 'memory'].includes(event)) {
       if (dotsEl) dotsEl.style.display = 'none';
       const labels = {
         route: `模式 ${payload.mode || ''}`,
-        tool_call: `工具 ${payload.tool_name || payload.tool || ''}`,
+        tool_call: `工具已完成`,
         rag_result: `检索 ${(payload.search_results || []).length} 条`,
+        rag_diagnostics: payload.fallback ? `降级 ${payload.fallback}` : '检索正常',
         graph_ready: `图 ${(payload.nodes || []).length} 节点`,
         node_start: `开始 ${payload.tool || payload.id || ''}`,
         node_done: `完成 ${payload.tool || payload.id || ''}`,
@@ -2243,8 +2298,8 @@ async function send() {
     typingRow.remove();
     const replyHtml = buildReply(data);
     const msgEl = appendBubble('ai', replyHtml, true);
-    // 工具/多步推理默认展开；RAG 来源默认折叠，避免遮挡最终答案。
-    if (selectedTools.length > 0 || data.mode === 'react' || data.mode === 'tool') {
+    // 多步推理默认展开；工具和 RAG 详情默认折叠，先让用户看到最终回答。
+    if (data.mode === 'react') {
       const body = msgEl.querySelector('.think-body');
       const hdr  = msgEl.querySelector('.think-header');
       if (body) body.classList.add('open');
@@ -2292,6 +2347,7 @@ function renderAppWarning() {
 }
 
 renderAppWarning();
+initHiddenPanels();
 document.getElementById('userIdInput').value = currentUserId;
 document.getElementById('authUsername').value = authUsername;
 verifyAuthSession();

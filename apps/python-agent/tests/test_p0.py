@@ -943,10 +943,10 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("renderStreamingState", html)
         self.assertIn("stream-event", html)
         self.assertIn(
-            "['route', 'tool_call', 'rag_result', 'graph_ready', 'node_start', 'node_done', 'step', 'replan', 'memory'].includes(event)",
+            "['route', 'tool_call', 'rag_result', 'rag_diagnostics', 'graph_ready', 'node_start', 'node_done', 'step', 'replan', 'memory'].includes(event)",
             html,
         )
-        self.assertIn("RAG 来源默认折叠", html)
+        self.assertIn("工具和 RAG 详情默认折叠", html)
         self.assertNotIn("data.mode === 'rag')", html)
 
     def test_frontend_exposes_stop_button_and_cancel_endpoint(self):
@@ -1001,6 +1001,32 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("flex-direction: column", html)
         self.assertIn("width: 100%", html)
         self.assertIn("个人知识库", html)
+        self.assertIn("max-height: 168px", html)
+        self.assertIn(".library-section", html)
+
+    def test_frontend_hides_inactive_popovers_from_accessibility_tree(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn('id="toolPicker" aria-hidden="true" inert', html)
+        self.assertIn('id="mcpForm" aria-hidden="true" inert', html)
+        self.assertIn('id="accountPanel" aria-hidden="true" inert', html)
+        self.assertIn("function setPanelOpen", html)
+
+    def test_frontend_keeps_tool_answers_user_facing(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("现在是 ${time}", html)
+        self.assertIn("工具和 RAG 详情默认折叠", html)
+        self.assertIn("工具已完成", html)
+
+    def test_snapshot_list_filters_client_smoke_noise(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        with open(os.path.join(FINAL_ROOT, "internal", "handler", "handler.py"), encoding="utf-8") as handle:
+            handler = handle.read()
+        self.assertIn("client-smoke-ok", html)
+        self.assertIn("client_smoke", html)
+        self.assertIn("_is_user_visible_snapshot", handler)
 
     def test_frontend_sends_user_id_with_chat_requests(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:

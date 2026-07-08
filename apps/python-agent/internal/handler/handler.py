@@ -228,6 +228,18 @@ def _snapshot_replay_payload(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _is_user_visible_snapshot(snapshot: Dict[str, Any]) -> bool:
+    state = snapshot.get("state") if isinstance(snapshot.get("state"), dict) else {}
+    values = (
+        str(snapshot.get("task_id") or ""),
+        str(state.get("task_id") or ""),
+        str(state.get("query") or ""),
+        str(state.get("user_id") or state.get("user") or ""),
+    )
+    hidden_markers = ("client_smoke", "client-smoke-ok")
+    return not any(marker in value for marker in hidden_markers for value in values)
+
+
 def _stream_stage_plan(req: ChatRequest) -> List[Dict[str, str]]:
     if req.selected_tools:
         return [
@@ -797,7 +809,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     @app.get("/api/snapshots")
     async def snapshots(limit: int = 50):
         try:
-            return {"snapshots": inf.list_snapshots(limit=limit), "success": True}
+            requested = max(1, min(int(limit or 50), 200))
+            raw = inf.list_snapshots(limit=max(requested * 3, 50))
+            visible = [item for item in raw if _is_user_visible_snapshot(item)]
+            return {"snapshots": visible[:requested], "success": True}
         except Exception as e:
             logger.error("加载快照失败: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
