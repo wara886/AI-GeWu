@@ -468,6 +468,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def status():
         return {
             "status": "running",
+            "rag_loaded": agent.rag.loaded,
+            "short_term_count": agent.stm.count(),
+            "long_term_count": len(agent.ltm.items),
+            "preferences": agent.preference.get_all(),
+            "tools_count": len(agent.get_tools()),
+            "sub_agents_count": len(getattr(agent, "subagents", {}) or {}),
             "milvus": inf.ready.milvus,
             "postgresql": inf.ready.postgresql,
             "elasticsearch": inf.ready.elasticsearch,

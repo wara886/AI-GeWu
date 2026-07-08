@@ -736,6 +736,18 @@ class P0BaselineTests(unittest.TestCase):
         self.assertNotIn("rewrite on", html)
         self.assertNotIn("metadata boost", html)
 
+    def test_status_route_exposes_agent_counts_like_go_version(self):
+        import inspect
+        from internal.handler.handler import setup_routes
+
+        source = inspect.getsource(setup_routes)
+
+        self.assertIn('"rag_loaded": agent.rag.loaded', source)
+        self.assertIn('"tools_count": len(agent.get_tools())', source)
+        self.assertIn('"sub_agents_count": len(getattr(agent, "subagents", {}) or {})', source)
+        self.assertIn('"short_term_count": agent.stm.count()', source)
+        self.assertIn('"long_term_count": len(agent.ltm.items)', source)
+
     def test_frontend_has_mobile_layout_guardrails(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
