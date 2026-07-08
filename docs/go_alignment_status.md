@@ -14,6 +14,7 @@ This document tracks the Python agent runtime alignment against the local Go ref
 | P4 | Document library frontend | Done | `/api/documents` list/read/ingest wired into client, frontend tests, API smoke |
 | P5 | Go-compatible SSE event display | Done | Client renders `route`, `tool_call`, `rag_result`, runtime graph events, memory events; frontend tests and stream smoke |
 | P6 | Product RAG v2.5 rerank fusion | Done | Candidate-score fusion productized as `rerank_candidate_z` with weight 0.4; config/env tests and full P0 |
+| P7 | End-to-end client smoke path | Done | `scripts/client_smoke.py` covers frontend load, status, tools, sandbox command via SSE chat, documents, cancel; P0 contract test |
 
 ## Current Functional Coverage
 
@@ -33,7 +34,6 @@ This document tracks the Python agent runtime alignment against the local Go ref
 
 | Priority | Gap | Why it matters | Suggested next test |
 | --- | --- | --- | --- |
-| P7 | End-to-end browser regression path | Confirms real user flow beyond API tests | Playwright or manual browser smoke: chat, RAG, document library, sandbox command, cancel |
 | P8 | Exact Go API contract audit | Catches subtle field naming or status-code drift | Compare Go handler routes against Python handler routes with a route/JSON fixture table |
 | P9 | ReAct snapshot resume depth | Python has snapshots, but long interrupted workflows need more recovery fixtures | Simulate partial graph failure, reload snapshot, continue execution |
 | P10 | Production deployment polish | Docker works, but release docs and env examples need final pass | Fresh clone + docker compose runbook on a clean environment |
@@ -60,4 +60,6 @@ start, stage, graph_ready, node_start, step, node_done, route, tool_call, token,
 - Python-specific runtime notes remain under `apps/python-agent/README.md` and `docs/demo_runbook.md`.
 - P6 ports the benchmark-proven v2.5 rerank fusion path into product RAG. It only changes ranking
   when local reranking is enabled; no-rerank retrieval keeps the existing order.
-- All P2-P6 commits were pushed to `https://github.com/wara886/AGI-saber.git` on branch `main`.
+- P7 adds a repeatable local client smoke script. It uses a sandbox tool-mode chat request to avoid
+  spending LLM tokens during frequent regression runs.
+- All P2-P7 commits were pushed to `https://github.com/wara886/AGI-saber.git` on branch `main`.

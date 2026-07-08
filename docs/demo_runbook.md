@@ -52,6 +52,18 @@ curl -sS -X POST http://127.0.0.1:8080/api/chat/cancel | python -m json.tool
 - `/api/tools` 能列出当前可用工具。
 - `/api/chat/cancel` 返回 `success: true`。
 
+## 自动化客户端烟测
+
+服务启动后可以跑一条可重复的客户端烟测，覆盖首页静态资源、状态、工具列表、
+SSE 聊天、文档列表和停止生成入口：
+
+```bash
+cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
+python scripts/client_smoke.py --base-url http://127.0.0.1:8080
+```
+
+通过标准：输出 `CLIENT_SMOKE_OK`。脚本默认走沙箱 `exec_command` 工具路径，不触发普通 LLM 对话生成。
+
 ## 用户演示路径
 
 1. 打开客户端

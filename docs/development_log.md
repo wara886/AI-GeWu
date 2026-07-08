@@ -46,3 +46,7 @@ This public log summarizes the clean repository history and major engineering mi
   - Added `rerank_candidate_z` final scoring with candidate-score weight 0.4.
   - Kept the behavior gated behind local reranker configuration.
   - Verified with targeted rerank tests and the full Python agent P0 suite.
+- Added a repeatable end-to-end client smoke path:
+  - `apps/python-agent/scripts/client_smoke.py` covers frontend load, status, tools,
+    SSE chat, document list, sandbox status, and cancel.
+  - The smoke path uses sandbox `exec_command` tool mode to avoid LLM token spend.

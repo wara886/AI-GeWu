@@ -902,6 +902,23 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("resume-btn", html)
         self.assertIn("subagents:'子 Agent'", html)
 
+    def test_client_smoke_script_covers_real_demo_paths(self):
+        path = os.path.join(FINAL_ROOT, "scripts", "client_smoke.py")
+        with open(path, encoding="utf-8") as handle:
+            source = handle.read()
+
+        self.assertIn("/health", source)
+        self.assertIn("/api/status", source)
+        self.assertIn("/api/tools", source)
+        self.assertIn("/api/chat", source)
+        self.assertIn("/api/chat/stream", source)
+        self.assertIn("/api/documents?limit=1", source)
+        self.assertIn("/api/chat/cancel", source)
+        self.assertIn("个人知识库", source)
+        self.assertIn("exec_command", source)
+        self.assertIn("client-smoke-ok", source)
+        self.assertIn("CLIENT_SMOKE_OK", source)
+
     def test_snapshot_replay_payload_builds_timeline_from_runtime_events(self):
         from internal.handler.handler import _snapshot_replay_payload
 
