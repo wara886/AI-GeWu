@@ -275,7 +275,7 @@ class UnifiedAgent:
                 label = step.get("content") or step.get("type", "step")
                 tool = f" ({step.get('tool')})" if step.get("tool") else ""
                 timeline.append(f"- {label}{tool}")
-        replan = build_replan(snapshot, instruction)
+        replan = build_replan(snapshot, instruction, self.cfg)
         replan_lines = "\n".join(f"- {action}" for action in replan.get("actions", [])) or "（无）"
         avoid_tools = "、".join(replan.get("avoid_tools", [])) or "（无）"
         resume_query = f"""继续执行历史任务，不要重复已完成且有副作用的工具调用。

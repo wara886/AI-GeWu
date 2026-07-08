@@ -64,6 +64,19 @@ class P0BaselineTests(unittest.TestCase):
         )
         self.assertEqual(cfg.embedding_dim, 2048)
 
+    def test_graph_replan_config_can_be_overridden_by_env(self):
+        env = {
+            "AGI_GRAPH_REPLAN_ENABLED": "false",
+            "AGI_GRAPH_MAX_REPLAN": "0",
+            "AGI_GRAPH_REPLAN_ON_FAILED": "false",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            cfg = default_config()
+
+        self.assertFalse(cfg.graph_replan_enabled)
+        self.assertEqual(cfg.graph_max_replan, 0)
+        self.assertFalse(cfg.graph_replan_on_failed)
+
     def test_mimo_env_key_enables_real_llm_when_agi_llm_is_unset(self):
         env = {
             "MIMO_API_KEY": "sk-mimo",
@@ -855,6 +868,7 @@ class P0BaselineTests(unittest.TestCase):
 
     def test_agent_resume_from_snapshot_builds_continuation_request(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(graph_replan_enabled=True, graph_max_replan=2, graph_replan_on_failed=True)
         captured = {}
 
         def fake_process(query, opts):
@@ -917,6 +931,67 @@ class P0BaselineTests(unittest.TestCase):
         self.assertTrue(any("失败" in action or "避开" in action for action in plan["actions"]))
         self.assertEqual(plan["graph_patch"]["nodes"][-1]["type"], "replan")
         self.assertEqual(plan["graph_patch"]["edges"][-1], {"from": "end", "to": "replan_1"})
+
+    def test_replanner_respects_disabled_and_max_replan_limits(self):
+        from internal.runtime import build_replan
+
+        snapshot = {
+            "task_id": "task-3",
+            "state": {
+                "status": "interrupted",
+                "graph": {
+                    "nodes": [{"id": "start"}, {"id": "end"}],
+                    "edges": [{"from": "start", "to": "end"}],
+                },
+            },
+        }
+
+        disabled = build_replan(
+            snapshot,
+            "继续",
+            SimpleNamespace(graph_replan_enabled=False, graph_max_replan=2, graph_replan_on_failed=True),
+        )
+        self.assertFalse(disabled["enabled"])
+        self.assertEqual(disabled["limit_reason"], "disabled")
+        self.assertEqual(disabled["graph_patch"]["nodes"][-1]["id"], "end")
+
+        maxed = build_replan(
+            {
+                "state": {
+                    "status": "interrupted",
+                    "graph": {
+                        "nodes": [{"id": "start"}, {"id": "replan_1", "type": "replan"}, {"id": "end"}],
+                        "edges": [{"from": "start", "to": "replan_1"}, {"from": "replan_1", "to": "end"}],
+                    },
+                },
+            },
+            "继续",
+            SimpleNamespace(graph_replan_enabled=True, graph_max_replan=1, graph_replan_on_failed=True),
+        )
+        self.assertFalse(maxed["enabled"])
+        self.assertEqual(maxed["limit_reason"], "max_replan_reached")
+        self.assertEqual(maxed["used_count"], 1)
+
+    def test_replanner_respects_failure_replan_toggle(self):
+        from internal.runtime import build_replan
+
+        plan = build_replan(
+            {
+                "state": {
+                    "status": "failed",
+                    "graph": {
+                        "nodes": [{"id": "start"}, {"id": "end"}],
+                        "edges": [{"from": "start", "to": "end"}],
+                    },
+                },
+            },
+            "继续",
+            SimpleNamespace(graph_replan_enabled=True, graph_max_replan=2, graph_replan_on_failed=False),
+        )
+
+        self.assertFalse(plan["enabled"])
+        self.assertEqual(plan["limit_reason"], "failure_replan_disabled")
+        self.assertEqual(plan["graph_patch"]["nodes"][-1]["id"], "end")
 
     def test_snapshot_resume_route_exists(self):
         import inspect

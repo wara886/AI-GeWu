@@ -167,6 +167,9 @@ class APIConfig:
         self.retry_delay_ms = 1000
         self.step_timeout_ms = 30000
         self.max_iterations = 10
+        self.graph_replan_enabled = True
+        self.graph_max_replan = 2
+        self.graph_replan_on_failed = True
 
         # Sandbox
         self.sandbox_backend = "local"
@@ -340,6 +343,11 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.step_timeout_ms = harness.get("step_timeout_ms", 30000)
         c.max_iterations = harness.get("max_iterations", 10)
 
+    if graph_runtime := data.get("graph_runtime"):
+        c.graph_replan_enabled = bool(graph_runtime.get("replan_enabled", c.graph_replan_enabled))
+        c.graph_max_replan = graph_runtime.get("max_replan", c.graph_max_replan)
+        c.graph_replan_on_failed = bool(graph_runtime.get("replan_on_failed", c.graph_replan_on_failed))
+
     if sandbox := data.get("sandbox"):
         c.sandbox_backend = sandbox.get("backend", c.sandbox_backend)
         c.sandbox_image = sandbox.get("image", c.sandbox_image)
@@ -402,6 +410,9 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.sandbox_max_pids = _env_int("AGI_SANDBOX_MAX_PIDS", c.sandbox_max_pids)
     c.sandbox_network_disabled = _env_bool("AGI_SANDBOX_NETWORK_DISABLED", c.sandbox_network_disabled)
     c.sandbox_read_only_rootfs = _env_bool("AGI_SANDBOX_READ_ONLY_ROOTFS", c.sandbox_read_only_rootfs)
+    c.graph_replan_enabled = _env_bool("AGI_GRAPH_REPLAN_ENABLED", c.graph_replan_enabled)
+    c.graph_max_replan = _env_int("AGI_GRAPH_MAX_REPLAN", c.graph_max_replan)
+    c.graph_replan_on_failed = _env_bool("AGI_GRAPH_REPLAN_ON_FAILED", c.graph_replan_on_failed)
     c.rag_rewrite_enabled = _env_bool("AGI_RAG_REWRITE_ENABLED", c.rag_rewrite_enabled)
     c.rag_rewrite_num_queries = _env_int("AGI_RAG_REWRITE_NUM_QUERIES", c.rag_rewrite_num_queries)
     c.rag_rewrite_timeout_ms = _env_int("AGI_RAG_REWRITE_TIMEOUT_MS", c.rag_rewrite_timeout_ms)
@@ -518,6 +529,8 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.embedding_batch_size = 8
     if c.embedding_dim < 0:
         c.embedding_dim = 0
+    if c.graph_max_replan < 0:
+        c.graph_max_replan = 0
     c.embedding_provider = (c.embedding_provider or "").strip().lower()
     if not c.embedding_provider:
         c.embedding_provider = "api" if _has_real_secret(c.embedding_api_key) else "mock"

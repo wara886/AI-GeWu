@@ -101,6 +101,11 @@ harness:
   step_timeout_ms: 5000
   max_iterations: 5
 
+graph_runtime:
+  replan_enabled: true
+  max_replan: 2
+  replan_on_failed: true
+
 server:
   port: "8080"
 
