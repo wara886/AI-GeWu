@@ -2,6 +2,7 @@
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
@@ -73,6 +74,7 @@ class Engine:
         # 复用 agent 注入的 LLM 客户端，避免重复实例
         self._llm = llm if llm is not None else LLMClient(cfg)
         self._reranker: Optional[LocalCrossEncoderReranker] = None
+        self._last_diagnostics: Dict[str, object] = {}
         self._executor = ThreadPoolExecutor(
             max_workers=max(2, int(getattr(cfg, "rag_worker_threads", 6) or 6)),
             thread_name_prefix="rag",
@@ -206,8 +208,53 @@ class Engine:
         answer, rows, _context = self.answer_from_retrieval(question)
         return answer, rows
 
+    def diagnostics(self) -> Dict[str, object]:
+        return dict(getattr(self, "_last_diagnostics", {}) or {})
+
+    def vector_search_status(self) -> Dict[str, object]:
+        provider = getattr(self.cfg, "embedding_provider", "")
+        model_path = getattr(self.cfg, "embedding_model_path", "") or ""
+        model_path_configured = bool(model_path)
+        model_path_exists = bool(model_path and os.path.exists(os.path.expanduser(model_path)))
+        real_embedding = bool(self._llm.cfg.is_real_embedding())
+        dim_compatible = bool(self._embedding_compatible_with_milvus(log_skip=False))
+        milvus_connected = self.inf.ready.milvus == "connected"
+        ready = bool(milvus_connected and real_embedding and dim_compatible)
+        if provider == "local":
+            ready = bool(ready and model_path_configured and model_path_exists)
+
+        reasons = []
+        if not milvus_connected:
+            reasons.append(f"milvus:{self.inf.ready.milvus}")
+        if not real_embedding:
+            reasons.append("embedding:not_real")
+        if provider == "local" and not model_path_configured:
+            reasons.append("embedding_model_path:missing")
+        elif provider == "local" and not model_path_exists:
+            reasons.append("embedding_model_path:not_found")
+        if not dim_compatible:
+            reasons.append("embedding_dim:mismatch")
+
+        return {
+            "ready": ready,
+            "provider": provider,
+            "model": getattr(self.cfg, "embedding_model", ""),
+            "model_path_configured": model_path_configured,
+            "model_path_exists": model_path_exists,
+            "embedding_dim": int(getattr(self.cfg, "embedding_dim", 0) or 0),
+            "milvus_dim": int(getattr(self.cfg, "rag_milvus_dim", 0) or 0),
+            "milvus": self.inf.ready.milvus,
+            "reasons": reasons,
+            "fallback": "" if ready else "es+kg",
+        }
+
     def retrieve(self, question: str) -> Tuple[List[dict], str]:
         if self.inf.ready.postgresql != "connected":
+            self._last_diagnostics = {
+                "status": "unavailable",
+                "reason": "postgresql_disconnected",
+                "fallback": "none",
+            }
             return [], ""
 
         top_k = max(1, self.cfg.top_k)
@@ -220,7 +267,16 @@ class Engine:
         fetch_multiplier = max(2, int(getattr(self.cfg, "rag_fetch_multiplier", 5) or 5))
         candidate_top_k = max(context_top_k * fetch_multiplier, top_k * fetch_multiplier)
 
+        self._last_diagnostics = {
+            "status": "searching",
+            "queries": [question],
+            "routes": {},
+            "fallback": "",
+            "warnings": [],
+        }
+
         queries = self._rewrite_queries(question)
+        self._last_diagnostics["queries"] = queries
         fused_candidates = self._search_multi(queries, candidate_top_k)
         fused_candidates = self._apply_metadata_boost(question, fused_candidates)
         fused_candidates = self._apply_upload_boost(question, fused_candidates, candidate_top_k)
@@ -232,6 +288,7 @@ class Engine:
             )
         fused = self._expand_doc_window(fused_candidates, expanded_top_k)
         fused = self._rerank(question, fused, context_top_k)
+        self._finalize_search_diagnostics(fused)
         if not fused:
             return [], ""
 
@@ -439,6 +496,9 @@ class Engine:
             milvus_results = self._search_milvus(query, top_k)
             es_results = self._search_es(query, top_k)
             kg_results = self._search_kg(query, top_k)
+            self._record_route("milvus", len(milvus_results))
+            self._record_route("es", len(es_results))
+            self._record_route("kg", len(kg_results))
 
         return self._rrf_fuse(milvus_results, es_results, top_k=top_k, kg_results=kg_results)
 
@@ -456,14 +516,28 @@ class Engine:
                 results[name] = future.result(timeout=kg_timeout if name == "kg" else timeout)
             except TimeoutError:
                 logger.warning("⚠️  %s 检索超时，跳过该路召回", name)
+                self._record_route(name, 0, "timeout")
             except Exception as e:
                 logger.warning("⚠️  %s 检索失败，跳过该路召回: %s", name, e)
+                self._record_route(name, 0, str(e))
+            else:
+                self._record_route(name, len(results[name]))
         return results["milvus"], results["es"], results["kg"]
 
     def _search_milvus(self, query: str, top_k: int) -> List[dict]:
-        if self.inf.ready.milvus != "connected" or not self._llm.cfg.is_real_embedding():
+        status = self.vector_search_status()
+        if self.inf.ready.milvus != "connected":
+            self._record_route("milvus", 0, f"milvus:{self.inf.ready.milvus}")
+            return []
+        if not self._llm.cfg.is_real_embedding():
+            self._record_route("milvus", 0, "embedding:not_real")
             return []
         if not self._embedding_compatible_with_milvus(log_skip=True):
+            self._record_route("milvus", 0, "embedding_dim:mismatch")
+            return []
+        if not status.get("ready"):
+            reason = ",".join(status.get("reasons") or []) or "vector_search:not_ready"
+            self._record_route("milvus", 0, reason)
             return []
         try:
             query_emb = self._llm.embed(query, purpose="query")
@@ -471,6 +545,7 @@ class Engine:
                 return self.inf.milvus_search_with_scores("rag_embeddings", query_emb, top_k)
         except Exception as e:
             logger.warning("⚠️  Milvus 语义检索失败: %s", e)
+            self._record_route("milvus", 0, str(e))
         return []
 
     def _embedding_compatible_with_milvus(self, *, log_skip: bool = False) -> bool:
@@ -495,8 +570,55 @@ class Engine:
     def _search_kg(self, query: str, top_k: int) -> List[dict]:
         kg = getattr(self, "kg", None)
         if kg is None or not kg.available():
+            self._record_route("kg", 0, "kg:not_available")
             return []
         return kg.search(query, top_k)
+
+    def _record_route(self, name: str, count: int, error: str = "") -> None:
+        diagnostics = getattr(self, "_last_diagnostics", None)
+        if not isinstance(diagnostics, dict):
+            return
+        routes = diagnostics.setdefault("routes", {})
+        if not isinstance(routes, dict):
+            return
+        current = routes.get(name) if isinstance(routes.get(name), dict) else {}
+        current_count = int(current.get("count", 0) or 0)
+        errors = list(current.get("errors") or [])
+        if error and error not in errors:
+            errors.append(error)
+        routes[name] = {
+            "count": current_count + int(count or 0),
+            "errors": errors,
+            "ok": (current_count + int(count or 0)) > 0 and not errors,
+        }
+
+    def _finalize_search_diagnostics(self, fused: List[dict]) -> None:
+        diagnostics = getattr(self, "_last_diagnostics", None)
+        if not isinstance(diagnostics, dict):
+            return
+        routes = diagnostics.setdefault("routes", {})
+        route_names = ("milvus", "es", "kg")
+        for name in route_names:
+            routes.setdefault(name, {"count": 0, "errors": [], "ok": False})
+        active = [name for name in route_names if int(routes.get(name, {}).get("count", 0) or 0) > 0]
+        failed = [
+            name
+            for name in route_names
+            if routes.get(name, {}).get("errors") and int(routes.get(name, {}).get("count", 0) or 0) == 0
+        ]
+        diagnostics["status"] = "ok" if fused else "empty"
+        diagnostics["active_routes"] = active
+        diagnostics["failed_routes"] = failed
+        diagnostics["result_count"] = len(fused or [])
+        if "milvus" not in active:
+            if "kg" in active:
+                diagnostics["fallback"] = "es+kg"
+            elif "es" in active:
+                diagnostics["fallback"] = "es"
+            else:
+                diagnostics["fallback"] = "none"
+        else:
+            diagnostics["fallback"] = ""
 
     def _rrf_fuse(
         self,

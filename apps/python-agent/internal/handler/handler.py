@@ -136,6 +136,7 @@ def _response_to_dict(resp: Response) -> Dict[str, Any]:
         ],
         "tool_call": resp.tool_call,
         "search_results": resp.search_results,
+        "rag_diagnostics": resp.rag_diagnostics,
         "task": resp.task,
         "extracted_info": resp.extracted_info,
         "short_term_count": resp.short_term_count,
@@ -257,6 +258,8 @@ def _stream_compat_events(data: Dict[str, Any]) -> List[tuple[str, Dict[str, Any
         events.append(("tool_call", data.get("tool_call") or {}))
     if data.get("search_results"):
         events.append(("rag_result", {"search_results": data.get("search_results") or []}))
+    if data.get("rag_diagnostics"):
+        events.append(("rag_diagnostics", data.get("rag_diagnostics") or {}))
     for chunk in _chunk_text(data.get("answer", "")):
         events.append(("token", {"content": chunk}))
     events.append(("done", data))
@@ -703,6 +706,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "embedding": cfg.embedding_model,
             "llm_provider": cfg.llm_provider,
             "embedding_provider": cfg.embedding_provider,
+            "embedding_model_path_configured": bool(getattr(cfg, "embedding_model_path", "")),
+            "vector_search": agent.rag.vector_search_status(),
             "embedding_api_dim": cfg.embedding_dim,
             "embedding_dim": cfg.rag_milvus_dim,
             "rag_rewrite_enabled": cfg.rag_rewrite_enabled,

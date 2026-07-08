@@ -178,6 +178,75 @@ class P0BaselineTests(unittest.TestCase):
         with self.assertRaisesRegex(LocalEmbeddingError, "模型路径不存在"):
             embedder.embed_documents(["hello"])
 
+    def test_rag_vector_search_status_reports_missing_local_model_path(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            embedding_provider="local",
+            embedding_model="BAAI/bge-m3",
+            embedding_model_path="",
+            embedding_dim=1024,
+            rag_milvus_dim=1024,
+        )
+        engine.inf = SimpleNamespace(ready=SimpleNamespace(milvus="connected"))
+        engine._llm = SimpleNamespace(
+            cfg=SimpleNamespace(
+                embedding_provider="local",
+                embedding_dim=1024,
+                is_real_embedding=lambda: True,
+            )
+        )
+
+        status = engine.vector_search_status()
+
+        self.assertFalse(status["ready"])
+        self.assertEqual(status["fallback"], "es+kg")
+        self.assertIn("embedding_model_path:missing", status["reasons"])
+
+    def test_rag_falls_back_to_es_kg_when_milvus_vector_search_not_ready(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_parallel_search_enabled=False,
+            rag_search_timeout_ms=1000,
+            kg_search_timeout_ms=1000,
+            rrf_constant_k=20,
+            semantic_weight=1.2,
+            bm25_weight=1.0,
+            kg_weight=0.3,
+            embedding_provider="local",
+            embedding_model="BAAI/bge-m3",
+            embedding_model_path="",
+            embedding_dim=1024,
+            rag_milvus_dim=1024,
+        )
+        engine.inf = SimpleNamespace(ready=SimpleNamespace(milvus="connected", elasticsearch="connected"))
+        engine._llm = SimpleNamespace(
+            cfg=SimpleNamespace(
+                embedding_provider="local",
+                embedding_dim=1024,
+                is_real_embedding=lambda: True,
+            )
+        )
+        engine.kg = SimpleNamespace(
+            available=lambda: True,
+            search=lambda query, top_k: [
+                {"pg_id": 2, "content": "kg relation", "title": "KG"}
+            ],
+        )
+        engine.inf.search_rag_chunks = lambda query, top_k: [
+            {"pg_id": 1, "content": "es chunk", "title": "ES"}
+        ]
+        engine._last_diagnostics = {"routes": {}, "warnings": []}
+
+        rows = engine._search_one("query", top_k=5)
+        engine._finalize_search_diagnostics(rows)
+        diagnostics = engine.diagnostics()
+
+        self.assertEqual({row["pg_id"] for row in rows}, {1, 2})
+        self.assertEqual(diagnostics["fallback"], "es+kg")
+        self.assertIn("milvus", diagnostics["failed_routes"])
+        self.assertIn("es", diagnostics["active_routes"])
+        self.assertIn("kg", diagnostics["active_routes"])
+
     def test_llm_local_embedding_uses_query_and_document_paths(self):
         from internal.llm import llm as llm_module
 

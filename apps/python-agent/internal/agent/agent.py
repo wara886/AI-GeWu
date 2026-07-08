@@ -63,6 +63,7 @@ class Response:
     steps: List[ReActStep] = field(default_factory=list)
     tool_call: Optional[Dict[str, Any]] = None
     search_results: List[dict] = field(default_factory=list)
+    rag_diagnostics: Dict[str, Any] = field(default_factory=dict)
     task: Optional[dict] = None
     extracted_info: str = ""
     short_term_count: int = 0
@@ -366,6 +367,7 @@ class UnifiedAgent:
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer, resp.search_results = self.rag.query(query)
+                    resp.rag_diagnostics = self.rag.diagnostics() if hasattr(self.rag, "diagnostics") else {}
                 elif self._is_identity_question(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
@@ -399,6 +401,7 @@ class UnifiedAgent:
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer, resp.search_results = self.rag.query(query)
+                    resp.rag_diagnostics = self.rag.diagnostics() if hasattr(self.rag, "diagnostics") else {}
                 elif self._is_identity_question(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
