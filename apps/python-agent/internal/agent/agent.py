@@ -21,6 +21,7 @@ from internal.promptctx.promptctx import (
     build_default_assembler,
 )
 from internal.rag.rag import Engine as RAGEngine
+from internal.runtime import build_replan
 from internal.runtime.runtime import RuntimePhase, RuntimeState
 from internal.tools.tools import Tool, ToolExecutor, default_tools, new_mcp_tool
 
@@ -253,6 +254,9 @@ class UnifiedAgent:
                 label = step.get("content") or step.get("type", "step")
                 tool = f" ({step.get('tool')})" if step.get("tool") else ""
                 timeline.append(f"- {label}{tool}")
+        replan = build_replan(snapshot, instruction)
+        replan_lines = "\n".join(f"- {action}" for action in replan.get("actions", [])) or "（无）"
+        avoid_tools = "、".join(replan.get("avoid_tools", [])) or "（无）"
         resume_query = f"""继续执行历史任务，不要重复已完成且有副作用的工具调用。
 
 原任务ID: {task_id}
@@ -261,10 +265,17 @@ class UnifiedAgent:
 原始请求: {original_query or '（无）'}
 已完成步骤:
 {chr(10).join(timeline) if timeline else '（无）'}
+重规划原因: {replan.get('reason', 'resume')}
+重规划动作:
+{replan_lines}
+避免重复工具: {avoid_tools}
 
 继续要求: {instruction.strip() or '从中断处继续，并给出当前可完成的结果。'}"""
         resume_opts = opts or ChatOptions(explicit=True)
-        return self.process_with_options(resume_query, resume_opts)
+        resp = self.process_with_options(resume_query, resume_opts)
+        if isinstance(getattr(resp, "task", None), dict):
+            resp.task["replan"] = replan
+        return resp
 
     def process_with_options(self, query: str, opts: ChatOptions) -> Response:
         user_id = self._ensure_user_context(getattr(opts, "user_id", "default_user"))

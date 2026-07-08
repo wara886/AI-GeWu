@@ -1689,12 +1689,14 @@ function buildReply(data) {
     const graph = task.graph || data.task.graph || {};
     const nodes = graph.nodes || [];
     const edges = graph.edges || [];
+    const replan = data.task.replan || task.replan || null;
     parts.push(`<div class="task-note">
       <strong>任务</strong>
       <span class="task-status ${escAttr(status)}">${escHtml(status)}</span>
       <span>${escHtml(mode)}</span>
       <span>step ${step}</span>
       ${nodes.length ? `<span>graph ${nodes.length}/${edges.length}</span>` : ''}
+      ${replan ? `<span>replan ${escHtml(replan.reason || 'resume')}</span>` : ''}
       ${taskId ? `<span>${escHtml(taskId)}</span>` : ''}
     </div>`);
     if (nodes.length) {

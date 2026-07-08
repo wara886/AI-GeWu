@@ -713,6 +713,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("task-status", html)
         self.assertIn("task-graph", html)
         self.assertIn("graph ${nodes.length}/${edges.length}", html)
+        self.assertIn("replan ${escHtml(replan.reason || 'resume')}", html)
         self.assertIn("replaySnapshot", html)
         self.assertIn("/api/snapshots/${encodeURIComponent(taskId)}/replay", html)
         self.assertIn("replay-lines", html)
@@ -785,7 +786,7 @@ class P0BaselineTests(unittest.TestCase):
         def fake_process(query, opts):
             captured["query"] = query
             captured["opts"] = opts
-            return SimpleNamespace(answer="resumed")
+            return SimpleNamespace(answer="resumed", task={})
 
         agent.process_with_options = fake_process
         snapshot = {
@@ -798,6 +799,10 @@ class P0BaselineTests(unittest.TestCase):
                     {"event": "start", "mode": "tool"},
                     {"event": "step", "name": "调用工具 get_time", "tool": "get_time"},
                 ],
+                "graph": {
+                    "nodes": [{"id": "start"}, {"id": "step_1"}, {"id": "end"}],
+                    "edges": [{"from": "start", "to": "step_1"}, {"from": "step_1", "to": "end"}],
+                },
             },
         }
 
@@ -807,9 +812,37 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("继续执行历史任务", captured["query"])
         self.assertIn("原任务ID: task-1", captured["query"])
         self.assertIn("原任务状态: interrupted", captured["query"])
+        self.assertIn("重规划原因: interrupted", captured["query"])
+        self.assertIn("避免重复工具: get_time", captured["query"])
         self.assertIn("调用工具 get_time (get_time)", captured["query"])
         self.assertIn("不要重复已完成且有副作用的工具调用", captured["query"])
         self.assertEqual(captured["opts"].user_id, "alice")
+        self.assertEqual(resp.task["replan"]["reason"], "interrupted")
+        self.assertEqual(resp.task["replan"]["avoid_tools"], ["get_time"])
+
+    def test_replanner_builds_failure_plan_with_graph_patch(self):
+        from internal.runtime import build_replan
+
+        snapshot = {
+            "task_id": "task-2",
+            "state": {
+                "status": "failed",
+                "error": "tool timeout",
+                "events": [{"event": "step", "name": "调用工具 search_web", "tool": "search_web"}],
+                "graph": {
+                    "nodes": [{"id": "start"}, {"id": "step_1"}, {"id": "end"}],
+                    "edges": [{"from": "start", "to": "step_1"}, {"from": "step_1", "to": "end"}],
+                },
+            },
+        }
+
+        plan = build_replan(snapshot, "换个方式继续")
+
+        self.assertEqual(plan["reason"], "failure")
+        self.assertIn("search_web", plan["avoid_tools"])
+        self.assertTrue(any("失败" in action or "避开" in action for action in plan["actions"]))
+        self.assertEqual(plan["graph_patch"]["nodes"][-1]["type"], "replan")
+        self.assertEqual(plan["graph_patch"]["edges"][-1], {"from": "end", "to": "replan_1"})
 
     def test_snapshot_resume_route_exists(self):
         import inspect
