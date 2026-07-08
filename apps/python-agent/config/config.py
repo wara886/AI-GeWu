@@ -168,6 +168,17 @@ class APIConfig:
         self.step_timeout_ms = 30000
         self.max_iterations = 10
 
+        # Sandbox
+        self.sandbox_backend = "local"
+        self.sandbox_image = "ubuntu:22.04"
+        self.sandbox_timeout_s = 10
+        self.sandbox_max_output = 4000
+        self.sandbox_memory_mb = 128
+        self.sandbox_cpu_percent = 50
+        self.sandbox_max_pids = 64
+        self.sandbox_network_disabled = True
+        self.sandbox_read_only_rootfs = True
+
         # Search
         self.search_api_key = ""
         self.search_api_url = ""
@@ -329,6 +340,17 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.step_timeout_ms = harness.get("step_timeout_ms", 30000)
         c.max_iterations = harness.get("max_iterations", 10)
 
+    if sandbox := data.get("sandbox"):
+        c.sandbox_backend = sandbox.get("backend", c.sandbox_backend)
+        c.sandbox_image = sandbox.get("image", c.sandbox_image)
+        c.sandbox_timeout_s = sandbox.get("timeout_s", c.sandbox_timeout_s)
+        c.sandbox_max_output = sandbox.get("max_output", c.sandbox_max_output)
+        c.sandbox_memory_mb = sandbox.get("memory_mb", c.sandbox_memory_mb)
+        c.sandbox_cpu_percent = sandbox.get("cpu_percent", c.sandbox_cpu_percent)
+        c.sandbox_max_pids = sandbox.get("max_pids", c.sandbox_max_pids)
+        c.sandbox_network_disabled = bool(sandbox.get("network_disabled", c.sandbox_network_disabled))
+        c.sandbox_read_only_rootfs = bool(sandbox.get("read_only_rootfs", c.sandbox_read_only_rootfs))
+
     if search := data.get("search"):
         c.search_api_key = search.get("api_key", "")
         c.search_api_url = search.get("api_url", "")
@@ -371,6 +393,15 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.search_api_key = os.environ.get("AGI_SEARCH_API_KEY", os.environ.get("TAVILY_API_KEY", c.search_api_key))
     c.search_api_url = os.environ.get("AGI_SEARCH_API_URL", os.environ.get("TAVILY_API_URL", c.search_api_url))
     c.server_port = os.environ.get("AGI_SERVER_PORT", str(c.server_port))
+    c.sandbox_backend = os.environ.get("AGI_SANDBOX_BACKEND", c.sandbox_backend)
+    c.sandbox_image = os.environ.get("AGI_SANDBOX_IMAGE", c.sandbox_image)
+    c.sandbox_timeout_s = _env_int("AGI_SANDBOX_TIMEOUT_S", c.sandbox_timeout_s)
+    c.sandbox_max_output = _env_int("AGI_SANDBOX_MAX_OUTPUT", c.sandbox_max_output)
+    c.sandbox_memory_mb = _env_int("AGI_SANDBOX_MEMORY_MB", c.sandbox_memory_mb)
+    c.sandbox_cpu_percent = _env_int("AGI_SANDBOX_CPU_PERCENT", c.sandbox_cpu_percent)
+    c.sandbox_max_pids = _env_int("AGI_SANDBOX_MAX_PIDS", c.sandbox_max_pids)
+    c.sandbox_network_disabled = _env_bool("AGI_SANDBOX_NETWORK_DISABLED", c.sandbox_network_disabled)
+    c.sandbox_read_only_rootfs = _env_bool("AGI_SANDBOX_READ_ONLY_ROOTFS", c.sandbox_read_only_rootfs)
     c.rag_rewrite_enabled = _env_bool("AGI_RAG_REWRITE_ENABLED", c.rag_rewrite_enabled)
     c.rag_rewrite_num_queries = _env_int("AGI_RAG_REWRITE_NUM_QUERIES", c.rag_rewrite_num_queries)
     c.rag_rewrite_timeout_ms = _env_int("AGI_RAG_REWRITE_TIMEOUT_MS", c.rag_rewrite_timeout_ms)

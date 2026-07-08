@@ -1529,6 +1529,55 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("命令需要确认", result.payload)
         self.assertIn("confirm=true", result.payload)
 
+    def test_exec_command_can_use_docker_sandbox_backend(self):
+        from internal.sandbox import SandboxConfig, build_docker_args
+
+        cfg = SandboxConfig(
+            backend="docker",
+            image="python:3.11-alpine",
+            memory_mb=128,
+            cpu_percent=50,
+            max_pids=32,
+            network_disabled=True,
+            read_only_rootfs=True,
+        )
+
+        args = build_docker_args("echo hello", cfg)
+
+        self.assertEqual(args[:3], ["run", "--rm", "-i"])
+        self.assertIn("--network", args)
+        self.assertIn("none", args)
+        self.assertIn("--read-only", args)
+        self.assertIn("--tmpfs", args)
+        self.assertIn("--memory", args)
+        self.assertIn("128m", args)
+        self.assertIn("--cpus", args)
+        self.assertIn("0.50", args)
+        self.assertIn("--pids-limit", args)
+        self.assertIn("32", args)
+        self.assertEqual(args[-4:], ["python:3.11-alpine", "sh", "-c", "echo hello"])
+
+    def test_exec_command_docker_backend_reports_unavailable_without_daemon(self):
+        from internal.sandbox import exec_command_sandbox
+
+        cfg = SimpleNamespace(
+            sandbox_backend="docker",
+            sandbox_image="python:3.11-alpine",
+            sandbox_timeout_s=1,
+            sandbox_max_output=1000,
+            sandbox_memory_mb=128,
+            sandbox_cpu_percent=50,
+            sandbox_max_pids=32,
+            sandbox_network_disabled=True,
+            sandbox_read_only_rootfs=True,
+        )
+        with patch("internal.sandbox.sandbox.DockerSandbox.available", return_value=False):
+            result = exec_command_sandbox({"command": "echo hello"}, cfg)
+
+        self.assertEqual(result.backend, "docker")
+        self.assertEqual(result.exit_code, -3)
+        self.assertIn("Docker 后端不可用", result.stderr)
+
     def test_agent_parses_exec_command_params(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
 

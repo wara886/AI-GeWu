@@ -2,64 +2,14 @@
 import json
 import logging
 import os
-import re
-import shlex
-import subprocess
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
 import requests
+from internal.sandbox import ExecResult, exec_command_sandbox
 
 logger = logging.getLogger(__name__)
-
-_EXEC_ALLOWLIST = {
-    "cat",
-    "echo",
-    "head",
-    "ls",
-    "node",
-    "python",
-    "python3",
-    "pwd",
-    "tail",
-    "wc",
-}
-
-_EXEC_BLOCK_RULES = [
-    (re.compile(r"rm\s+(-[rfRF]+\s+)?/"), "禁止删除根路径"),
-    (re.compile(r"rm\s+-[rfRF]*r[fF]*\s"), "禁止 rm -rf"),
-    (re.compile(r"\bdd\s+if="), "禁止 dd 设备写入"),
-    (re.compile(r"\bmkfs\b"), "禁止格式化文件系统"),
-    (re.compile(r"\bsudo\b"), "禁止 sudo"),
-    (re.compile(r"\bsu\s"), "禁止 su"),
-    (re.compile(r"\bchmod\s+[0-7]*7[0-7][0-7]\b"), "禁止 chmod 777"),
-    (re.compile(r"\b(shutdown|reboot|halt|poweroff|init 0)\b"), "禁止系统关机/重启"),
-    (re.compile(r"\bsystemctl\s+(stop|disable|mask)\b"), "禁止停止系统服务"),
-    (re.compile(r"\$\("), "禁止命令替换 $()"),
-    (re.compile("`"), "禁止反引号命令替换"),
-    (re.compile(r"\beval\b"), "禁止 eval"),
-    (re.compile(r"/etc/(passwd|shadow|sudoers|ssh)"), "禁止访问系统凭证文件"),
-    (re.compile(r"~/?\.(ssh|aws|docker|kube)/"), "禁止访问凭证目录"),
-    (re.compile(r"\.\./\.\./"), "禁止多级路径遍历"),
-    (re.compile(r"\b(curl|wget|nc|netcat|ncat)\s.*http"), "禁止网络外联"),
-    (re.compile(r"\bssh\b"), "禁止 SSH 连接"),
-    (re.compile(r"\bkillall\b"), "禁止 killall"),
-    (re.compile(r"\bnohup\b"), "禁止 nohup 后台驻留"),
-]
-
-_EXEC_WARN_RULES = [
-    (re.compile(r"\brm\s"), "删除文件操作"),
-    (re.compile(r">\s*\w"), "输出重定向"),
-    (re.compile(r"\bkill\s"), "进程终止操作"),
-    (re.compile(r"\bpip\s+install\b"), "安装 Python 包"),
-    (re.compile(r"\bnpm\s+install\b"), "安装 Node 包"),
-    (re.compile(r"\bapt(-get)?\s+install\b"), "安装系统包"),
-    (re.compile(r";\s*\S"), "命令链（分号分隔）"),
-    (re.compile(r"\|"), "管道符"),
-    (re.compile(r"&&"), "条件命令链 &&"),
-    (re.compile(r"\|\|"), "条件命令链 ||"),
-]
 
 
 @dataclass
@@ -208,131 +158,40 @@ def rag_search(args: Dict[str, str]) -> str:
     return f"知识库检索结果：关于 '{query}' 的相关知识...（需要连接 RAG 引擎）"
 
 
-def _truthy(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    return str(value or "").strip().lower() in {"1", "true", "yes", "y", "确认", "是"}
-
-
-def _validate_exec_command(command: str) -> Dict[str, Any]:
-    command = str(command or "").strip()
-    if not command:
-        return {"level": "block", "reason": "命令不能为空", "violations": []}
-    if len(command) > 500:
-        return {"level": "block", "reason": "命令超过最大长度限制", "violations": []}
-    try:
-        argv = shlex.split(command)
-    except ValueError as e:
-        return {"level": "block", "reason": f"命令解析失败：{e}", "violations": []}
-    if not argv:
-        return {"level": "block", "reason": "命令不能为空", "violations": []}
-    for pattern, reason in _EXEC_BLOCK_RULES:
-        if pattern.search(command):
-            return {"level": "block", "reason": reason, "violations": []}
-    first = os.path.basename(argv[0])
-    if first not in _EXEC_ALLOWLIST:
-        return {"level": "block", "reason": f"白名单模式：命令 \"{first}\" 未在允许列表中", "violations": []}
-    violations = [label for pattern, label in _EXEC_WARN_RULES if pattern.search(command)]
-    if violations:
-        return {"level": "warn", "reason": "", "violations": violations}
-    return {"level": "safe", "reason": "", "violations": []}
-
-
-def _format_exec_result(
-    command: str,
-    validation: Dict[str, Any],
-    *,
-    stdout: str = "",
-    stderr: str = "",
-    exit_code: int = 0,
-    duration_ms: int = 0,
-    killed: bool = False,
-    truncated: bool = False,
-) -> str:
-    level = validation.get("level")
+def _format_exec_result(result: ExecResult) -> str:
+    validation = result.validation
+    level = validation.level
     if level == "block":
-        return f"命令被拒绝\n原因：{validation.get('reason', '未知风险')}"
-    if level == "warn" and exit_code == -2:
-        violations = "、".join(validation.get("violations") or [])
+        return f"命令被拒绝\n原因：{validation.reason or '未知风险'}"
+    if level == "warn" and result.exit_code == -2:
+        violations = "、".join(validation.violations or [])
         return f"命令需要确认\n触发规则：{violations}\n确认无误后，请传入 confirm=true 重新执行。"
 
     lines = [
-        f"沙箱后端: local-restricted | 退出码: {exit_code} | 耗时: {duration_ms}ms",
-        f"命令: {command}",
+        f"沙箱后端: {result.backend} | 退出码: {result.exit_code} | 耗时: {result.duration_ms}ms",
+        f"命令: {result.command}",
     ]
     if level == "warn":
-        lines.append("警告级命令已执行：" + "、".join(validation.get("violations") or []))
-    if killed:
+        lines.append("警告级命令已执行：" + "、".join(validation.violations or []))
+    if result.killed:
         lines.append("因超时被强制终止")
-    if truncated:
+    if result.truncated:
         lines.append("输出过长已被截断")
-    if stdout:
+    if result.stdout:
         lines.append("\nstdout\n```")
-        lines.append(stdout.rstrip())
+        lines.append(result.stdout.rstrip())
         lines.append("```")
-    if stderr:
+    if result.stderr:
         lines.append("\nstderr\n```")
-        lines.append(stderr.rstrip())
+        lines.append(result.stderr.rstrip())
         lines.append("```")
-    if not stdout and not stderr:
+    if not result.stdout and not result.stderr:
         lines.append("（无输出）")
     return "\n".join(lines)
 
 
-def exec_command(args: Dict[str, Any]) -> str:
-    command = str(args.get("command", "")).strip()
-    confirm = _truthy(args.get("confirm"))
-    timeout_s = min(max(int(args.get("timeout_s", 10) or 10), 1), 30)
-    max_output = min(max(int(args.get("max_output", 4000) or 4000), 200), 12000)
-    validation = _validate_exec_command(command)
-
-    if validation["level"] == "block":
-        return _format_exec_result(command, validation, exit_code=-1)
-    if validation["level"] == "warn" and not confirm:
-        return _format_exec_result(command, validation, exit_code=-2)
-
-    try:
-        argv = shlex.split(command)
-    except ValueError as e:
-        blocked = {"level": "block", "reason": f"命令解析失败：{e}", "violations": []}
-        return _format_exec_result(command, blocked, exit_code=-1)
-
-    started = time.monotonic()
-    killed = False
-    try:
-        proc = subprocess.run(
-            argv,
-            cwd=os.getcwd(),
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
-        stdout = proc.stdout or ""
-        stderr = proc.stderr or ""
-        exit_code = int(proc.returncode)
-    except subprocess.TimeoutExpired as e:
-        stdout = e.stdout or ""
-        stderr = e.stderr or ""
-        exit_code = -9
-        killed = True
-    duration_ms = int((time.monotonic() - started) * 1000)
-    combined_len = len(stdout) + len(stderr)
-    truncated = combined_len > max_output
-    if truncated:
-        stdout = stdout[:max_output]
-        remaining = max(0, max_output - len(stdout))
-        stderr = stderr[:remaining]
-    return _format_exec_result(
-        command,
-        validation,
-        stdout=stdout,
-        stderr=stderr,
-        exit_code=exit_code,
-        duration_ms=duration_ms,
-        killed=killed,
-        truncated=truncated,
-    )
+def exec_command(args: Dict[str, Any], cfg: Optional[Any] = None) -> str:
+    return _format_exec_result(exec_command_sandbox(args, cfg))
 
 
 # ─────────────────────────────── 工具列表 ────────────────────────────────
@@ -360,12 +219,12 @@ def default_tools(cfg: Optional[Any] = None) -> List[Tool]:
         ),
         Tool(
             name="exec_command",
-            description="在受限本地沙箱中执行白名单终端命令；危险命令会拒绝，警告级命令需 confirm=true",
+            description="在受限沙箱中执行白名单终端命令；支持 local/docker 后端，危险命令会拒绝，警告级命令需 confirm=true",
             params=[
                 {"name": "command", "type": "string", "description": "要执行的单条命令"},
                 {"name": "confirm", "type": "boolean", "description": "警告级命令二次确认"},
             ],
-            func=exec_command,
+            func=lambda args: exec_command(args, cfg),
         ),
     ]
 
