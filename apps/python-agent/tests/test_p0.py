@@ -788,6 +788,10 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("'Authorization': `Bearer ${authToken}`", html)
         self.assertIn("/api/auth/login", html)
         self.assertIn("/api/auth/register", html)
+        self.assertIn("/api/auth/me", html)
+        self.assertIn("verifyAuthSession", html)
+        self.assertIn("logoutUser", html)
+        self.assertIn("登录已失效，已切换到免登录模式", html)
 
     def test_frontend_exposes_task_snapshots(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -1101,8 +1105,10 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertIn('@app.post("/api/auth/register")', source)
         self.assertIn('@app.post("/api/auth/login")', source)
+        self.assertIn('@app.get("/api/auth/me")', source)
         self.assertIn("Authorization", source)
         self.assertIn("auth.verify_token(token)", source)
+        self.assertIn("_payload_from_auth(authorization)", source)
         self.assertIn("user_id = _user_id_from_auth(authorization, req.user_id)", source)
         self.assertIn("user_id = _user_id_from_auth(authorization, user_id)", source)
 

@@ -261,6 +261,17 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         except TokenError as e:
             raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": str(e)})
 
+    def _payload_from_auth(authorization: Optional[str]) -> Dict[str, Any]:
+        if not authorization:
+            raise HTTPException(status_code=401, detail={"code": "missing_token", "error": "缺少 Authorization 头"})
+        if not authorization.lower().startswith("bearer "):
+            raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": "无效的 Authorization 头"})
+        token = authorization.split(" ", 1)[1].strip()
+        try:
+            return auth.verify_token(token)
+        except TokenError as e:
+            raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": str(e)})
+
     @app.post("/api/auth/register")
     async def auth_register(req: AuthRequest):
         try:
@@ -280,6 +291,16 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         except Exception as e:
             logger.error("登录失败: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/auth/me")
+    async def auth_me(authorization: Optional[str] = Header(default=None)):
+        payload = _payload_from_auth(authorization)
+        return {
+            "user_id": str(payload.get("sub") or ""),
+            "username": str(payload.get("username") or ""),
+            "expires_at": int(payload.get("exp") or 0),
+            "success": True,
+        }
 
     @app.post("/api/chat")
     async def chat(req: ChatRequest, authorization: Optional[str] = Header(default=None)):

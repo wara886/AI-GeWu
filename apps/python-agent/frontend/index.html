@@ -259,7 +259,7 @@ body {
 }
 .auth-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
 }
 .auth-btn {
@@ -1095,6 +1095,7 @@ body {
         <div class="auth-actions">
           <button class="auth-btn primary" onclick="loginUser()">登录</button>
           <button class="auth-btn" onclick="registerUser()">注册</button>
+          <button class="auth-btn" onclick="logoutUser()">退出</button>
         </div>
         <div class="auth-status" id="authStatus">免登录：default_user</div>
         <div class="account-label">当前用户</div>
@@ -1172,6 +1173,14 @@ function renderAuthStatus(message = '') {
   el.textContent = message || (authToken ? `已登录：${authUsername || currentUserId}` : `免登录：${currentUserId}`);
 }
 
+function clearAuthState(message = '') {
+  authToken = '';
+  authUsername = '';
+  localStorage.removeItem('agi_auth_token');
+  localStorage.removeItem('agi_auth_username');
+  renderAuthStatus(message);
+}
+
 function toggleAccountPanel() {
   const panel = document.getElementById('accountPanel');
   if (!panel) return;
@@ -1215,6 +1224,31 @@ function loginUser() {
 
 function registerUser() {
   authRequest('/api/auth/register');
+}
+
+function logoutUser() {
+  clearAuthState('已退出，当前为免登录模式');
+}
+
+async function verifyAuthSession() {
+  if (!authToken) {
+    renderAuthStatus();
+    return;
+  }
+  try {
+    const data = await fetch(apiUrl('/api/auth/me'), { headers: authHeaders() }).then(async r => {
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail?.error || `HTTP ${r.status}`);
+      return data;
+    });
+    authUsername = data.username || authUsername;
+    localStorage.setItem('agi_auth_username', authUsername);
+    setUserId(data.user_id || authUsername || currentUserId);
+    document.getElementById('userIdInput').value = currentUserId;
+    renderAuthStatus();
+  } catch(e) {
+    clearAuthState('登录已失效，已切换到免登录模式');
+  }
 }
 
 // ══════════════════════════════════════════
@@ -2067,7 +2101,7 @@ function renderAppWarning() {
 renderAppWarning();
 document.getElementById('userIdInput').value = currentUserId;
 document.getElementById('authUsername').value = authUsername;
-renderAuthStatus();
+verifyAuthSession();
 renderSessions();
 loadDocuments();
 loadSnapshots();
