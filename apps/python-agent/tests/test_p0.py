@@ -1823,11 +1823,28 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("model=mimo-v2.5", prompt)
         self.assertIn("不要使用用户偏好", prompt)
 
-        answer = agent._identity_answer()
+        answer = agent._identity_answer("你用的什么模型？")
         self.assertIn("AGI-saber Agent 助手", answer)
         self.assertIn("mimo-v2.5", answer)
-        self.assertIn("BAAI/bge-m3", answer)
+        self.assertIn("mimo", answer)
         self.assertIn("不是 mock", answer)
+
+    def test_plain_identity_answer_is_concise_for_users(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(
+            llm_provider="mimo",
+            llm_model="mimo-v2.5",
+            embedding_provider="local",
+            embedding_model="BAAI/bge-m3",
+        )
+
+        answer = agent._identity_answer("你是谁？")
+
+        self.assertEqual(answer, "我是 AGI-saber Agent 助手，可以帮你做知识库问答、工具调用和任务执行。")
+        self.assertNotIn("provider", answer)
+        self.assertNotIn("embedding", answer)
+        self.assertNotIn("mock", answer.lower())
+        self.assertNotIn("（", answer)
 
     def test_agent_response_filters_model_identity_preferences(self):
         from internal.memory.memory import ShortTerm

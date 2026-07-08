@@ -318,7 +318,7 @@ class UnifiedAgent:
                 elif self._is_identity_question(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer = self._identity_answer()
+                    resp.answer = self._identity_answer(query)
                 else:
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
@@ -342,7 +342,7 @@ class UnifiedAgent:
                 elif self._is_identity_question(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer = self._identity_answer()
+                    resp.answer = self._identity_answer(query)
                 else:
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
@@ -485,17 +485,12 @@ class UnifiedAgent:
             "必须依据当前运行模型配置回答；不要使用用户偏好、长期记忆或历史对话中的模型名称覆盖当前身份。"
         )
 
-    def _identity_answer(self) -> str:
+    def _identity_answer(self, query: str = "") -> str:
         provider = getattr(self.cfg, "llm_provider", "") or "unknown"
         model = getattr(self.cfg, "llm_model", "") or "unknown"
-        embedding_provider = getattr(self.cfg, "embedding_provider", "") or "unknown"
-        embedding_model = getattr(self.cfg, "embedding_model", "") or "unknown"
-        return (
-            "我是 AGI-saber Agent 助手，负责知识库问答、工具调用、记忆增强和 Agent 执行流程演示。"
-            f"当前底层对话模型是 {model}（provider={provider}），"
-            f"embedding 使用 {embedding_model}（provider={embedding_provider}）。"
-            "我不是 mock；mock 只会在缺少真实模型配置时作为降级。"
-        )
+        if self._wants_model_identity_detail(query):
+            return f"我是 AGI-saber Agent 助手，当前对话模型是 {model}，提供方是 {provider}，不是 mock。"
+        return "我是 AGI-saber Agent 助手，可以帮你做知识库问答、工具调用和任务执行。"
 
     # ── 路由判断 ────────────────────────────────────────────────────────────
 
@@ -527,6 +522,13 @@ class UnifiedAgent:
         asks_self = any(marker in compact for marker in ("你", "当前", "现在", "正在", "调用"))
         asks_model = any(marker in compact for marker in ("模型", "llm", "mock", "mimo", "deepseek", "provider"))
         return asks_self and asks_model
+
+    def _wants_model_identity_detail(self, query: str) -> bool:
+        text = re.sub(r"\s+", " ", (query or "").strip().lower())
+        compact = text.replace(" ", "")
+        return any(marker in text or marker.replace(" ", "") in compact for marker in _IDENTITY_MODEL_MARKERS) or any(
+            marker in compact for marker in ("模型", "llm", "mock", "mimo", "deepseek", "provider")
+        )
 
     def _need_react(self, query: str) -> bool:
         q = query.lower()
