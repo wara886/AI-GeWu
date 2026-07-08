@@ -706,6 +706,67 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("/api/snapshots?limit=5", html)
         self.assertIn("task-note", html)
         self.assertIn("task-status", html)
+        self.assertIn("replaySnapshot", html)
+        self.assertIn("/api/snapshots/${encodeURIComponent(taskId)}/replay", html)
+        self.assertIn("replay-lines", html)
+
+    def test_snapshot_replay_payload_builds_timeline_from_runtime_events(self):
+        from internal.handler.handler import _snapshot_replay_payload
+
+        snapshot = {
+            "task_id": "task-1",
+            "created_at": "2026-01-01T00:00:00",
+            "state": {
+                "task_id": "task-1",
+                "query": "现在几点？",
+                "mode": "tool",
+                "status": "completed",
+                "phase": "done",
+                "events": [
+                    {"event": "start", "ts": 1.0, "mode": "tool"},
+                    {"event": "step", "ts": 2.0, "name": "调用工具 get_time", "tool": "get_time"},
+                    {"event": "complete", "ts": 3.0},
+                ],
+            },
+        }
+
+        replay = _snapshot_replay_payload(snapshot)
+
+        self.assertTrue(replay["success"])
+        self.assertEqual(replay["task_id"], "task-1")
+        self.assertEqual(replay["query"], "现在几点？")
+        self.assertEqual(replay["mode"], "tool")
+        self.assertEqual(len(replay["timeline"]), 3)
+        self.assertEqual(replay["timeline"][1]["tool"], "get_time")
+
+    def test_snapshot_replay_payload_falls_back_to_react_steps(self):
+        from internal.handler.handler import _snapshot_replay_payload
+
+        snapshot = {
+            "task_id": "task-react",
+            "state": {
+                "steps": [
+                    {"type": "thought", "content": "需要查天气", "tool": ""},
+                    {"type": "action", "content": "调用工具", "tool": "get_weather"},
+                ],
+            },
+        }
+
+        replay = _snapshot_replay_payload(snapshot)
+
+        self.assertEqual(len(replay["timeline"]), 2)
+        self.assertEqual(replay["timeline"][1]["tool"], "get_weather")
+
+    def test_snapshot_detail_and_replay_routes_exist(self):
+        import inspect
+        from internal.handler.handler import setup_routes
+        from internal.infra.infra import Infrastructure
+
+        source = inspect.getsource(setup_routes)
+
+        self.assertIn('@app.get("/api/snapshots/{task_id}")', source)
+        self.assertIn('@app.post("/api/snapshots/{task_id}/replay")', source)
+        self.assertTrue(hasattr(Infrastructure, "get_snapshot"))
 
     def test_auth_service_register_login_and_verify_token(self):
         from internal.auth import AuthService

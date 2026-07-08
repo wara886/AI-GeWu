@@ -201,7 +201,9 @@ body {
   background: var(--bg);
   font-size: 11px;
   color: var(--text2);
+  cursor: pointer;
 }
+.snapshot-item:hover { border-color: var(--primary); background: #fff; }
 .snapshot-title {
   color: var(--text);
   font-weight: 600;
@@ -699,6 +701,13 @@ body {
 }
 .task-note strong {
   color: var(--text);
+}
+.replay-lines {
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--text2);
+  font-size: 12px;
+  line-height: 1.5;
 }
 .task-status {
   border-radius: 8px;
@@ -1335,11 +1344,40 @@ function renderSnapshots(errorText = '') {
     const query = state.query || s.task_id || '任务';
     const status = state.status || 'saved';
     const phase = state.phase || '';
-    return `<div class="snapshot-item">
+    const taskId = s.task_id || state.task_id || '';
+    return `<div class="snapshot-item" onclick="replaySnapshot('${escAttr(escJs(taskId))}')">
       <div class="snapshot-title" title="${escAttr(query)}">${escHtml(query)}</div>
       <div class="snapshot-meta">${escHtml(status)}${phase ? ' · ' + escHtml(phase) : ''}</div>
     </div>`;
   }).join('');
+}
+
+async function replaySnapshot(taskId) {
+  if (!taskId || isFileMode) return;
+  try {
+    const data = await fetch(apiUrl(`/api/snapshots/${encodeURIComponent(taskId)}/replay`), {
+      method: 'POST'
+    }).then(async r => {
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+      return data;
+    });
+    const lines = (data.timeline || []).map(item => {
+      const label = item.label || item.kind || 'event';
+      const tool = item.tool ? ` · ${item.tool}` : '';
+      return `${item.index}. ${label}${tool}`;
+    });
+    const html = `<div class="task-note">
+      <strong>回放</strong>
+      <span>${escHtml(data.status || 'saved')}</span>
+      <span>${escHtml(data.mode || 'task')}</span>
+      <span>${escHtml(data.task_id || taskId)}</span>
+    </div><pre class="replay-lines">${escHtml(lines.join('\n') || '暂无可回放步骤')}</pre>`;
+    appendBubble('ai', html, true);
+    pushMessage('ai', html);
+  } catch(e) {
+    appendBubble('ai', `任务回放失败：${escHtml(e.message || '未知错误')}`);
+  }
 }
 
 // ══════════════════════════════════════════

@@ -158,6 +158,41 @@ def _rag_context_preview(results: List[dict], max_chars: int = 560) -> str:
     return "\n".join(lines)
 
 
+def _snapshot_replay_payload(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    state = snapshot.get("state") or {}
+    timeline = []
+    for idx, event in enumerate(state.get("events") or [], 1):
+        timeline.append({
+            "index": idx,
+            "kind": event.get("event", "event"),
+            "label": event.get("name") or event.get("event", "event"),
+            "tool": event.get("tool", ""),
+            "timestamp": event.get("ts"),
+            "payload": event,
+        })
+    if not timeline:
+        for idx, step in enumerate(state.get("steps") or [], 1):
+            timeline.append({
+                "index": idx,
+                "kind": step.get("type", "step"),
+                "label": step.get("content", "")[:80] or step.get("type", "step"),
+                "tool": step.get("tool", ""),
+                "timestamp": None,
+                "payload": step,
+            })
+    return {
+        "task_id": snapshot.get("task_id") or state.get("task_id", ""),
+        "query": state.get("query", ""),
+        "mode": state.get("mode", state.get("response_mode", "")),
+        "status": state.get("status", "saved"),
+        "phase": state.get("phase", ""),
+        "created_at": snapshot.get("created_at"),
+        "timeline": timeline,
+        "snapshot": state,
+        "success": True,
+    }
+
+
 def _stream_stage_plan(req: ChatRequest) -> List[Dict[str, str]]:
     if req.selected_tools:
         return [
@@ -473,6 +508,20 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         except Exception as e:
             logger.error("加载快照失败: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/snapshots/{task_id}")
+    async def snapshot_detail(task_id: str):
+        snapshot = inf.get_snapshot(task_id)
+        if not snapshot:
+            raise HTTPException(status_code=404, detail="任务快照不存在")
+        return {**snapshot, "success": True}
+
+    @app.post("/api/snapshots/{task_id}/replay")
+    async def snapshot_replay(task_id: str):
+        snapshot = inf.get_snapshot(task_id)
+        if not snapshot:
+            raise HTTPException(status_code=404, detail="任务快照不存在")
+        return _snapshot_replay_payload(snapshot)
 
     # 静态前端：仅在目录存在时挂载，避免容器内缺失目录直接崩
     frontend_dir = os.environ.get("FRONTEND_DIR", "frontend")

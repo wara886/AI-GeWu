@@ -467,6 +467,33 @@ class Infrastructure:
             logger.warning("⚠️  快照列表加载失败: %s", e)
             return []
 
+    def get_snapshot(self, task_id: str):
+        if not self._pg:
+            return None
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    "SELECT task_id, state, created_at FROM task_snapshots WHERE task_id = %s",
+                    (task_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                task_id, state, created_at = row
+                if isinstance(state, str):
+                    try:
+                        state = json.loads(state)
+                    except Exception:
+                        pass
+                return {
+                    "task_id": task_id,
+                    "state": state,
+                    "created_at": created_at.isoformat() if created_at else None,
+                }
+        except Exception as e:
+            logger.warning("⚠️  快照加载失败: %s", e)
+            return None
+
     def load_preferences(self, user_id: str) -> Dict[str, str]:
         result: Dict[str, str] = {}
         if not self._pg:
