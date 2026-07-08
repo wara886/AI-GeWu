@@ -331,6 +331,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def readyz():
         return "ok"
 
+    @app.get("/api/sandbox/status")
+    async def api_sandbox_status():
+        return {"success": True, "sandbox": sandbox_status(cfg)}
+
     def _user_id_from_auth(authorization: Optional[str], fallback: str = "default_user") -> str:
         if not authorization:
             return fallback or "default_user"

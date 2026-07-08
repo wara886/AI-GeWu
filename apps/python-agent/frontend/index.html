@@ -713,7 +713,12 @@ body {
   padding-top: 1px;
 }
 .tool-call-val { color: var(--text2); word-break: break-all; }
-.tool-call-result { color: var(--text); }
+.tool-call-result {
+  color: var(--text);
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
 
 /* RAG sources */
 .rag-sources { display: flex; flex-direction: column; gap: 5px; }
@@ -776,6 +781,9 @@ body {
   background: #fafbfc;
   color: var(--text2);
   font-size: 11px;
+}
+.task-note.compact {
+  margin-bottom: 0;
 }
 .task-note strong {
   color: var(--text);
@@ -988,6 +996,10 @@ body {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .runtime-status .mobile-hide {
+    display: none;
   }
 
   .account-wrap {
@@ -1504,7 +1516,7 @@ function renderLibraryDocs(errorText = '') {
     return;
   }
   if (!libraryDocs.length) {
-    el.innerHTML = '<div class="doc-empty">暂无文档库记录</div>';
+    el.innerHTML = '<div class="doc-empty">暂无版本文档；上传文件会显示在个人知识库</div>';
     return;
   }
   el.innerHTML = libraryDocs.slice(0, 6).map(d => {
@@ -1515,10 +1527,16 @@ function renderLibraryDocs(errorText = '') {
       <span class="doc-name" title="${escAttr(d.title || docId || 'Document')}">${escHtml(d.title || docId || 'Document')}</span>
       <span class="doc-chunks">${escHtml(version)}</span>
       <span class="doc-actions">
+        <button class="doc-action" title="查看" onclick="viewLibraryDocumentAction(event, '${escAttr(escJs(docId))}')">查看</button>
         <button class="doc-action" title="入库" onclick="ingestLibraryDocument(event, '${escAttr(escJs(docId))}', '${escAttr(escJs(d.latest_version_id || ''))}')">入库</button>
       </span>
     </div>`;
   }).join('');
+}
+
+function viewLibraryDocumentAction(e, docId) {
+  e.stopPropagation();
+  viewLibraryDocument(docId);
 }
 
 async function viewLibraryDocument(docId) {
@@ -1710,10 +1728,19 @@ async function loadStatus() {
     const graph = s.neo4j === 'connected' && s.neo4j_enabled ? '图谱可用' : '图谱关闭';
     const upload = s.rag_upload_boost_enabled ? '上传文件优先' : '上传文件普通';
     document.getElementById('runtimeStatus').innerHTML =
-      `<strong>${escHtml(model)}</strong> · ${retrieval} · ${graph} · ${upload}`;
+      `<strong>${escHtml(model)}</strong> · ${shortStatusLabel(retrieval)}<span class="mobile-hide">可用</span> · ${shortStatusLabel(graph)} · ${shortStatusLabel(upload)}`;
   } catch(e) {
     document.getElementById('runtimeStatus').textContent = '状态不可用';
   }
+}
+
+function shortStatusLabel(text) {
+  return String(text || '')
+    .replace('知识库可用', '知识库')
+    .replace('知识库受限', '知识库受限')
+    .replace('图谱可用', '图谱')
+    .replace('上传文件优先', '上传优先')
+    .replace('上传文件普通', '标准检索');
 }
 
 function renderPicker() {
@@ -1856,32 +1883,6 @@ function escJs(s) {
 function buildReply(data) {
   const parts = [];
 
-  if (data.task) {
-    const task = data.task.runtime || data.task;
-    const status = task.status || data.task.status || 'unknown';
-    const mode = task.mode || data.mode || 'chat';
-    const step = Number(task.current_step || 0);
-    const taskId = task.task_id || data.task.task_id || '';
-    const graph = task.graph || data.task.graph || {};
-    const nodes = graph.nodes || [];
-    const edges = graph.edges || [];
-    const replan = data.task.replan || task.replan || null;
-    parts.push(`<div class="task-note">
-      <strong>任务</strong>
-      <span class="task-status ${escAttr(status)}">${escHtml(status)}</span>
-      <span>${escHtml(mode)}</span>
-      <span>step ${step}</span>
-      ${nodes.length ? `<span>graph ${nodes.length}/${edges.length}</span>` : ''}
-      ${replan ? `<span>replan ${escHtml(replan.reason || 'resume')}</span>` : ''}
-      ${taskId ? `<span>${escHtml(taskId)}</span>` : ''}
-    </div>`);
-    if (nodes.length) {
-      parts.push(`<div class="task-graph">${nodes.slice(0, 5).map(n =>
-        `<span class="graph-node" title="${escAttr(n.label || n.id)}">${escHtml(n.label || n.id)}</span>`
-      ).join('')}</div>`);
-    }
-  }
-
   // ── 偏好提取通知 ──
   if (data.extracted_info) {
     parts.push(`<div class="memory-note">💾 ${escHtml(data.extracted_info)}</div>`);
@@ -1892,6 +1893,7 @@ function buildReply(data) {
   const hasTool    = data.tool_call && data.tool_call.tool_name;
   const hasRAG     = data.search_results && data.search_results.length > 0;
   const mode       = data.mode || 'chat';
+  const cleanAnswer = userFacingAnswer(data);
 
   if (hasSteps || hasTool || hasRAG) {
     const badgeClass = { react:'badge-react', tool:'badge-tool', rag:'badge-rag', memory:'badge-memory', subagents:'badge-react' }[mode] || '';
@@ -1971,9 +1973,29 @@ function buildReply(data) {
   }
 
   // ── 最终回答 ──
-  parts.push(`<div class="answer-text">${escHtml(data.answer || '')}</div>`);
+  parts.push(`<div class="answer-text">${escHtml(cleanAnswer)}</div>`);
 
   return parts.join('');
+}
+
+function userFacingAnswer(data) {
+  const raw = String(data?.answer || '').trim();
+  const tc = data?.tool_call || null;
+  if (tc && tc.tool_name) {
+    const result = String(tc.tool_result || raw || '').trim();
+    const firstLine = result.split('\n').map(s => s.trim()).find(Boolean) || '工具已执行完成。';
+    if (tc.tool_name === 'exec_command') {
+      const exit = result.match(/退出码:\s*([^\s|]+)/);
+      const backend = result.match(/沙箱后端:\s*([^\s|]+)/);
+      return `命令已在${backend ? backend[1] + ' ' : ''}沙箱执行完成${exit ? `，退出码 ${exit[1]}` : ''}。详情见上方思考过程。`;
+    }
+    return `${tc.tool_name} 已执行完成：${firstLine}`;
+  }
+  if (/^收到：「[\s\S]+」——这是模拟 LLM 回复/.test(raw)) {
+    const questionMatch = raw.match(/问题：([^\n」]+)/);
+    return `已完成检索。当前为 mock 模型，未生成自然语言总结；请接入真实模型查看完整回答。${questionMatch ? `\n问题：${questionMatch[1].trim()}` : ''}`;
+  }
+  return raw || '已完成。';
 }
 
 function buildRagSourcesHtml(searchResults, summary = '') {

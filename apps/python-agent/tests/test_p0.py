@@ -728,8 +728,11 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("loadLibraryDocuments()", html)
         self.assertIn("/api/documents?limit=6", html)
         self.assertIn("viewLibraryDocument", html)
+        self.assertIn("viewLibraryDocumentAction", html)
+        self.assertIn("title=\"查看\"", html)
         self.assertIn("ingestLibraryDocument", html)
         self.assertIn("/api/documents/${encodeURIComponent(docId)}/ingest", html)
+        self.assertIn("上传文件会显示在个人知识库", html)
         self.assertIn("deleteDocument(event", html)
         self.assertIn("loadDocuments();", html)
         self.assertNotIn("localStorage.setItem('ai_docs'", html)
@@ -789,6 +792,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("知识库可用", html)
         self.assertIn("上传文件优先", html)
         self.assertIn("图谱可用", html)
+        self.assertIn("shortStatusLabel", html)
+        self.assertIn("mobile-hide", html)
         self.assertNotIn("rewrite on", html)
         self.assertNotIn("metadata boost", html)
 
@@ -805,6 +810,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('"long_term_count": len(agent.ltm.items)', source)
         self.assertIn('"preferences": agent._profile_preferences()', source)
         self.assertIn('"sandbox": sandbox_status(cfg)', source)
+        self.assertIn('@app.get("/api/sandbox/status")', source)
 
     def test_frontend_has_mobile_layout_guardrails(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -845,9 +851,11 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("/api/snapshots?limit=5", html)
         self.assertIn("task-note", html)
         self.assertIn("task-status", html)
-        self.assertIn("task-graph", html)
-        self.assertIn("graph ${nodes.length}/${edges.length}", html)
-        self.assertIn("replan ${escHtml(replan.reason || 'resume')}", html)
+        self.assertIn("replaySnapshot", html)
+        self.assertIn("resumeSnapshot", html)
+        self.assertIn("userFacingAnswer", html)
+        self.assertNotIn("<strong>任务</strong>", html)
+        self.assertNotIn("graph ${nodes.length}/${edges.length}", html)
         self.assertIn("replaySnapshot", html)
         self.assertIn("/api/snapshots/${encodeURIComponent(taskId)}/replay", html)
         self.assertIn("replay-lines", html)
