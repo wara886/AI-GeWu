@@ -1161,6 +1161,7 @@ class P0BaselineTests(unittest.TestCase):
             _rag_context_preview,
             _rag_results_payload,
             _sse_event,
+            _stream_compat_events,
             _stream_stage_plan,
             ChatRequest,
         )
@@ -1177,6 +1178,21 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(_rag_results_payload(rows)[0]["external_chunk_id"], "c1")
         self.assertIn("Doc: chunk text", _rag_context_preview(rows))
 
+        compat = _stream_compat_events({
+            "mode": "tool",
+            "answer": "abcdef",
+            "tool_call": {"tool_name": "get_time"},
+            "search_results": [{"content": "chunk"}],
+            "extracted_info": "已记住",
+        })
+        event_names = [name for name, _payload in compat]
+        self.assertEqual(event_names[0], "route")
+        self.assertIn("memory", event_names)
+        self.assertIn("tool_call", event_names)
+        self.assertIn("rag_result", event_names)
+        self.assertIn("token", event_names)
+        self.assertEqual(event_names[-1], "done")
+
     def test_stream_chat_route_uses_agent_process_with_options(self):
         import inspect
         from internal.handler.handler import setup_routes
@@ -1184,6 +1200,13 @@ class P0BaselineTests(unittest.TestCase):
         source = inspect.getsource(setup_routes)
 
         self.assertIn("agent.process_with_options", source)
+        self.assertIn('_sse_event("start"', source)
+        self.assertIn("_stream_compat_events(data)", source)
+        self.assertIn('if event == "token"', source)
+        self.assertIn("_sse_event(event, payload)", source)
+        self.assertIn('_sse_event("delta"', source)
+        self.assertIn('_sse_event("final"', source)
+        self.assertIn('_sse_event("done", data)', source)
         self.assertNotIn("agent.rag.retrieve", source)
         self.assertNotIn("agent.llm.stream_chat", source)
         self.assertNotIn("_finalize_stream_response", source)

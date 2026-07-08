@@ -247,6 +247,22 @@ def _stream_stage_plan(req: ChatRequest) -> List[Dict[str, str]]:
     ]
 
 
+def _stream_compat_events(data: Dict[str, Any]) -> List[tuple[str, Dict[str, Any]]]:
+    events: List[tuple[str, Dict[str, Any]]] = []
+    mode = str(data.get("mode") or "chat")
+    events.append(("route", {"mode": mode}))
+    if data.get("extracted_info"):
+        events.append(("memory", {"extracted_info": data.get("extracted_info", "")}))
+    if data.get("tool_call"):
+        events.append(("tool_call", data.get("tool_call") or {}))
+    if data.get("search_results"):
+        events.append(("rag_result", {"search_results": data.get("search_results") or []}))
+    for chunk in _chunk_text(data.get("answer", "")):
+        events.append(("token", {"content": chunk}))
+    events.append(("done", data))
+    return events
+
+
 # ─── 路由组装 ───────────────────────────────────────────────────────────────
 
 def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> FastAPI:
@@ -368,6 +384,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
         async def event_generator():
             started = time.monotonic()
+            yield _sse_event("start", {"message": req.message})
             yield _sse_event("stage", {"stage": "received", "message": "已收到请求"})
             opts = ChatOptions(
                 use_rag=req.use_rag,
@@ -402,12 +419,18 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 return
 
             data = _response_to_dict(resp)
+            for event, payload in _stream_compat_events(data):
+                if event == "token":
+                    yield _sse_event(event, payload)
+                    yield _sse_event("delta", {"text": payload.get("content", "")})
+                    await asyncio.sleep(0.005)
+                elif event == "done":
+                    continue
+                else:
+                    yield _sse_event(event, payload)
             yield _sse_event("stage", {"stage": "answer", "message": "正在输出回答..."})
-            for chunk in _chunk_text(data.get("answer", "")):
-                yield _sse_event("delta", {"text": chunk})
-                await asyncio.sleep(0.005)
             yield _sse_event("final", data)
-            yield _sse_event("done", {"success": True})
+            yield _sse_event("done", data)
 
         return StreamingResponse(
             event_generator(),
