@@ -747,6 +747,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('"sub_agents_count": len(getattr(agent, "subagents", {}) or {})', source)
         self.assertIn('"short_term_count": agent.stm.count()', source)
         self.assertIn('"long_term_count": len(agent.ltm.items)', source)
+        self.assertIn('"sandbox": sandbox_status(cfg)', source)
 
     def test_frontend_has_mobile_layout_guardrails(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -2029,6 +2030,50 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(result.backend, "docker")
         self.assertEqual(result.exit_code, -3)
         self.assertIn("Docker 后端不可用", result.stderr)
+
+    def test_sandbox_status_reports_backend_and_limits(self):
+        from internal.sandbox import sandbox_status
+
+        cfg = SimpleNamespace(
+            sandbox_backend="local",
+            sandbox_image="python:3.11-alpine",
+            sandbox_timeout_s=3,
+            sandbox_max_output=900,
+            sandbox_memory_mb=128,
+            sandbox_cpu_percent=50,
+            sandbox_max_pids=32,
+            sandbox_network_disabled=True,
+            sandbox_read_only_rootfs=True,
+        )
+
+        status = sandbox_status(cfg)
+
+        self.assertTrue(status["available"])
+        self.assertEqual(status["configured_backend"], "local")
+        self.assertEqual(status["backend"], "local-restricted")
+        self.assertEqual(status["image"], "python:3.11-alpine")
+        self.assertIn("echo", status["allowlist"])
+
+    def test_sandbox_status_reports_unavailable_docker(self):
+        from internal.sandbox import sandbox_status
+
+        cfg = SimpleNamespace(
+            sandbox_backend="docker",
+            sandbox_image="python:3.11-alpine",
+            sandbox_timeout_s=3,
+            sandbox_max_output=900,
+            sandbox_memory_mb=128,
+            sandbox_cpu_percent=50,
+            sandbox_max_pids=32,
+            sandbox_network_disabled=True,
+            sandbox_read_only_rootfs=True,
+        )
+        with patch("internal.sandbox.sandbox.DockerSandbox.available", return_value=False):
+            status = sandbox_status(cfg)
+
+        self.assertFalse(status["available"])
+        self.assertEqual(status["configured_backend"], "docker")
+        self.assertEqual(status["backend"], "unavailable")
 
     def test_agent_parses_exec_command_params(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)

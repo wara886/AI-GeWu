@@ -17,6 +17,7 @@ from config.config import APIConfig
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
+from internal.sandbox import sandbox_status
 
 logger = logging.getLogger(__name__)
 
@@ -474,6 +475,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "preferences": agent.preference.get_all(),
             "tools_count": len(agent.get_tools()),
             "sub_agents_count": len(getattr(agent, "subagents", {}) or {}),
+            "sandbox": sandbox_status(cfg),
             "milvus": inf.ready.milvus,
             "postgresql": inf.ready.postgresql,
             "elasticsearch": inf.ready.elasticsearch,

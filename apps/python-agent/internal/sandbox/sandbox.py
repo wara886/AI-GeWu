@@ -291,6 +291,32 @@ def exec_command_sandbox(args: Dict[str, Any], cfg: Optional[Any] = None) -> Exe
     return backend.exec(command, validation, timeout_s, max_output)
 
 
+def sandbox_status(cfg: Optional[Any] = None) -> Dict[str, Any]:
+    sandbox_cfg = SandboxConfig.from_obj(cfg)
+    configured_backend = sandbox_cfg.backend
+    if configured_backend == "docker":
+        docker = DockerSandbox(sandbox_cfg)
+        available = docker.available()
+        effective_backend = "docker" if available else "unavailable"
+    else:
+        available = True
+        effective_backend = "local-restricted"
+    return {
+        "configured_backend": configured_backend,
+        "backend": effective_backend,
+        "available": available,
+        "image": sandbox_cfg.image,
+        "timeout_s": sandbox_cfg.timeout_s,
+        "max_output": sandbox_cfg.max_output,
+        "memory_mb": sandbox_cfg.memory_mb,
+        "cpu_percent": sandbox_cfg.cpu_percent,
+        "max_pids": sandbox_cfg.max_pids,
+        "network_disabled": sandbox_cfg.network_disabled,
+        "read_only_rootfs": sandbox_cfg.read_only_rootfs,
+        "allowlist": sorted(sandbox_cfg.allowlist),
+    }
+
+
 def _backend_name(cfg: SandboxConfig) -> str:
     return "docker" if cfg.backend == "docker" else "local-restricted"
 

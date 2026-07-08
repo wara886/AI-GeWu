@@ -6,6 +6,7 @@ from .sandbox import (
     ValidationResult,
     build_docker_args,
     exec_command_sandbox,
+    sandbox_status,
     validate_command,
 )
 
@@ -17,5 +18,6 @@ __all__ = [
     "ValidationResult",
     "build_docker_args",
     "exec_command_sandbox",
+    "sandbox_status",
     "validate_command",
 ]
