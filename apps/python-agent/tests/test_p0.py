@@ -753,7 +753,14 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("streaming-answer", html)
         self.assertIn("event === 'sources'", html)
         self.assertIn("buildRagSourcesHtml", html)
-        self.assertIn("streamedSources + `<div class=\"answer-text\">${escHtml(payload.message)}</div>`", html)
+        self.assertIn("buildStreamEventHtml", html)
+        self.assertIn("let streamedEvents = []", html)
+        self.assertIn("renderStreamingState", html)
+        self.assertIn("stream-event", html)
+        self.assertIn(
+            "['route', 'tool_call', 'rag_result', 'graph_ready', 'node_start', 'node_done', 'step', 'replan', 'memory'].includes(event)",
+            html,
+        )
         self.assertIn("RAG 来源默认折叠", html)
         self.assertNotIn("data.mode === 'rag')", html)
 

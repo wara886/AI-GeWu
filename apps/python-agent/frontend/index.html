@@ -586,6 +586,27 @@ body {
   line-height: 1.65;
   white-space: pre-wrap;
 }
+.stream-events {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.stream-event {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text2);
+}
+.stream-event b {
+  font-size: 10px;
+  color: var(--primary);
+  background: var(--primary-l);
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-weight: 700;
+}
 @keyframes bounce {
   0%,60%,100% { transform: translateY(0); opacity: .6; }
   30% { transform: translateY(-5px); opacity: 1; }
@@ -1993,6 +2014,16 @@ function buildRagSourcesHtml(searchResults, summary = '') {
     </div>`;
 }
 
+function buildStreamEventHtml(events) {
+  const rows = Array.isArray(events) ? events.slice(-8) : [];
+  if (!rows.length) return '';
+  return `<div class="stream-events">${rows.map(item => `
+    <div class="stream-event">
+      <b>${escHtml(item.type)}</b>
+      <span>${escHtml(item.label || '')}</span>
+    </div>`).join('')}</div>`;
+}
+
 function toggleThink(id) {
   const hdr  = document.getElementById(id + '_hdr');
   const body = document.getElementById(id + '_body');
@@ -2044,34 +2075,53 @@ async function streamChat(body, typingRow, signal) {
   let finalData = null;
   let streamedAnswer = '';
   let streamedSources = '';
+  let streamedEvents = [];
   const stageEl = typingRow.querySelector('.typing-stage');
   const dotsEl = typingRow.querySelector('.typing');
+
+  const renderStreamingState = (fallback = '') => {
+    if (!stageEl) return;
+    const eventsHtml = buildStreamEventHtml(streamedEvents);
+    const sourcesHtml = streamedSources || '';
+    const answer = streamedAnswer || fallback;
+    stageEl.classList.add('streaming-answer');
+    stageEl.innerHTML = eventsHtml + sourcesHtml + `<div class="answer-text">${escHtml(answer || '')}</div>`;
+  };
 
   const handleEvent = (event, payload) => {
     if (event === 'stage' || event === 'heartbeat') {
       if (stageEl && payload.message) {
-        if (stageEl.classList.contains('streaming-answer') && (streamedSources || streamedAnswer)) {
+        if (stageEl.classList.contains('streaming-answer') && (streamedSources || streamedAnswer || streamedEvents.length)) {
           if (!streamedAnswer) {
-            stageEl.innerHTML = streamedSources + `<div class="answer-text">${escHtml(payload.message)}</div>`;
+            renderStreamingState(payload.message);
           }
         } else {
           stageEl.textContent = payload.message;
         }
       }
+    } else if (['route', 'tool_call', 'rag_result', 'graph_ready', 'node_start', 'node_done', 'step', 'replan', 'memory'].includes(event)) {
+      if (dotsEl) dotsEl.style.display = 'none';
+      const labels = {
+        route: `模式 ${payload.mode || ''}`,
+        tool_call: `工具 ${payload.tool_name || payload.tool || ''}`,
+        rag_result: `检索 ${(payload.search_results || []).length} 条`,
+        graph_ready: `图 ${(payload.nodes || []).length} 节点`,
+        node_start: `开始 ${payload.tool || payload.id || ''}`,
+        node_done: `完成 ${payload.tool || payload.id || ''}`,
+        step: payload.content || payload.type || '步骤',
+        replan: `重规划 ${payload.reason || ''}`,
+        memory: payload.extracted_info || '记忆更新',
+      };
+      streamedEvents.push({ type: event, label: labels[event] || event });
+      renderStreamingState('处理中…');
     } else if (event === 'sources') {
       if (dotsEl) dotsEl.style.display = 'none';
       streamedSources = buildRagSourcesHtml(payload.search_results || [], payload.summary || '');
-      if (stageEl) {
-        stageEl.classList.add('streaming-answer');
-        stageEl.innerHTML = streamedSources + `<div class="answer-text">${escHtml(streamedAnswer || '正在基于这些来源生成答案…')}</div>`;
-      }
+      renderStreamingState(streamedAnswer || '正在基于这些来源生成答案…');
     } else if (event === 'delta') {
       if (dotsEl) dotsEl.style.display = 'none';
       streamedAnswer += payload.text || '';
-      if (stageEl) {
-        stageEl.classList.add('streaming-answer');
-        stageEl.innerHTML = streamedSources + `<div class="answer-text">${escHtml(streamedAnswer)}</div>`;
-      }
+      renderStreamingState();
       document.getElementById('messages').scrollTop = 999999;
     } else if (event === 'final') {
       finalData = payload;
