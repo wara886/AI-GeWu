@@ -711,6 +711,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("/api/snapshots?limit=5", html)
         self.assertIn("task-note", html)
         self.assertIn("task-status", html)
+        self.assertIn("task-graph", html)
+        self.assertIn("graph ${nodes.length}/${edges.length}", html)
         self.assertIn("replaySnapshot", html)
         self.assertIn("/api/snapshots/${encodeURIComponent(taskId)}/replay", html)
         self.assertIn("replay-lines", html)
@@ -1743,6 +1745,9 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(snapshot["mode"], "tool")
         self.assertEqual(snapshot["current_step"], 1)
         self.assertTrue(any(event["event"] == "complete" for event in snapshot["events"]))
+        self.assertIn("graph", snapshot)
+        self.assertEqual([node["id"] for node in snapshot["graph"]["nodes"]], ["start", "step_1", "end"])
+        self.assertEqual(snapshot["graph"]["edges"], [{"from": "start", "to": "step_1"}, {"from": "step_1", "to": "end"}])
 
     def test_agent_tool_response_contains_runtime_and_structured_tool_fields(self):
         from internal.memory.memory import ShortTerm
@@ -1770,12 +1775,15 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(resp.mode, "tool")
         self.assertEqual(resp.task["status"], "completed")
         self.assertEqual(resp.task["mode"], "tool")
+        self.assertIn("graph", resp.task)
+        self.assertGreaterEqual(len(resp.task["graph"]["nodes"]), 3)
         self.assertIn("duration_ms", resp.tool_call)
         self.assertIn("metadata", resp.tool_call)
         self.assertEqual(len(saved_snapshots), 1)
         self.assertEqual(saved_snapshots[0][1]["type"], "runtime")
         self.assertEqual(saved_snapshots[0][1]["mode"], "tool")
         self.assertEqual(saved_snapshots[0][1]["status"], "completed")
+        self.assertIn("graph", saved_snapshots[0][1])
         self.assertEqual(saved_snapshots[0][1]["tool_call"]["tool_name"], resp.tool_call["tool_name"])
 
     def test_agent_chat_response_persists_runtime_snapshot(self):
@@ -1807,6 +1815,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(saved_snapshots[0][1]["type"], "runtime")
         self.assertEqual(saved_snapshots[0][1]["mode"], "chat")
         self.assertEqual(saved_snapshots[0][1]["status"], "completed")
+        self.assertIn("graph", saved_snapshots[0][1])
 
     def test_identity_prompt_uses_current_model_config(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)

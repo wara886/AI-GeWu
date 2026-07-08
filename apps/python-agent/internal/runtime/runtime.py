@@ -89,7 +89,41 @@ class RuntimeState:
             "interrupted_at": self.interrupted_at,
             "error": self.error,
             "events": list(self.events),
+            "graph": self.graph(),
         }
+
+    def graph(self) -> Dict[str, Any]:
+        nodes = [
+            {
+                "id": "start",
+                "label": "开始",
+                "type": "start",
+                "status": "completed" if self.status != RuntimeStatus.CREATED else "pending",
+            }
+        ]
+        edges = []
+        previous = "start"
+        step_index = 0
+        for event in self.events:
+            if event.get("event") != "step":
+                continue
+            step_index += 1
+            node_id = f"step_{step_index}"
+            nodes.append(
+                {
+                    "id": node_id,
+                    "label": event.get("name") or f"步骤 {step_index}",
+                    "type": "tool" if event.get("tool") else "step",
+                    "status": "completed",
+                    "tool": event.get("tool", ""),
+                }
+            )
+            edges.append({"from": previous, "to": node_id})
+            previous = node_id
+        end_status = self.status.value
+        nodes.append({"id": "end", "label": self.phase.value, "type": "end", "status": end_status})
+        edges.append({"from": previous, "to": "end"})
+        return {"nodes": nodes, "edges": edges}
 
     def _touch(self, event: str, **payload: Any):
         self.updated_at = time.time()

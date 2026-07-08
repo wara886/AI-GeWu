@@ -766,6 +766,24 @@ body {
   background: var(--amber-l);
   color: var(--amber);
 }
+.task-graph {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: -2px 0 8px;
+  font-size: 11px;
+  color: var(--text3);
+}
+.graph-node {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px 6px;
+  background: #fff;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .answer-text {
   line-height: 1.65;
@@ -1668,13 +1686,22 @@ function buildReply(data) {
     const mode = task.mode || data.mode || 'chat';
     const step = Number(task.current_step || 0);
     const taskId = task.task_id || data.task.task_id || '';
+    const graph = task.graph || data.task.graph || {};
+    const nodes = graph.nodes || [];
+    const edges = graph.edges || [];
     parts.push(`<div class="task-note">
       <strong>任务</strong>
       <span class="task-status ${escAttr(status)}">${escHtml(status)}</span>
       <span>${escHtml(mode)}</span>
       <span>step ${step}</span>
+      ${nodes.length ? `<span>graph ${nodes.length}/${edges.length}</span>` : ''}
       ${taskId ? `<span>${escHtml(taskId)}</span>` : ''}
     </div>`);
+    if (nodes.length) {
+      parts.push(`<div class="task-graph">${nodes.slice(0, 5).map(n =>
+        `<span class="graph-node" title="${escAttr(n.label || n.id)}">${escHtml(n.label || n.id)}</span>`
+      ).join('')}</div>`);
+    }
   }
 
   // ── 偏好提取通知 ──
