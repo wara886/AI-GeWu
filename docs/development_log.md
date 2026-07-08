@@ -37,3 +37,8 @@ This public log summarizes the clean repository history and major engineering mi
   - Frontend document library panel.
   - Frontend rendering for Go-compatible SSE events.
 - Added the current alignment tracker: `docs/go_alignment_status.md`.
+- Updated benchmark documentation to the current v2.5 retrieval-only truth:
+  - Weighted Hybrid + doc-window + BGE reranker + candidate-score fusion.
+  - Strict aggregate NDCG@10=0.6420, Recall@10=0.5678, Hit@10=0.9400.
+  - Clarified that older 0.76-level values are document-hit/candidate-recall diagnostics,
+    not aggregate NDCG@10.

@@ -29,26 +29,38 @@ and write artifacts under `results/experiments/`; they are retrieval-only unless
 | v2.2 | Weighted Hybrid + doc-window + BGE reranker | 0.6120 | 0.5275 | 0.9267 | 0.7800 | Retrieval-only; generation not rerun. |
 | v2.3 | Candidate grid best: Weighted Hybrid + doc-window + BGE reranker | 0.6163 | 0.5310 | 0.9133 | 0.7800 | Retrieval-only; generation/RAGAS not rerun. |
 | v2.4 | Plain Weighted Hybrid in deterministic-routes no-rerank check | 0.4383 | 0.3858 | 0.8600 | 0.6200 | No-rerank diagnostic; deterministic variants/routes path dropped to NDCG@10=0.2665. |
+| v2.5 | Weighted Hybrid + doc-window + BGE reranker + candidate-score fusion | 0.6420 | 0.5678 | 0.9400 | 0.7867 | Retrieval-only; current best strict aggregate result. |
 
-The latest best strict retrieval-only result is still `v2.3 NDCG@10=0.6163`. v2.4 is a
-diagnostic negative result for broad deterministic routes, not a new best run. These results do
-not support claiming `NDCG@10=0.83`, `0.86`, or `0.87`.
+The latest best strict retrieval-only result is `v2.5 NDCG@10=0.6420`. v2.4 is a
+diagnostic negative result for broad deterministic routes, not a new best run. v2.5 shows that
+ranking improves when the BGE reranker score is fused with the original candidate acquisition
+score. These results do not support claiming aggregate `NDCG@10=0.76`, `0.83`, `0.86`, or
+`0.87`.
 
 ### Metric Reading
 
-| Metric | What it tests | Current v2.3 interpretation |
+| Metric | What it tests | Current v2.5 interpretation |
 |---|---|---|
-| Hit@10 | Whether top 10 contains at least one relevant chunk. | 0.9133 means most questions find some evidence. |
-| Recall@10 | How many of all graded relevant chunks appear in top 10. | 0.5310 means evidence coverage is still only about half. |
-| NDCG@10 | Whether highly relevant chunks are ranked early in top 10. | 0.6163 shows useful ranking, but not near an ideal order. |
-| Oracle NDCG@10 | Best possible top-10 order if candidate chunks were perfectly reranked. | v2.3 ceilings remain below the level needed for a reliable 0.86 claim. |
+| Hit@10 | Whether top 10 contains at least one relevant chunk. | 0.9400 means most questions find some evidence. |
+| Recall@10 | How many of all graded relevant chunks appear in top 10. | 0.5678 means evidence coverage improved but is still incomplete. |
+| NDCG@10 | Whether highly relevant chunks are ranked early in top 10. | 0.6420 shows useful ranking, but not near an ideal order. |
+| Oracle NDCG@10 | Best possible top-10 order if candidate chunks were perfectly reranked. | v2.5 doc-window candidate pool can reach oracle 0.8321, so ranking and candidate gaps both remain. |
 
 The current bottleneck is candidate acquisition rather than basic hit rate. Candidate-grid
 expansion slightly improves strict NDCG, but low-ceiling review still shows missing evidence for
 procedural, document-origin, and English-document queries. v2.4 shows that broad deterministic
-query variants/routes are noisy and should remain opt-in. The next retrieval work should target
-narrower exact metadata/API-symbol boosts, better heading-aware indexing, graph/path-aware recall,
-and low-ceiling label review.
+query variants/routes are noisy and should remain opt-in. v2.5 shows pure reranker sorting loses
+some useful upstream candidate signal. The next retrieval work should target a productized
+candidate-score fusion path, narrower exact metadata/API-symbol boosts, better heading-aware
+indexing, graph/path-aware recall, and low-ceiling label review.
+
+### About the 0.76 Number
+
+`0.76` appears in older artifacts, but not as a final strict aggregate `NDCG@10` result. The
+closest matches are older document-level metrics such as `doc_hit_rate@5=0.76` /
+`doc_recall@5=0.76`, v2 candidate-ceiling metrics such as `candidate_recall@100=0.7551`, and
+group-level candidate recall such as document-origin queries at `0.7674`. Those are useful
+diagnostics, but they should not be presented as overall chunk-level `NDCG@10`.
 
 ## Golden Queries v2
 
@@ -85,8 +97,10 @@ Generation is evaluated with each benchmark version's selected retriever:
 The current strict exact/graded chunk metric should not be presented as `NDCG@10=0.86` or
 `0.87`. The reproducible v1 result is `BGE-M3 Dense NDCG@10=0.4045`; the frozen v2
 formal result is `Weighted Hybrid RRF NDCG@10=0.4338`; the latest retrieval-only
-best experiment is `v2.3 candidate_grid_best NDCG@10=0.6163`. The v2.4 deterministic
-routes check did not improve the best result.
+best experiment is `v2.5 rerank fusion NDCG@10=0.6420`. The v2.4 deterministic routes check
+did not improve the best result. Older `0.76`-level numbers refer to document-level hit/recall,
+candidate recall, group-level recall, oracle-related ceilings, or individual query scores, not
+the final aggregate strict chunk-level NDCG@10.
 
 The v2 increase comes from two changes: broader query coverage and multi-chunk graded labels.
 The retrieval problem is still difficult because most official documents are English while

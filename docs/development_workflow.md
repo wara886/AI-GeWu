@@ -82,7 +82,10 @@ Current real metrics:
 | RAGAS context_recall | 0.4833 | 0.3684 |
 
 Do not claim `NDCG@10=0.86` or `0.87` for the current reproducible benchmark.
-The latest real result is v2 `Weighted Hybrid RRF NDCG@10=0.4338`.
+The frozen formal v2 result is `Weighted Hybrid RRF NDCG@10=0.4338`. The latest
+retrieval-only experiment is v2.5 rerank fusion with strict aggregate
+`NDCG@10=0.6420`, `Recall@10=0.5678`, and `Hit@10=0.9400`. Do not describe older
+`0.76`-level document-hit or candidate-recall diagnostics as aggregate NDCG@10.
 
 ## Upstream Sync Rule
 
