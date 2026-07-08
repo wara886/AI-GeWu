@@ -27,3 +27,13 @@ This public log summarizes the clean repository history and major engineering mi
   - BGE-M3 Dense NDCG@10=0.4295.
   - Weighted Hybrid RRF best NDCG@10=0.4338 with dense_weight=1.0, bm25_weight=0.3, rrf_k=20, fetch_multiplier=5.
   - RAGAS faithfulness=0.6439, context_precision=0.5172, context_recall=0.3684.
+
+## 2026-07-08
+
+- Continued Python runtime alignment with the Go reference implementation.
+- Completed and pushed P2-P5:
+  - Required prompt context constraints.
+  - Runtime stream events.
+  - Frontend document library panel.
+  - Frontend rendering for Go-compatible SSE events.
+- Added the current alignment tracker: `docs/go_alignment_status.md`.
