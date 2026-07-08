@@ -702,6 +702,51 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("task-note", html)
         self.assertIn("task-status", html)
 
+    def test_auth_service_register_login_and_verify_token(self):
+        from internal.auth import AuthService
+
+        class FakeInfra:
+            def __init__(self):
+                self.users = {}
+                self.touched = []
+
+            def create_user(self, username, password_hash):
+                if username in self.users:
+                    raise ValueError("用户名已存在")
+                user = {"id": str(len(self.users) + 1), "username": username, "password_hash": password_hash}
+                self.users[username] = user
+                return user
+
+            def find_user_by_username(self, username):
+                return self.users.get(username)
+
+            def touch_user_login(self, user_id):
+                self.touched.append(user_id)
+
+        auth = AuthService(FakeInfra(), secret="test-secret-with-at-least-32-bytes")
+
+        registered = auth.register("alice", "password123")
+        logged_in = auth.login("alice", "password123")
+        payload = auth.verify_token(logged_in["token"])
+
+        self.assertEqual(registered["username"], "alice")
+        self.assertEqual(logged_in["user_id"], "1")
+        self.assertEqual(payload["sub"], "1")
+        self.assertEqual(payload["username"], "alice")
+
+    def test_handler_auth_routes_and_chat_user_context(self):
+        import inspect
+        from internal.handler.handler import setup_routes
+
+        source = inspect.getsource(setup_routes)
+
+        self.assertIn('@app.post("/api/auth/register")', source)
+        self.assertIn('@app.post("/api/auth/login")', source)
+        self.assertIn("Authorization", source)
+        self.assertIn("auth.verify_token(token)", source)
+        self.assertIn("user_id = _user_id_from_auth(authorization, req.user_id)", source)
+        self.assertIn("user_id = _user_id_from_auth(authorization, user_id)", source)
+
     def test_sse_helpers_emit_json_events_and_chunk_text(self):
         from internal.handler.handler import (
             _chunk_text,

@@ -7,7 +7,7 @@ import time
 from io import BytesIO
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from config.config import APIConfig
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
+from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,11 @@ class ChatRequest(BaseModel):
     selected_tools: Optional[List[str]] = None
     explicit: bool = False
     user_id: str = "default_user"
+
+
+class AuthRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32)
+    password: str = Field(..., min_length=8, max_length=64)
 
 
 class RAGQueryRequest(BaseModel):
@@ -176,6 +182,7 @@ def _stream_stage_plan(req: ChatRequest) -> List[Dict[str, str]]:
 
 def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> FastAPI:
     app = FastAPI(title="AGI Assistant", version="1.0")
+    auth = AuthService(inf)
 
     # CORS：开发期允许全部，生产可由 cfg.cors_origins 收紧
     origins = getattr(cfg, "cors_origins", None) or ["*"]
@@ -198,14 +205,47 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "neo4j": inf.ready.neo4j,
         }
 
-    @app.post("/api/chat")
-    async def chat(req: ChatRequest):
+    def _user_id_from_auth(authorization: Optional[str], fallback: str = "default_user") -> str:
+        if not authorization:
+            return fallback or "default_user"
+        if not authorization.lower().startswith("bearer "):
+            raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": "无效的 Authorization 头"})
+        token = authorization.split(" ", 1)[1].strip()
         try:
+            payload = auth.verify_token(token)
+            return str(payload.get("sub") or fallback or "default_user")
+        except TokenError as e:
+            raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": str(e)})
+
+    @app.post("/api/auth/register")
+    async def auth_register(req: AuthRequest):
+        try:
+            return auth.register(req.username, req.password)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            logger.error("注册失败: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/auth/login")
+    async def auth_login(req: AuthRequest):
+        try:
+            return auth.login(req.username, req.password)
+        except ValueError as e:
+            raise HTTPException(status_code=401, detail=str(e))
+        except Exception as e:
+            logger.error("登录失败: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/chat")
+    async def chat(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
+        try:
+            user_id = _user_id_from_auth(authorization, req.user_id)
             opts = ChatOptions(
                 use_rag=req.use_rag,
                 selected_tools=req.selected_tools,
                 explicit=req.explicit,
-                user_id=req.user_id,
+                user_id=user_id,
             )
             resp = await asyncio.to_thread(agent.process_with_options, req.message, opts)
             return _response_to_dict(resp)
@@ -225,7 +265,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/chat/stream")
-    async def chat_stream(req: ChatRequest):
+    async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
+        user_id = _user_id_from_auth(authorization, req.user_id)
+
         async def event_generator():
             started = time.monotonic()
             yield _sse_event("stage", {"stage": "received", "message": "已收到请求"})
@@ -233,7 +275,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 use_rag=req.use_rag,
                 selected_tools=req.selected_tools,
                 explicit=req.explicit,
-                user_id=req.user_id,
+                user_id=user_id,
             )
             task = asyncio.create_task(asyncio.to_thread(agent.process_with_options, req.message, opts))
             stages = _stream_stage_plan(req)
@@ -414,7 +456,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return {"tools": agent.get_tools()}
 
     @app.get("/api/memory")
-    async def memory(user_id: str = "default_user"):
+    async def memory(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        user_id = _user_id_from_auth(authorization, user_id)
         agent._ensure_user_context(user_id)
         return {
             "user_id": agent.user_id,

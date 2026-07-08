@@ -275,6 +275,13 @@ class Infrastructure:
         if not self._pg:
             return
         ddls = [
+            """CREATE TABLE IF NOT EXISTS users (
+                id            SERIAL PRIMARY KEY,
+                username      TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at    TIMESTAMP DEFAULT NOW(),
+                last_login_at TIMESTAMP
+            )""",
             """CREATE TABLE IF NOT EXISTS user_preferences (
                 user_id    TEXT NOT NULL,
                 key        TEXT NOT NULL,
@@ -350,6 +357,51 @@ class Infrastructure:
                         pass
                     logger.warning("⚠️  PG rag_chunks 扩展字段初始化失败: %s", e)
         logger.info("✅ PostgreSQL 表结构已初始化")
+
+    def create_user(self, username: str, password_hash: str) -> dict:
+        if not self._pg:
+            raise RuntimeError("PostgreSQL 未连接，无法创建用户")
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO users (username, password_hash) VALUES (%s, %s)
+                       RETURNING id, username, password_hash, created_at, last_login_at""",
+                    (username, password_hash),
+                )
+                return self._user_row_to_dict(cur.fetchone())
+        except Exception as e:
+            logger.warning("⚠️  用户创建失败: %s", e)
+            raise
+
+    def find_user_by_username(self, username: str):
+        if not self._pg:
+            raise RuntimeError("PostgreSQL 未连接，无法读取用户")
+        with self._pg.cursor() as cur:
+            cur.execute(
+                "SELECT id, username, password_hash, created_at, last_login_at FROM users WHERE username = %s",
+                (username,),
+            )
+            row = cur.fetchone()
+            return self._user_row_to_dict(row) if row else None
+
+    def touch_user_login(self, user_id: str):
+        if not self._pg:
+            return
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute("UPDATE users SET last_login_at = NOW() WHERE id = %s", (user_id,))
+        except Exception as e:
+            logger.warning("⚠️  用户登录时间更新失败: %s", e)
+
+    def _user_row_to_dict(self, row) -> dict:
+        user_id, username, password_hash, created_at, last_login_at = row
+        return {
+            "id": str(user_id),
+            "username": username,
+            "password_hash": password_hash,
+            "created_at": created_at.isoformat() if created_at else None,
+            "last_login_at": last_login_at.isoformat() if last_login_at else None,
+        }
 
     def save_preference(self, user_id: str, key: str, value: str):
         if not self._pg:
