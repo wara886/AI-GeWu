@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from config.config import APIConfig
+from internal.agent.intent_router import classify_intent
 from internal.agent.subagents import SubAgentTask, default_subagents
 from internal.infra.infra import Infrastructure
 from internal.llm.llm import Client as LLMClient, Message
@@ -56,6 +57,8 @@ class ChatOptions:
     explicit: bool = False
     user_id: str = "default_user"
     skip_memory_update: bool = False
+    intent_override: str = ""
+    intent_override_note: str = ""
 
 
 @dataclass
@@ -74,6 +77,7 @@ class Response:
     preferences: Dict[str, str] = field(default_factory=dict)
     conversation_summary: str = ""
     conversation_compressed: bool = False
+    intent_result: Dict[str, Any] = field(default_factory=dict)
     interrupted: bool = False
     success: bool = True
 
@@ -510,6 +514,7 @@ class UnifiedAgent:
 
     def _process_with_options_locked(self, query: str, opts: ChatOptions) -> Response:
         user_id = self._ensure_user_context(getattr(opts, "user_id", "default_user"))
+        query_for_response = self._query_with_intent_note(query, opts)
         resp = Response(query=query)
         runtime = self._start_runtime(query)
         self.stm.add("user", query)
@@ -520,6 +525,16 @@ class UnifiedAgent:
             self._async_update_memory(query, resp)
 
         hist_msgs = self._build_history_messages(query)
+        hist_msgs = self._history_with_intent_note(hist_msgs, query_for_response)
+        intent_result = self._maybe_clarify_intent(query, opts)
+        if intent_result:
+            resp.mode = "clarify"
+            resp.answer = "我不确定你希望我怎么处理这个问题。请选择一个方向，或输入你的具体想法。"
+            resp.intent_result = intent_result
+            runtime.complete()
+            resp.task = runtime.snapshot()
+            self._save_runtime_snapshot(runtime, resp)
+            return resp
 
         if self._is_cancelled():
             resp.interrupted = True
@@ -549,12 +564,16 @@ class UnifiedAgent:
                 elif self._should_write_memory(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
                     resp.answer = self._chat_response(mem_prefix, hist_msgs)
+                elif self._is_learning_plan_override(opts):
+                    resp.mode = "learning_plan"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer = self._learning_plan_response(query_for_response, hist_msgs, use_rag=bool(getattr(opts, "use_rag", False)))
                 elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query)
+                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query_for_response)
                 elif self._need_subagents(query):
                     resp.mode = "subagents"
                     self._activate_runtime(runtime, resp.mode)
@@ -566,18 +585,22 @@ class UnifiedAgent:
                 else:
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
                     resp.answer = self._chat_response(mem_prefix, hist_msgs)
             else:
                 if self._should_write_memory(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
                     resp.answer = self._chat_response(mem_prefix, hist_msgs)
+                elif self._is_learning_plan_override(opts):
+                    resp.mode = "learning_plan"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer = self._learning_plan_response(query_for_response, hist_msgs, use_rag=bool(getattr(opts, "use_rag", False)))
                 elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query)
+                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query_for_response)
                 elif self._need_subagents(query):
                     resp.mode = "subagents"
                     self._activate_runtime(runtime, resp.mode)
@@ -602,7 +625,7 @@ class UnifiedAgent:
                 else:
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
                     resp.answer = self._chat_response(mem_prefix, hist_msgs)
         except Exception as e:
             runtime.fail(str(e))
@@ -638,6 +661,35 @@ class UnifiedAgent:
             resp.conversation_summary = summary.text
             resp.conversation_compressed = bool(summary.text)
         return resp
+
+    def _maybe_clarify_intent(self, query: str, opts: ChatOptions) -> Dict[str, Any]:
+        if getattr(opts, "intent_override", "") or bool(getattr(opts, "explicit", False)):
+            return {}
+        result = classify_intent(
+            query,
+            use_rag=bool(getattr(opts, "use_rag", False)),
+            selected_tools=list(getattr(opts, "selected_tools", None) or []),
+            rag_loaded=bool(getattr(self.rag, "loaded", False)),
+        )
+        return result.to_dict() if result.need_clarification else {}
+
+    def _is_learning_plan_override(self, opts: ChatOptions) -> bool:
+        return str(getattr(opts, "intent_override", "") or "").strip() == "learning_plan"
+
+    def _query_with_intent_note(self, query: str, opts: ChatOptions) -> str:
+        note = str(getattr(opts, "intent_override_note", "") or "").strip()
+        if not note:
+            return query
+        return f"{query}\n\n用户补充意图：{note}"
+
+    def _history_with_intent_note(self, hist_msgs: List[Message], query_for_response: str) -> List[Message]:
+        if not hist_msgs or not query_for_response:
+            return hist_msgs
+        if hist_msgs[-1].role != "user" or hist_msgs[-1].content == query_for_response:
+            return hist_msgs
+        updated = list(hist_msgs)
+        updated[-1] = Message(role="user", content=query_for_response)
+        return updated
 
     def route(self, user_input: str, use_rag: bool = False) -> str:
         return self.process_with_options(user_input, ChatOptions(use_rag=use_rag, explicit=False)).answer
@@ -1328,6 +1380,40 @@ class UnifiedAgent:
         if len(stripped) <= limit:
             return stripped
         return stripped[: max(0, limit - 1)].rstrip() + "…"
+
+    def _learning_plan_response(self, query: str, hist_msgs: List[Message], *, use_rag: bool = False) -> str:
+        context = ""
+        if use_rag and getattr(self.rag, "loaded", False):
+            try:
+                rows, rag_context = self.rag_retrieve(query, top_k=5)
+                snippets = []
+                for row in (rows or [])[:5]:
+                    title = row.get("title") or row.get("source_path") or "知识库资料"
+                    content = (row.get("content") or row.get("parent_content") or "").strip()
+                    if content:
+                        snippets.append(f"- {title}: {content[:260]}")
+                context = "\n".join(snippets) or str(rag_context or "")
+            except Exception as e:
+                logger.warning("学习计划知识库检索失败: %s", e)
+        prompt = f"""请为用户制定一个程序员学习计划。
+
+用户需求：{query}
+
+可参考资料：
+{context or "（未使用知识库资料，请基于通用知识制定）"}
+
+要求：
+- 先给一句目标
+- 分 3-5 个阶段
+- 每阶段包含学习重点和一个练习
+- 如果参考资料不足，直接说明不要伪造来源
+- 输出简洁，不要写长篇课程大纲
+"""
+        answer = self.llm.chat(
+            [Message(role="user", content=prompt)],
+            system_prompt="你是程序员学习教练，只输出可执行学习计划。",
+        )
+        return self._hard_trim_subagent_answer(answer, limit=1100)
 
     def _identity_system_prompt(self) -> str:
         provider = getattr(self.cfg, "llm_provider", "") or "unknown"

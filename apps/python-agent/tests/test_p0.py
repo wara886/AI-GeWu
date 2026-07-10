@@ -17,6 +17,7 @@ if FINAL_ROOT not in sys.path:
 
 from config.config import default_config
 from internal.agent.agent import ChatOptions, UnifiedAgent
+from internal.agent.intent_router import classify_intent
 from internal.promptctx.promptctx import (
     ContextQuery,
     StepObservation,
@@ -1595,6 +1596,105 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("event === 'rag_diagnostics'", html)
         self.assertIn("metadata.evidence_shape", html)
         self.assertIn("直接命中", html)
+
+    def test_frontend_renders_selective_intent_clarification(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("function buildClarifyHtml", html)
+        self.assertIn("function chooseIntent", html)
+        self.assertIn("function chooseCustomIntent", html)
+        self.assertIn("candidate.intent === 'rag_query'", html)
+        self.assertIn("intent_override: candidate.intent || 'chat'", html)
+        self.assertIn("intent_override_note", html)
+        self.assertIn("explicit: ragOn || selectedTools.length > 0", html)
+        self.assertIn("class=\"clarify-option\"", html)
+
+    def test_intent_router_clarifies_only_ambiguous_learning_requests(self):
+        result = classify_intent("Docker 和 K8s 怎么学？", rag_loaded=True)
+
+        self.assertTrue(result.need_clarification)
+        self.assertEqual(result.intent, "clarify")
+        self.assertEqual(
+            [candidate.intent for candidate in result.candidates],
+            ["chat", "rag_query", "learning_plan"],
+        )
+        self.assertTrue(result.candidates[1].use_rag)
+
+        direct = classify_intent("RAG 里召回率和 NDCG 有什么区别？", rag_loaded=True)
+        self.assertFalse(direct.need_clarification)
+        self.assertEqual(direct.intent, "chat")
+
+    def test_intent_router_skips_clarification_for_explicit_modes_and_memory(self):
+        self.assertFalse(classify_intent("Docker 怎么学？", use_rag=True, rag_loaded=True).need_clarification)
+        self.assertFalse(classify_intent("Docker 怎么学？", selected_tools=["search_web"], rag_loaded=True).need_clarification)
+        self.assertFalse(classify_intent("请记住我在学 Docker", rag_loaded=True).need_clarification)
+
+    def test_agent_returns_clarification_for_ambiguous_learning_request(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(short_term_max_turns=5)
+        agent.llm = SimpleNamespace(embed=lambda text, purpose=None: [0.0])
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=True)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [], load_from_storage=lambda: None, set_embed_fn=lambda fn: None, set_query_embed_fn=lambda fn: None)
+        agent.tool_executor = ToolExecutor({})
+        agent._async_update_memory = lambda query, resp: None
+        agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options("Docker 和 K8s 怎么学？", ChatOptions(explicit=False))
+
+        self.assertEqual(resp.mode, "clarify")
+        self.assertTrue(resp.intent_result["need_clarification"])
+        self.assertEqual(
+            [candidate["intent"] for candidate in resp.intent_result["candidates"]],
+            ["chat", "rag_query", "learning_plan"],
+        )
+
+    def test_learning_plan_override_uses_dedicated_route(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeLLM:
+            def embed(self, text, purpose=None):
+                return [0.0]
+
+            def chat(self, messages, system_prompt=""):
+                return "目标：先补 Docker 基础。\n阶段 1：镜像和容器。练习：运行 nginx。"
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(short_term_max_turns=5)
+        agent.llm = FakeLLM()
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [], load_from_storage=lambda: None, set_embed_fn=lambda fn: None, set_query_embed_fn=lambda fn: None)
+        agent.tool_executor = ToolExecutor({})
+        agent._async_update_memory = lambda query, resp: None
+        agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options(
+            "Docker 和 K8s 怎么学？",
+            ChatOptions(explicit=True, intent_override="learning_plan", intent_override_note="按三天计划"),
+        )
+
+        self.assertEqual(resp.mode, "learning_plan")
+        self.assertIn("Docker", resp.answer)
 
     def test_frontend_exposes_stop_button_and_cancel_endpoint(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:

@@ -115,6 +115,8 @@ class ChatRequest(BaseModel):
     selected_tools: Optional[List[str]] = None
     explicit: bool = False
     user_id: str = "default_user"
+    intent_override: str = ""
+    intent_override_note: str = ""
 
 
 class ResumeRequest(BaseModel):
@@ -231,6 +233,7 @@ def _response_to_dict(resp: Response) -> Dict[str, Any]:
         "preferences": resp.preferences,
         "conversation_summary": resp.conversation_summary,
         "conversation_compressed": resp.conversation_compressed,
+        "intent_result": resp.intent_result,
         "interrupted": resp.interrupted,
         "success": resp.success,
     }
@@ -535,6 +538,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 selected_tools=req.selected_tools,
                 explicit=req.explicit,
                 user_id=user_id,
+                intent_override=req.intent_override,
+                intent_override_note=req.intent_override_note,
             )
             resp = await asyncio.to_thread(agent.process_with_options, req.message, opts)
             return _response_to_dict(resp)
@@ -576,6 +581,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 selected_tools=req.selected_tools,
                 explicit=req.explicit,
                 user_id=user_id,
+                intent_override=req.intent_override,
+                intent_override_note=req.intent_override_note,
             )
             token_queue: asyncio.Queue[str] = asyncio.Queue()
             loop = asyncio.get_running_loop()

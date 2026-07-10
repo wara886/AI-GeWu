@@ -903,6 +903,81 @@ body {
   line-height: 1.65;
   white-space: pre-wrap;
 }
+.clarify-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.clarify-title {
+  color: var(--text);
+  font-weight: 700;
+}
+.clarify-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.clarify-option {
+  border: 1px solid var(--border);
+  background: #fff;
+  border-radius: 8px;
+  padding: 8px 10px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  transition: border-color .15s, box-shadow .15s;
+}
+.clarify-option:hover {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(16,185,129,.12);
+}
+.clarify-option strong {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 3px;
+}
+.clarify-option span {
+  display: block;
+  color: var(--text3);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.clarify-custom {
+  display: flex;
+  gap: 8px;
+}
+.clarify-input {
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  outline: none;
+}
+.clarify-input:focus {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(16,185,129,.10);
+}
+.clarify-send {
+  border: 1px solid var(--green);
+  background: var(--green);
+  color: #fff;
+  border-radius: 8px;
+  padding: 0 12px;
+  cursor: pointer;
+  font-weight: 700;
+}
+.clarify-card.resolved .clarify-option,
+.clarify-card.resolved .clarify-input,
+.clarify-card.resolved .clarify-send {
+  opacity: .55;
+  pointer-events: none;
+}
+@media (max-width: 720px) {
+  .clarify-options { grid-template-columns: 1fr; }
+  .clarify-custom { flex-direction: column; }
+  .clarify-send { min-height: 38px; }
+}
 
 /* ── Input area ── */
 .input-area {
@@ -1301,6 +1376,7 @@ let chatAbortCtrl = null;
 let currentUserId = localStorage.getItem('agi_user_id') || 'default_user';
 let authToken = localStorage.getItem('agi_auth_token') || '';
 let authUsername = localStorage.getItem('agi_auth_username') || '';
+const intentChoiceStore = {};
 const isFileMode = window.location.protocol === 'file:';
 const appOrigin = isFileMode ? 'http://127.0.0.1:8080' : '';
 
@@ -2158,6 +2234,10 @@ function escJs(s) {
 function buildReply(data) {
   const parts = [];
 
+  if ((data.mode || '') === 'clarify') {
+    return buildClarifyHtml(data);
+  }
+
   // ── 偏好提取通知 ──
   if (data.extracted_info) {
     parts.push(`<div class="memory-note">💾 ${escHtml(data.extracted_info)}</div>`);
@@ -2239,6 +2319,74 @@ function buildReply(data) {
   parts.push(`<div class="answer-text">${escHtml(cleanAnswer)}</div>`);
 
   return parts.join('');
+}
+
+function buildClarifyHtml(data) {
+  const result = data.intent_result || {};
+  const candidates = Array.isArray(result.candidates) ? result.candidates.slice(0, 3) : [];
+  const choiceId = 'intent_' + Date.now() + '_' + Math.random().toString(16).slice(2);
+  intentChoiceStore[choiceId] = {
+    query: data.query || '',
+    candidates
+  };
+  const buttons = candidates.map((c, idx) => `
+    <button class="clarify-option" onclick="chooseIntent('${choiceId}', ${idx})">
+      <strong>${escHtml(c.label || '选择')}</strong>
+      <span>${escHtml(c.description || '')}</span>
+    </button>
+  `).join('');
+  return `<div class="clarify-card" data-choice-id="${escAttr(choiceId)}">
+    <div class="clarify-title">${escHtml(data.answer || '你希望我怎么处理？')}</div>
+    <div class="clarify-options">${buttons}</div>
+    <div class="clarify-custom">
+      <input class="clarify-input" id="${escAttr(choiceId)}_custom" placeholder="其他：输入你的具体想法…" onkeydown="handleIntentCustomKey(event, '${choiceId}')">
+      <button class="clarify-send" onclick="chooseCustomIntent('${choiceId}')">发送</button>
+    </div>
+  </div>`;
+}
+
+function handleIntentCustomKey(e, choiceId) {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    chooseCustomIntent(choiceId);
+  }
+}
+
+function chooseIntent(choiceId, idx) {
+  const stored = intentChoiceStore[choiceId];
+  if (!stored || isLoading) return;
+  const candidate = stored.candidates[idx] || {};
+  markIntentChoiceResolved(choiceId);
+  delete intentChoiceStore[choiceId];
+  sendChatMessage(stored.query, {
+    use_rag: Boolean(candidate.use_rag || candidate.intent === 'rag_query'),
+    selected_tools: Array.isArray(candidate.selected_tools) ? candidate.selected_tools : [],
+    explicit: true,
+    intent_override: candidate.intent || 'chat',
+    intent_override_note: candidate.label || ''
+  }, false);
+}
+
+function chooseCustomIntent(choiceId) {
+  const stored = intentChoiceStore[choiceId];
+  if (!stored || isLoading) return;
+  const input = document.getElementById(choiceId + '_custom');
+  const note = (input?.value || '').trim();
+  if (!note) return;
+  markIntentChoiceResolved(choiceId);
+  delete intentChoiceStore[choiceId];
+  sendChatMessage(stored.query, {
+    use_rag: /知识库|文档|资料|检索|rag/i.test(note),
+    selected_tools: [],
+    explicit: true,
+    intent_override: 'custom',
+    intent_override_note: note
+  }, false);
+}
+
+function markIntentChoiceResolved(choiceId) {
+  const card = document.querySelector(`.clarify-card[data-choice-id="${choiceId}"]`);
+  if (card) card.classList.add('resolved');
 }
 
 function isSimpleToolCall(data) {
@@ -2588,29 +2736,42 @@ async function send() {
   const input = document.getElementById('input');
   const msg = input.value.trim();
   if (!msg || isLoading) return;
+  input.value = ''; autoResize(input);
+  await sendChatMessage(msg, {
+    use_rag: ragOn,
+    selected_tools: selectedTools,
+    explicit: ragOn || selectedTools.length > 0
+  }, true);
+}
 
+async function sendChatMessage(msg, overrides = {}, renderUser = true) {
   if (!currentId) newSession();
 
-  const userHtml = escHtml(msg);
-  appendBubble('user', msg);
-  pushMessage('user', userHtml);
-  input.value = ''; autoResize(input);
+  if (renderUser) {
+    const userHtml = escHtml(msg);
+    appendBubble('user', msg);
+    pushMessage('user', userHtml);
+  }
 
   // typing indicator
   setLoadingState(true);
-  const stageText = selectedTools.length > 0
+  const activeTools = Array.isArray(overrides.selected_tools) ? overrides.selected_tools : selectedTools;
+  const activeRag = Boolean(overrides.use_rag);
+  const stageText = activeTools.length > 0
     ? '正在执行工具并整理结果…'
-    : (ragOn ? '正在检索知识库并组织回答…' : '正在组织回答…');
+    : (activeRag ? '正在检索知识库并组织回答…' : '正在组织回答…');
   const typingRow = appendBubble('ai', `<div class="typing-wrap"><div class="typing"><span></span><span></span><span></span></div><div class="typing-stage">${escHtml(stageText)}</div></div>`, true);
 
   try {
     chatAbortCtrl = new AbortController();
     const body = {
       message: msg,
-      use_rag: ragOn,
-      selected_tools: selectedTools,
-      explicit: true,
-      user_id: currentUserId
+      use_rag: activeRag,
+      selected_tools: activeTools,
+      explicit: Boolean(overrides.explicit),
+      user_id: currentUserId,
+      intent_override: overrides.intent_override || '',
+      intent_override_note: overrides.intent_override_note || ''
     };
     let data;
     try {
