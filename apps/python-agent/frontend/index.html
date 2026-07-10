@@ -788,12 +788,7 @@ body {
   color: var(--text2);
   line-height: 1.5;
 }
-.rag-chunk .rag-chunk-score {
-  font-size: 10px;
-  color: var(--text3);
-  float: right;
-  margin-left: 8px;
-}
+.rag-chunk .rag-chunk-score { display: none; }
 .rag-chunk-title { font-weight: 700; color: var(--text); margin-right: 8px; }
 .rag-preview {
   color: var(--text2);
@@ -2231,12 +2226,12 @@ function buildReply(data) {
 
     parts.push(`
       <div class="think-wrap">
-        <div class="think-header ${hasRAG ? 'open' : ''}" id="${thinkId}_hdr" onclick="toggleThink('${thinkId}')">
-          <span class="think-icon">${hasRAG ? '▼' : '▶'}</span>
+        <div class="think-header" id="${thinkId}_hdr" onclick="toggleThink('${thinkId}')">
+          <span class="think-icon">▶</span>
           <span class="think-label">${sectionLabel}</span>
           <span class="think-badge ${badgeClass}">${badgeText}</span>
         </div>
-        <div class="think-body ${hasRAG ? 'open' : ''}" id="${thinkId}_body">${bodyHtml}</div>
+        <div class="think-body" id="${thinkId}_body">${bodyHtml}</div>
       </div>`);
   }
 
@@ -2290,8 +2285,6 @@ function normalizedRagSources(searchResults, limit = 5) {
 }
 
 function ragSourceCardHtml(r) {
-  const rawScore = Number(r.score ?? r.similarity ?? 0);
-  const score = Number.isFinite(rawScore) ? rawScore.toFixed(4) : '0.0000';
   const rawPreview = String(r.content || (r.chunk && r.chunk.content) || '');
   const cleanedPreview = rawPreview
     .replace(/^\s*(Title|Source|URL):.*$/gmi, '')
@@ -2318,7 +2311,6 @@ function ragSourceCardHtml(r) {
     ? `<div class="rag-url"><a href="${escAttr(sourceUrl)}" target="_blank" rel="noopener noreferrer">查看来源</a></div>`
     : '';
   return `<div class="rag-chunk">
-    <span class="rag-chunk-score">score ${score}</span>
     <span class="rag-chunk-title">${escHtml(title)}</span>
     <div class="rag-chunk-meta">${chips.slice(0, 3).map(c => `<span class="rag-chip">${c}</span>`).join('')}</div>
     ${urlHtml}
@@ -2388,21 +2380,20 @@ function buildRagSourcesHtml(searchResults, summary = '', diagnostics = {}) {
   bodyHtml += `</div>`;
   return `
     <div class="think-wrap">
-      <div class="think-header open">
-        <span class="think-icon">▼</span>
+      <div class="think-header">
+        <span class="think-icon">▶</span>
         <span class="think-label">${gate.sectionLabel}</span>
         <span class="think-badge ${gate.badgeClass}">${gate.badgeText}</span>
       </div>
-      <div class="think-body open">${bodyHtml}</div>
+      <div class="think-body">${bodyHtml}</div>
     </div>`;
 }
 
 function buildStreamEventHtml(events) {
-  const rows = Array.isArray(events) ? events.slice(-3) : [];
+  const rows = Array.isArray(events) ? events.slice(-1) : [];
   if (!rows.length) return '';
-  return `<div class="stream-events">${rows.map(item => `
+  return `<div class="stream-events compact">${rows.map(item => `
     <div class="stream-event">
-      <b>${escHtml(item.type)}</b>
       <span>${escHtml(item.label || '')}</span>
     </div>`).join('')}</div>`;
 }
@@ -2482,10 +2473,14 @@ async function streamChat(body, typingRow, signal) {
 
   const renderStreamingState = (fallback = '') => {
     if (!stageEl) return;
-    const eventsHtml = buildStreamEventHtml(streamedEvents);
     const sourcesHtml = streamedSources || '';
     const answer = streamedAnswer || fallback;
     stageEl.classList.add('streaming-answer');
+    if (!streamedAnswer && !sourcesHtml) {
+      stageEl.innerHTML = `<div class="answer-text">${escHtml(answer || '处理中…')}</div>`;
+      return;
+    }
+    const eventsHtml = buildStreamEventHtml(streamedEvents);
     stageEl.innerHTML = eventsHtml + sourcesHtml + `<div class="answer-text">${escHtml(answer || '')}</div>`;
   };
 
@@ -2493,13 +2488,14 @@ async function streamChat(body, typingRow, signal) {
     const normalized = String(label || '').trim();
     if (!normalized) return;
     if (type === 'heartbeat') return;
+    if (type === 'stage' && streamedAnswer) return;
     const last = streamedEvents[streamedEvents.length - 1];
     if (last && last.type === type && last.label === normalized) return;
     streamedEvents.push({
       type: streamEventTypeLabel(type),
-      label: payload.elapsed_ms ? `${normalized} · ${Math.round(payload.elapsed_ms / 1000)}s` : normalized,
+      label: normalized,
     });
-    if (streamedEvents.length > 5) streamedEvents = streamedEvents.slice(-5);
+    if (streamedEvents.length > 1) streamedEvents = streamedEvents.slice(-1);
   };
 
   const handleEvent = (event, payload) => {

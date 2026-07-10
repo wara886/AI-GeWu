@@ -15,6 +15,7 @@ from internal.agent.subagents import SubAgentTask, default_subagents
 from internal.infra.infra import Infrastructure
 from internal.llm.llm import Client as LLMClient, Message
 from internal.memory.guard import filter_memory_kvs, inspect_memory_content
+from internal.memory.conversation import ConversationCompressor, ConversationSummary
 from internal.memory.memory import LongTerm, Preference, ShortTerm
 from internal.promptctx.promptctx import (
     ContextQuery,
@@ -71,6 +72,8 @@ class Response:
     short_term_count: int = 0
     long_term_count: int = 0
     preferences: Dict[str, str] = field(default_factory=dict)
+    conversation_summary: str = ""
+    conversation_compressed: bool = False
     interrupted: bool = False
     success: bool = True
 
@@ -236,8 +239,14 @@ class UnifiedAgent:
         self.stm = ShortTerm(cfg.short_term_max_turns)
         self.ltm = LongTerm(cfg, inf, self.user_id)
         self.preference = Preference(self.user_id, inf)
+        self.conversation_compressor = self._new_conversation_compressor()
         self._profiles: Dict[str, Dict[str, Any]] = {
-            self.user_id: {"stm": self.stm, "ltm": self.ltm, "preference": self.preference}
+            self.user_id: {
+                "stm": self.stm,
+                "ltm": self.ltm,
+                "preference": self.preference,
+                "conversation_compressor": self.conversation_compressor,
+            }
         }
         self._profile_lock = threading.RLock()
         self._user_locks: Dict[str, threading.RLock] = {}
@@ -264,6 +273,7 @@ class UnifiedAgent:
         self._context_assembler = build_default_assembler(
             preference_provider=lambda _user_id: self._profile_preferences(),
             recall_fn=lambda text, top_k: self.ltm.recall_lexical(text, top_k),
+            recall_filter_fn=lambda text, **kwargs: self._recall_long_term_filtered(self.ltm, text, **kwargs),
             tool_provider=lambda: self.tool_executor._tool_map,
             planner_provider=self._planner_snapshot,
             task_mem=self._task_mem,
@@ -301,6 +311,7 @@ class UnifiedAgent:
                     "stm": ShortTerm(self.cfg.short_term_max_turns),
                     "ltm": ltm,
                     "preference": Preference(target, self.inf),
+                    "conversation_compressor": self._new_conversation_compressor(),
                 }
                 self._profiles[target] = profile
         local = getattr(self, "_request_local", None)
@@ -312,6 +323,7 @@ class UnifiedAgent:
         local.stm = profile["stm"]
         local.ltm = profile["ltm"]
         local.preference = profile["preference"]
+        local.conversation_compressor = profile.get("conversation_compressor") or self._new_conversation_compressor()
         return target
 
     def _save_chat_history(self, role: str, content: str, user_id: str):
@@ -374,11 +386,12 @@ class UnifiedAgent:
                 events.extend(active.values())
         for event in events:
             event.set()
-        cancel_event = getattr(self, "_cancel_event", None)
-        if cancel_event is None:
-            cancel_event = threading.Event()
-            self._cancel_event = cancel_event
-        cancel_event.set()
+        if not task_id and not target_user and events:
+            cancel_event = getattr(self, "_cancel_event", None)
+            if cancel_event is None:
+                cancel_event = threading.Event()
+                self._cancel_event = cancel_event
+            cancel_event.set()
         return len(events)
 
     def _current_cancel_event(self) -> threading.Event:
@@ -406,6 +419,17 @@ class UnifiedAgent:
 
     def _reset_cancel(self):
         self._current_cancel_event().clear()
+
+    def _activate_light_request_context(self, user_id: str = "default_user") -> str:
+        target = self._ensure_user_context(user_id)
+        local = getattr(self, "_request_local", None)
+        if local is None:
+            local = threading.local()
+            self._request_local = local
+        local.active = True
+        local.user_id = target
+        local.cancel_event = threading.Event()
+        return target
 
     def process(self, query: str) -> Response:
         return self.process_with_options(query, ChatOptions(explicit=False))
@@ -522,6 +546,11 @@ class UnifiedAgent:
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer = self._identity_answer(query)
+                elif self._should_write_memory(query):
+                    resp.mode = "chat"
+                    self._activate_runtime(runtime, resp.mode)
+                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    resp.answer = self._chat_response(mem_prefix, hist_msgs)
                 elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
@@ -540,7 +569,16 @@ class UnifiedAgent:
                     mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
                     resp.answer = self._chat_response(mem_prefix, hist_msgs)
             else:
-                if self._need_subagents(query):
+                if self._should_write_memory(query):
+                    resp.mode = "chat"
+                    self._activate_runtime(runtime, resp.mode)
+                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
+                    resp.answer = self._chat_response(mem_prefix, hist_msgs)
+                elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
+                    resp.mode = "rag"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query)
+                elif self._need_subagents(query):
                     resp.mode = "subagents"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer, resp.steps = self._run_subagents(query, runtime.task_id)
@@ -557,10 +595,6 @@ class UnifiedAgent:
                     resp.mode = "tool"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer, resp.tool_call = self._run_fast_tool(query, self.tool_executor._tool_map)
-                elif self._need_rag(query):
-                    resp.mode = "rag"
-                    self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query)
                 elif self._is_identity_question(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
@@ -599,6 +633,10 @@ class UnifiedAgent:
         resp.short_term_count = self.stm.count()
         resp.long_term_count = len(self.ltm.items)
         resp.preferences = self._profile_preferences()
+        if hasattr(self, "_last_conversation_summary"):
+            summary = getattr(self, "_last_conversation_summary", ConversationSummary())
+            resp.conversation_summary = summary.text
+            resp.conversation_compressed = bool(summary.text)
         return resp
 
     def route(self, user_input: str, use_rag: bool = False) -> str:
@@ -1066,6 +1104,7 @@ class UnifiedAgent:
             assembler = build_default_assembler(
                 preference_provider=lambda _user_id: preferences,
                 recall_fn=lambda text, top_k: request_ltm.recall_lexical(text, top_k),
+                recall_filter_fn=lambda text, **kwargs: self._recall_long_term_filtered(request_ltm, text, **kwargs),
                 tool_provider=lambda: self.tool_executor._tool_map,
                 planner_provider=lambda: planner_snapshot,
                 task_mem=self._current_task_mem(),
@@ -1076,10 +1115,20 @@ class UnifiedAgent:
                 text=query,
                 mode=mode,
                 task_id=task_id,
-                user_id=getattr(self, "user_id", "default_user"),
+                user_id=getattr(local, "user_id", "default_user") if local is not None else getattr(self, "user_id", "default_user"),
             )
         ).render()
         return rendered or self._build_memory_system_prefix(query)
+
+    def _recall_long_term_filtered(self, ltm: Any, text: str, **kwargs) -> List[Any]:
+        if hasattr(ltm, "recall_filtered"):
+            return list(ltm.recall_filtered(text, **kwargs))
+        top_k = int(kwargs.get("top_k") or self.cfg.long_term_top_k)
+        if hasattr(ltm, "recall_lexical"):
+            return list(ltm.recall_lexical(text, top_k))
+        if hasattr(ltm, "recall"):
+            return list(ltm.recall(text, top_k))
+        return []
 
     def _profile_preferences(self) -> Dict[str, str]:
         return self._public_preferences(self.preference.get_all())
@@ -1175,13 +1224,41 @@ class UnifiedAgent:
         )
 
     def _build_history_messages(self, query: str) -> List[Message]:
-        msgs = [Message(role=m["role"], content=m["content"]) for m in self.stm.get()]
-        if not msgs or msgs[-1].content != query:
-            msgs.append(Message(role="user", content=query))
-        return msgs
+        raw = list(self.stm.get())
+        if not raw or raw[-1].get("content") != query:
+            raw.append({"role": "user", "content": query})
+        compressor = self._current_conversation_compressor()
+        compressed = compressor.compress(raw)
+        self._last_conversation_summary = compressed.summary
+        return [Message(role=m["role"], content=m["content"]) for m in compressed.messages]
+
+    def _current_conversation_compressor(self) -> ConversationCompressor:
+        local = getattr(self, "_request_local", None)
+        compressor = getattr(local, "conversation_compressor", None) if local is not None else None
+        return compressor or getattr(self, "conversation_compressor", None) or self._new_conversation_compressor()
+
+    def _new_conversation_compressor(self) -> ConversationCompressor:
+        cfg = getattr(self, "cfg", None)
+        configured_trigger = int(getattr(cfg, "conversation_summary_trigger_messages", 12))
+        short_term_messages = int(getattr(cfg, "short_term_max_turns", 5)) * 2 if cfg is not None else 10
+        effective_trigger = min(configured_trigger, max(4, short_term_messages - 2))
+        return ConversationCompressor(
+            enabled=bool(getattr(cfg, "conversation_summary_enabled", True)),
+            trigger_messages=effective_trigger,
+            keep_recent_messages=int(getattr(cfg, "conversation_summary_keep_recent_messages", 6)),
+            max_summary_chars=int(getattr(cfg, "conversation_summary_max_chars", 900)),
+        )
 
     def _chat_response(self, mem_prefix: str, hist_msgs: List[Message]) -> str:
-        system_prompt = self._identity_system_prompt() + "\n\n你是一个简洁的AI助手。结合你掌握的用户信息，使回答更个性化。"
+        system_prompt = (
+            self._identity_system_prompt()
+            + "\n\n你是一个简洁的AI助手。未进入知识库模式时，直接发挥通用模型能力回答；"
+            "不要因为没有知识库上下文就拒答。默认用 2-5 句或 3-5 个要点回答，"
+            "普通技术概念题控制在 150 字以内；不要写长标题、目录式分节、冗长铺垫或不必要的代码块；"
+            "只有用户明确要求详细解释、教程、方案或代码时才展开。"
+            "当用户只是让你记住、确认、铺垫上下文或发送测试消息时，只做简短确认，不要主动扩展分析。"
+            "结合你掌握的用户信息，使回答更个性化。"
+        )
         if mem_prefix:
             system_prompt = mem_prefix + "\n\n" + system_prompt
         callback = self._current_token_callback()
@@ -1192,8 +1269,65 @@ class UnifiedAgent:
                     break
                 chunks.append(chunk)
                 callback(chunk)
-            return "".join(chunks) or "[已中断]"
-        return self.llm.chat(hist_msgs, system_prompt=system_prompt)
+            return self._compact_chat_answer("".join(chunks) or "[已中断]", hist_msgs)
+        return self._compact_chat_answer(self.llm.chat(hist_msgs, system_prompt=system_prompt), hist_msgs)
+
+    def _compact_chat_answer(self, answer: str, hist_msgs: List[Message]) -> str:
+        text = str(answer or "").strip()
+        if not text:
+            return text
+        if self._should_keep_full_answer(hist_msgs, text):
+            return text
+        if len(text) <= 260 and text.count("\n") <= 6:
+            return text
+        query = hist_msgs[-1].content if hist_msgs else ""
+        prompt = f"""请把下面回答压缩成简洁自然的最终答复。
+
+用户问题：{query}
+
+原回答：
+{text}
+
+要求：
+- 普通技术概念题控制在 150 字以内
+- 保留关键事实
+- 不要长标题、目录式分节、寒暄或额外解释
+- 如果原回答包含代码命令，必须保留核心命令
+"""
+        try:
+            compact = self.llm.chat(
+                [Message(role="user", content=prompt)],
+                system_prompt="你是回答压缩器，只输出压缩后的最终回答。",
+            ).strip()
+            if compact and len(compact) < len(text):
+                return compact
+        except Exception as e:
+            logger.warning("普通回答压缩失败: %s", e)
+        return self._hard_trim_answer(text)
+
+    def _should_keep_full_answer(self, hist_msgs: List[Message], answer: str) -> bool:
+        query = hist_msgs[-1].content if hist_msgs else ""
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        detail_markers = (
+            "详细",
+            "展开",
+            "教程",
+            "完整",
+            "步骤",
+            "方案",
+            "代码",
+            "示例",
+            "为什么",
+            "分析",
+            "对比",
+        )
+        return any(marker in compact for marker in detail_markers)
+
+    def _hard_trim_answer(self, text: str, limit: int = 260) -> str:
+        stripped = re.sub(r"\n{3,}", "\n\n", str(text or "").strip())
+        if len(stripped) <= limit:
+            return stripped
+        return stripped[: max(0, limit - 1)].rstrip() + "…"
 
     def _identity_system_prompt(self) -> str:
         provider = getattr(self.cfg, "llm_provider", "") or "unknown"
@@ -1256,13 +1390,18 @@ class UnifiedAgent:
         )
 
     def _need_react(self, query: str) -> bool:
-        q = query.lower()
+        if self._should_write_memory(query):
+            return False
         seen = set()
-        for trigger, tool_name in _TOOL_TRIGGERS:
-            if trigger in q:
+        tool_map = getattr(getattr(self, "tool_executor", None), "_tool_map", {})
+        for tool_name in ("get_time", "get_weather", "search_web", "rag_search", "exec_command"):
+            if tool_name in tool_map and self._is_direct_tool_intent(tool_name, query):
                 seen.add(tool_name)
+        doc_tool = self._detect_document_tool(query, tool_map)
+        if doc_tool:
+            seen.add(doc_tool)
         # 命中两类及以上工具或显式包含"总结/汇总"等汇总语义时进 ReAct
-        return len(seen) >= 2 or any(k in q for k in ["总结", "汇总", "分析"]) and seen
+        return len(seen) >= 2 or any(k in query.lower() for k in ["总结", "汇总", "分析"]) and seen
 
     def _need_react_from_tools(self, tools_map: Dict[str, Tool]) -> bool:
         return len(tools_map) > 1
@@ -1367,7 +1506,7 @@ class UnifiedAgent:
         if runtime:
             runtime.step(name=f"调用工具 {tool_name}", tool=tool_name)
         if result.success:
-            answer = result.content
+            answer = self._format_tool_answer(tool_name, result.content)
         elif result.error_code in {"policy_blocked", "confirmation_required"} and result.content:
             answer = result.content
         else:
@@ -1386,6 +1525,39 @@ class UnifiedAgent:
         }
         return answer, tool_call
 
+    def _format_tool_answer(self, tool_name: str, content: str) -> str:
+        if tool_name == "list_documents":
+            try:
+                data = json.loads(content or "{}")
+            except Exception:
+                return content
+            docs = data.get("documents") or []
+            if not docs:
+                return "当前没有可用文档。"
+            lines = [f"找到 {len(docs)} 个文档："]
+            for idx, doc in enumerate(docs[:10], 1):
+                title = str(doc.get("title") or doc.get("doc_id") or doc.get("id") or "Untitled")
+                doc_id = str(doc.get("doc_id") or doc.get("id") or doc.get("doc_hash") or "")
+                chunks = doc.get("chunk_count")
+                suffix = f" · {chunks} 个切片" if chunks is not None else ""
+                lines.append(f"{idx}. {title}{suffix}" + (f" · id={doc_id}" if doc_id else ""))
+            if len(docs) > 10:
+                lines.append(f"还有 {len(docs) - 10} 个未显示。")
+            return "\n".join(lines)
+        if tool_name == "read_document":
+            try:
+                data = json.loads(content or "{}")
+            except Exception:
+                return content
+            if not data.get("success"):
+                return str(data.get("error") or "未找到文档")
+            title = str(data.get("title") or data.get("document_id") or "Document")
+            body = str(data.get("content") or "").strip()
+            if len(body) > 1200:
+                body = body[:1200].rstrip() + "\n..."
+            return f"{title}\n\n{body}" if body else f"{title}\n\n文档内容为空。"
+        return content
+
     def _run_tool_from_set(self, query: str, tools_map: Dict[str, Tool], mem_prefix: str, hist_msgs: List[Message]):
         tool_name = self._detect_tool(query, tools_map)
         if not tool_name:
@@ -1393,15 +1565,38 @@ class UnifiedAgent:
         return self._execute_tool(tool_name, query)
 
     def _detect_tool(self, query: str, tools_map: Dict[str, Tool]) -> Optional[str]:
-        q = query.lower()
         if "get_time" in tools_map and self._is_direct_time_question(query):
             return "get_time"
+        if "get_weather" in tools_map and self._is_direct_weather_question(query):
+            return "get_weather"
+        if "search_web" in tools_map and self._is_direct_web_search_request(query):
+            return "search_web"
+        if "rag_search" in tools_map and self._is_direct_rag_search_request(query):
+            return "rag_search"
+        if "exec_command" in tools_map and self._is_direct_exec_request(query):
+            return "exec_command"
+        doc_tool = self._detect_document_tool(query, tools_map)
+        if doc_tool:
+            return doc_tool
+        return None
+
+    def _detect_document_tool(self, query: str, tools_map: Dict[str, Tool]) -> Optional[str]:
+        q = query.lower()
         for trigger, tool_name in _TOOL_TRIGGERS:
-            if tool_name == "get_time":
+            if tool_name not in _DOCUMENT_TOOL_NAMES:
                 continue
             if trigger in q and tool_name in tools_map:
                 return tool_name
         return None
+
+    def _is_direct_tool_intent(self, tool_name: str, query: str) -> bool:
+        return {
+            "get_time": self._is_direct_time_question,
+            "get_weather": self._is_direct_weather_question,
+            "search_web": self._is_direct_web_search_request,
+            "rag_search": self._is_direct_rag_search_request,
+            "exec_command": self._is_direct_exec_request,
+        }.get(tool_name, lambda _query: False)(query)
 
     def _is_direct_time_question(self, query: str) -> bool:
         compact = re.sub(r"\s+", "", (query or "").strip().lower())
@@ -1436,6 +1631,61 @@ class UnifiedAgent:
             )
         )
 
+    def _is_direct_weather_question(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", (query or "").strip().lower())
+        if not compact or not any(marker in compact for marker in ("天气", "温度")):
+            return False
+        meta_markers = ("知识库", "开关", "客户端", "路由", "工具", "应该", "处理", "问题", "场景", "体验")
+        if any(marker in compact for marker in meta_markers):
+            return False
+        return True
+
+    def _is_direct_web_search_request(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", (query or "").strip().lower())
+        if not compact:
+            return False
+        markers = (
+            "联网搜索",
+            "网上搜索",
+            "网页搜索",
+            "搜索一下",
+            "帮我搜索",
+            "查一下最新",
+            "查找最新",
+            "最新消息",
+            "最新新闻",
+        )
+        return any(marker in compact for marker in markers)
+
+    def _is_direct_rag_search_request(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", (query or "").strip().lower())
+        if not compact:
+            return False
+        markers = (
+            "rag_search",
+            "检索知识库",
+            "搜索知识库",
+            "查知识库",
+            "从知识库检索",
+            "用知识库搜索",
+        )
+        return any(marker in compact for marker in markers)
+
+    def _is_direct_exec_request(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", (query or "").strip().lower())
+        return any(
+            marker in compact
+            for marker in (
+                "执行命令",
+                "运行命令",
+                "终端命令",
+                "exec",
+                "在终端里运行",
+                "帮我跑",
+                "跑一下",
+            )
+        )
+
     # ── Subagents ──────────────────────────────────────────────────────────
 
     def _run_subagents(self, query: str, task_id: str) -> tuple[str, List[ReActStep]]:
@@ -1466,7 +1716,7 @@ class UnifiedAgent:
 
         if runtime:
             runtime.set_phase(RuntimePhase.GENERATING)
-        final = self._format_subagent_answer(query, upstream)
+        final = self._polish_subagent_answer(query, upstream)
         steps.append(ReActStep(type=StepType.FINAL_ANSWER, content=final))
         return final, steps
 
@@ -1482,6 +1732,39 @@ class UnifiedAgent:
         if review:
             lines.append(review)
         return "\n\n".join(lines)
+
+    def _polish_subagent_answer(self, query: str, upstream: Dict[str, str]) -> str:
+        raw = self._format_subagent_answer(query, upstream)
+        prompt = f"""请把下面多智能体内部结果整理成面向用户的最终回答。
+
+用户问题：{query}
+
+内部结果：
+{raw}
+
+要求：
+- 不要输出“多智能体结果/研究摘要/答复草稿/审查”等内部标签
+- 直接给结论和必要依据
+- 默认 3-5 个要点以内
+- 如果证据不足，明确说限制，但不要冗长
+"""
+        try:
+            polished = self.llm.chat(
+                [Message(role="user", content=prompt)],
+                system_prompt="你是最终答复整理器，只输出用户可读的最终回答。",
+            ).strip()
+            if polished:
+                return self._hard_trim_subagent_answer(polished)
+        except Exception as e:
+            logger.warning("多智能体结果润色失败: %s", e)
+        return self._hard_trim_subagent_answer(raw)
+
+    def _hard_trim_subagent_answer(self, text: str, limit: int = 900) -> str:
+        cleaned = re.sub(r"(?m)^\s*(多智能体结果|研究摘要|答复草稿|审查)\s*[:：]\s*", "", str(text or "")).strip()
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+        if len(cleaned) <= limit:
+            return cleaned
+        return cleaned[: max(0, limit - 1)].rstrip() + "…"
 
     # ── ReAct ───────────────────────────────────────────────────────────────
 

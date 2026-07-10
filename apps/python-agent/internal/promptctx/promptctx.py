@@ -279,8 +279,13 @@ class ProfileSource:
 
 
 class RecallSource:
-    def __init__(self, recall_fn: Callable[[str, int], Iterable[Any]]):
+    def __init__(
+        self,
+        recall_fn: Callable[[str, int], Iterable[Any]],
+        recall_filter_fn: Optional[Callable[..., Iterable[Any]]] = None,
+    ):
         self.recall_fn = recall_fn
+        self.recall_filter_fn = recall_filter_fn
 
     def source_id(self) -> str:
         return "recall"
@@ -290,12 +295,29 @@ class RecallSource:
 
     def fetch(self, slot: Slot, query: ContextQuery) -> List[ContextItem]:
         top_k = slot.filter.top_k or 3
-        recalled = self.recall_fn(query.text, top_k) if self.recall_fn else []
+        if self.recall_filter_fn:
+            recalled = self.recall_filter_fn(
+                query.text,
+                top_k=top_k,
+                categories=slot.filter.categories,
+                require_tags=slot.filter.require_tags,
+                min_score=slot.filter.min_score,
+                max_age_hours=slot.filter.max_age_hours,
+            )
+        else:
+            recalled = self.recall_fn(query.text, top_k) if self.recall_fn else []
         items: List[ContextItem] = []
         for item in recalled:
             text = getattr(item, "content", str(item))
             score = float(getattr(item, "importance", 0.5))
-            items.append(ContextItem(text=text, score=score, source=self.source_id()))
+            meta = {
+                "category": str(getattr(item, "category", "") or ""),
+                "slot_hint": str(getattr(item, "slot_hint", "") or ""),
+            }
+            tags = getattr(item, "tags", []) or []
+            if tags:
+                meta["tags"] = ",".join(str(tag) for tag in tags)
+            items.append(ContextItem(text=text, score=score, source=self.source_id(), meta=meta))
         return items
 
 
@@ -433,11 +455,12 @@ def build_default_assembler(
     planner_provider: Callable[[], Optional[PlannerSnapshot]],
     task_mem: TaskMemBuffer,
     tool_tracker: ToolStateTracker,
+    recall_filter_fn: Optional[Callable[..., Iterable[Any]]] = None,
 ) -> ContextAssembler:
     registry = SourceRegistry()
     registry.register(ConstraintsSource())
     registry.register(ProfileSource(preference_provider))
-    registry.register(RecallSource(recall_fn))
+    registry.register(RecallSource(recall_fn, recall_filter_fn=recall_filter_fn))
     registry.register(PlannerSource(planner_provider))
     registry.register(TaskMemSource(task_mem))
     registry.register(ToolStateSource(tool_provider, tool_tracker))

@@ -4,7 +4,7 @@ import logging
 import math
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from config.config import APIConfig
@@ -19,6 +19,11 @@ class Item:
     importance: float = 0.5
     embedding: Optional[List[float]] = None
     id: int = 0
+    category: str = "general"
+    tags: List[str] = field(default_factory=list)
+    slot_hint: str = ""
+    created_at: Any = None
+    last_accessed: Any = None
     superseded: bool = False
     supersedes: Optional[List[int]] = None
     quarantined: bool = False
@@ -100,6 +105,11 @@ class LongTerm:
                 content=r.content,
                 importance=r.importance,
                 embedding=r.embedding,
+                category=str(getattr(r, "category", "general") or "general"),
+                tags=list(getattr(r, "tags", []) or []),
+                slot_hint=str(getattr(r, "slot_hint", "") or ""),
+                created_at=getattr(r, "created_at", None),
+                last_accessed=getattr(r, "last_accessed", None),
                 superseded=bool(getattr(r, "superseded", False)),
                 supersedes=list(getattr(r, "supersedes", []) or []),
                 quarantined=bool(getattr(r, "quarantined", False)),
@@ -109,7 +119,18 @@ class LongTerm:
         ]
         logger.info("✅ 从存储恢复了用户 %s 的 %d 条长期记忆", self.user_id, len(self.items))
 
-    def add(self, content: str, importance: float = 0.5):
+    def add(
+        self,
+        content: str,
+        importance: float = 0.5,
+        category: str = "",
+        tags: Optional[List[str]] = None,
+        slot_hint: str = "",
+    ):
+        meta = classify_memory_metadata(content, category=category, tags=tags, slot_hint=slot_hint)
+        category = meta["category"]
+        tags = meta["tags"]
+        slot_hint = meta["slot_hint"]
         embedding = None
         if self._embedding_enabled() and self._embed_fn:
             try:
@@ -121,10 +142,30 @@ class LongTerm:
         old_ids = self._conflicting_item_ids(content)
         saved_id = -1
         try:
-            saved_id = self.inf.save_long_term_item(content, importance, emb_json, self.user_id)
+            saved_id = self.inf.save_long_term_item(
+                content,
+                importance,
+                emb_json,
+                self.user_id,
+                category,
+                tags,
+                slot_hint,
+            )
         except TypeError:
-            saved_id = self.inf.save_long_term_item(content, importance, emb_json)
-        item = Item(content=content, importance=importance, embedding=embedding, id=saved_id if saved_id and saved_id > 0 else 0, supersedes=list(old_ids))
+            try:
+                saved_id = self.inf.save_long_term_item(content, importance, emb_json, self.user_id)
+            except TypeError:
+                saved_id = self.inf.save_long_term_item(content, importance, emb_json)
+        item = Item(
+            content=content,
+            importance=importance,
+            embedding=embedding,
+            id=saved_id if saved_id and saved_id > 0 else 0,
+            category=category,
+            tags=list(tags or []),
+            slot_hint=slot_hint,
+            supersedes=list(old_ids),
+        )
         self.items.append(item)
         self._items_since_last += 1
         if old_ids:
@@ -168,8 +209,40 @@ class LongTerm:
         scored.sort(key=lambda x: x[1], reverse=True)
         return [item for item, score in scored[:top_k] if score >= 0.4]
 
+    def recall_filtered(
+        self,
+        query: str,
+        top_k: int = 3,
+        categories: Optional[List[str]] = None,
+        require_tags: Optional[List[str]] = None,
+        min_score: float = 0.0,
+        max_age_hours: int = 0,
+    ) -> List[Item]:
+        """Recall memory with Go-style category/tag/age filters."""
+        if not self.items:
+            return []
+        scored = self._rank_items(query)
+        if not scored:
+            scored = [(item, float(getattr(item, "importance", 0.5) or 0.5)) for item in self.items]
+        result: List[Item] = []
+        for item, score in scored:
+            if getattr(item, "superseded", False) or getattr(item, "quarantined", False):
+                continue
+            if not _matches_memory_filter(item, categories, require_tags, max_age_hours):
+                continue
+            if min_score > 0 and score < min_score:
+                continue
+            result.append(item)
+            if top_k > 0 and len(result) >= top_k:
+                break
+        return result
+
     def recall_lexical(self, query: str, top_k: int = 3) -> List[Item]:
         """Recall long-term memory without calling embedding APIs."""
+        scored = self._rank_items(query, lexical_only=True)
+        return [item for item, score in scored[:top_k] if score >= 0.25]
+
+    def _rank_items(self, query: str, lexical_only: bool = False) -> List[tuple]:
         query_tokens = set(_tokenize_zh(query or ""))
         if not query_tokens:
             return []
@@ -187,7 +260,7 @@ class LongTerm:
             score = score * 0.7 + float(item.importance or 0.5) * 0.3
             scored.append((item, score))
         scored.sort(key=lambda x: x[1], reverse=True)
-        return [item for item, score in scored[:top_k] if score >= 0.25]
+        return scored
 
     def _embedding_enabled(self) -> bool:
         return bool(getattr(self.cfg, "memory_embedding_enabled", False))
@@ -347,6 +420,58 @@ def _memory_fact_signature(content: str) -> tuple[str, str]:
     if match:
         return "preference:like", "NOT:" + match.group(1)
     return "", ""
+
+
+def classify_memory_metadata(
+    content: str,
+    *,
+    category: str = "",
+    tags: Optional[List[str]] = None,
+    slot_hint: str = "",
+) -> Dict[str, Any]:
+    """Small deterministic classifier for Go-style memory metadata."""
+    supplied_tags = [str(tag).strip() for tag in (tags or []) if str(tag).strip()]
+    if category:
+        return {"category": str(category), "tags": supplied_tags, "slot_hint": str(slot_hint or "")}
+    text = str(content or "")
+    compact = re.sub(r"\s+", "", text)
+    lower = text.lower()
+    if re.search(r"(?:我叫|我的名字是|姓名[:：=]?)", compact):
+        return {"category": "identity", "tags": sorted(set(supplied_tags + ["identity"])), "slot_hint": slot_hint or "profile"}
+    if re.search(r"(?:喜欢|偏好|习惯|以后|不喜欢|讨厌)", compact):
+        return {"category": "preference", "tags": sorted(set(supplied_tags + ["preference"])), "slot_hint": slot_hint or "profile"}
+    if any(marker in lower for marker in ("error", "exception", "failed", "timeout", "traceback")) or any(
+        marker in compact for marker in ("失败", "报错", "超时", "异常")
+    ):
+        return {"category": "tool_failure", "tags": sorted(set(supplied_tags + ["failure"])), "slot_hint": slot_hint or "tool_state"}
+    return {"category": "general", "tags": supplied_tags, "slot_hint": slot_hint or "recall_memory"}
+
+
+def _matches_memory_filter(
+    item: Item,
+    categories: Optional[List[str]] = None,
+    require_tags: Optional[List[str]] = None,
+    max_age_hours: int = 0,
+) -> bool:
+    categories = [str(category) for category in (categories or []) if str(category)]
+    if categories and str(getattr(item, "category", "general") or "general") not in categories:
+        return False
+    required = {str(tag) for tag in (require_tags or []) if str(tag)}
+    item_tags = {str(tag) for tag in (getattr(item, "tags", []) or []) if str(tag)}
+    if required and not required.issubset(item_tags):
+        return False
+    if max_age_hours and getattr(item, "created_at", None):
+        created_at = getattr(item, "created_at", None)
+        try:
+            if hasattr(created_at, "timestamp"):
+                age_seconds = time.time() - float(created_at.timestamp())
+            else:
+                age_seconds = time.time() - float(created_at)
+            if age_seconds > max(0, int(max_age_hours)) * 3600:
+                return False
+        except Exception:
+            return True
+    return True
 
 
 class Preference:

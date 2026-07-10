@@ -136,6 +136,7 @@ class RAGQueryRequest(BaseModel):
     top_k: int = Field(default=0, ge=0, le=50)
     disable_rerank: bool = False
     candidate_top_k: int = Field(default=0, ge=0, le=300)
+    user_id: str = "default_user"
 
 
 class DocumentDeleteRequest(BaseModel):
@@ -228,6 +229,8 @@ def _response_to_dict(resp: Response) -> Dict[str, Any]:
         "short_term_count": resp.short_term_count,
         "long_term_count": resp.long_term_count,
         "preferences": resp.preferences,
+        "conversation_summary": resp.conversation_summary,
+        "conversation_compressed": resp.conversation_compressed,
         "interrupted": resp.interrupted,
         "success": resp.success,
     }
@@ -845,16 +848,32 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         data["version_id"] = req.version_id or "rag_chunks"
         return data
 
+    def _rag_retrieve_request(req: RAGQueryRequest):
+        try:
+            agent._activate_light_request_context(req.user_id)
+            return agent.rag_retrieve_with_diagnostics(
+                req.question,
+                req.top_k,
+                req.disable_rerank,
+                req.candidate_top_k,
+            )
+        finally:
+            agent._release_request_runtime()
+
+    def _rag_answer_request(req: RAGQueryRequest):
+        try:
+            agent._activate_light_request_context(req.user_id)
+            return agent.rag_query_with_diagnostics(req.question)
+        finally:
+            agent._release_request_runtime()
+
     @app.post("/api/rag/query")
     async def rag_query(req: RAGQueryRequest):
         try:
             if req.retrieve_only:
                 results, context, diagnostics = await asyncio.to_thread(
-                    agent.rag_retrieve_with_diagnostics,
-                    req.question,
-                    req.top_k,
-                    req.disable_rerank,
-                    req.candidate_top_k,
+                    _rag_retrieve_request,
+                    req,
                 )
                 return {
                     "answer": "",
@@ -863,7 +882,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                     "diagnostics": diagnostics,
                     "success": True,
                 }
-            answer, results, diagnostics = await asyncio.to_thread(agent.rag_query_with_diagnostics, req.question)
+            answer, results, diagnostics = await asyncio.to_thread(_rag_answer_request, req)
             return {
                 "answer": answer,
                 "results": _rag_results_payload(results),

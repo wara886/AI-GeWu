@@ -114,6 +114,11 @@ memory:
   short_term_max_turns: 5
   long_term_top_k: 3
   embedding_enabled: false
+  conversation_summary:
+    enabled: true
+    trigger_messages: 12
+    keep_recent_messages: 6
+    max_chars: 900
 
 harness:
   max_retries: 3

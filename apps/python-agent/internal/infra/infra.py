@@ -462,6 +462,11 @@ class LongTermRow:
     content: str
     importance: float
     embedding: Optional[List[float]] = None
+    category: str = "general"
+    tags: Optional[List[str]] = None
+    slot_hint: str = ""
+    created_at: Any = None
+    last_accessed: Any = None
     superseded: bool = False
     supersedes: Optional[List[int]] = None
     quarantined: bool = False
@@ -479,6 +484,7 @@ class Infrastructure:
         self._kafka_producer = None
         self._milvus = None
         self._neo4j = None
+        self._long_term_tags_udt = ""
 
         self._connect_postgres()
         self._connect_es()
@@ -502,6 +508,7 @@ class Infrastructure:
                 cur.execute("SELECT 1")
             self.ready.postgresql = "connected"
             self._init_pg_schema()
+            self._detect_pg_column_types()
             logger.info("✅ PostgreSQL 已连接: %s", self.cfg.pg_dsn())
         except Exception as e:
             logger.warning("⚠️  PostgreSQL 连接失败: %s", e)
@@ -583,8 +590,13 @@ class Infrastructure:
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS supersedes JSONB",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS quarantined BOOLEAN NOT NULL DEFAULT FALSE",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS quarantine_reason TEXT",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'general'",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS tags JSONB",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS slot_hint TEXT",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS last_accessed TIMESTAMP",
             "CREATE INDEX IF NOT EXISTS chat_history_user_created_idx ON chat_history (user_id, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_id_idx ON long_term_memory (user_id, id)",
+            "CREATE INDEX IF NOT EXISTS long_term_memory_user_category_idx ON long_term_memory (user_id, category, id)",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS external_chunk_id TEXT",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS doc_id TEXT",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS title TEXT",
@@ -620,6 +632,22 @@ class Infrastructure:
                         pass
                     logger.warning("⚠️  PG rag_chunks 扩展字段初始化失败: %s", e)
         logger.info("✅ PostgreSQL 表结构已初始化")
+
+    def _detect_pg_column_types(self):
+        if not self._pg:
+            return
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT udt_name
+                       FROM information_schema.columns
+                       WHERE table_name = 'long_term_memory' AND column_name = 'tags'
+                       LIMIT 1"""
+                )
+                row = cur.fetchone()
+                self._long_term_tags_udt = str(row[0] or "") if row else ""
+        except Exception as e:
+            logger.warning("⚠️  PG 字段类型检测失败: %s", e)
 
     def create_user(self, username: str, password_hash: str) -> dict:
         if not self._pg:
@@ -776,21 +804,39 @@ class Infrastructure:
         importance: float,
         embedding_json: str,
         user_id: str = "default_user",
+        category: str = "general",
+        tags: Optional[List[str]] = None,
+        slot_hint: str = "",
     ) -> int:
         if not self._pg:
             return -1
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
-                    """INSERT INTO long_term_memory (user_id, content, importance, embedding)
-                       VALUES (%s, %s, %s, %s) RETURNING id""",
-                    (user_id or "default_user", content, importance, embedding_json),
+                    """INSERT INTO long_term_memory
+                          (user_id, content, importance, embedding, category, tags, slot_hint)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                    (
+                        user_id or "default_user",
+                        content,
+                        importance,
+                        embedding_json,
+                        category or "general",
+                        self._serialize_long_term_tags(tags or []),
+                        slot_hint or "",
+                    ),
                 )
                 row = cur.fetchone()
                 return row[0] if row else -1
         except Exception as e:
             logger.warning("⚠️  长期记忆保存失败: %s", e)
             return -1
+
+    def _serialize_long_term_tags(self, tags: List[str]):
+        values = [str(tag) for tag in (tags or []) if str(tag)]
+        if self._long_term_tags_udt == "_text":
+            return values
+        return json.dumps(values, ensure_ascii=False)
 
     def load_long_term_items(self, user_id: str = "default_user") -> List[LongTermRow]:
         if not self._pg:
@@ -799,6 +845,11 @@ class Infrastructure:
             with self._pg.cursor() as cur:
                 cur.execute(
                     """SELECT id, content, importance, embedding,
+                              COALESCE(category, 'general') AS category,
+                              COALESCE(to_jsonb(tags), '[]'::jsonb) AS tags,
+                              COALESCE(slot_hint, '') AS slot_hint,
+                              created_at,
+                              last_accessed,
                               COALESCE(superseded, FALSE) AS superseded,
                               COALESCE(supersedes, '[]'::jsonb) AS supersedes,
                               COALESCE(quarantined, FALSE) AS quarantined,
@@ -811,7 +862,21 @@ class Infrastructure:
                     (user_id or "default_user",),
                 )
                 rows = []
-                for rid, content, importance, emb_json, superseded, supersedes, quarantined, quarantine_reason in cur.fetchall():
+                for (
+                    rid,
+                    content,
+                    importance,
+                    emb_json,
+                    category,
+                    tags,
+                    slot_hint,
+                    created_at,
+                    last_accessed,
+                    superseded,
+                    supersedes,
+                    quarantined,
+                    quarantine_reason,
+                ) in cur.fetchall():
                     emb = None
                     if emb_json:
                         try:
@@ -823,6 +888,11 @@ class Infrastructure:
                         content=content,
                         importance=importance,
                         embedding=emb,
+                        category=str(category or "general"),
+                        tags=list(tags or []),
+                        slot_hint=str(slot_hint or ""),
+                        created_at=created_at,
+                        last_accessed=last_accessed,
                         superseded=bool(superseded),
                         supersedes=list(supersedes or []),
                         quarantined=bool(quarantined),

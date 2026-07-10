@@ -179,6 +179,10 @@ class APIConfig:
         self.memory_consolidation_decay_rate = 0.995
         self.memory_consolidation_min_import = 0.3
         self.memory_consolidation_trigger = 5
+        self.conversation_summary_enabled = True
+        self.conversation_summary_trigger_messages = 12
+        self.conversation_summary_keep_recent_messages = 6
+        self.conversation_summary_max_chars = 900
 
         # Harness / runtime
         self.max_retries = 3
@@ -374,6 +378,11 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.memory_consolidation_decay_rate = cons.get("decay_rate", 0.995)
         c.memory_consolidation_min_import = cons.get("min_importance", 0.3)
         c.memory_consolidation_trigger = cons.get("trigger_interval", 5)
+        summary = memory.get("conversation_summary", {})
+        c.conversation_summary_enabled = bool(summary.get("enabled", True))
+        c.conversation_summary_trigger_messages = summary.get("trigger_messages", 12)
+        c.conversation_summary_keep_recent_messages = summary.get("keep_recent_messages", 6)
+        c.conversation_summary_max_chars = summary.get("max_chars", 900)
 
     if harness := data.get("harness"):
         c.max_retries = harness.get("max_retries", 3)
@@ -684,6 +693,12 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.memory_consolidation_min_import = 0.3
     if c.memory_consolidation_trigger <= 0:
         c.memory_consolidation_trigger = 5
+    if c.conversation_summary_trigger_messages <= 0:
+        c.conversation_summary_trigger_messages = 12
+    if c.conversation_summary_keep_recent_messages <= 0:
+        c.conversation_summary_keep_recent_messages = 6
+    if c.conversation_summary_max_chars <= 0:
+        c.conversation_summary_max_chars = 900
     c.llm_provider = (c.llm_provider or "").strip()
     if not c.llm_provider:
         llm_url = (c.llm_api_url or "").lower()

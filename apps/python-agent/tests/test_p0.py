@@ -352,6 +352,44 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(inf.loaded_user, "alice")
         self.assertEqual(inf.saved[3], "alice")
 
+    def test_long_term_memory_persists_and_filters_go_style_metadata(self):
+        from internal.memory.memory import LongTerm
+
+        class FakeInfra:
+            def __init__(self):
+                self.next_id = 1
+                self.saved = []
+
+            def save_long_term_item(
+                self,
+                content,
+                importance,
+                embedding_json,
+                user_id="default_user",
+                category="general",
+                tags=None,
+                slot_hint="",
+            ):
+                self.saved.append((content, importance, embedding_json, user_id, category, list(tags or []), slot_hint))
+                saved_id = self.next_id
+                self.next_id += 1
+                return saved_id
+
+        inf = FakeInfra()
+        memory = LongTerm(SimpleNamespace(memory_embedding_enabled=False), inf, user_id="alice")
+        memory.add("请记住：我叫元典")
+        memory.add("请记住：Docker 命令失败 timeout", category="tool_failure", tags=["docker"], slot_hint="tool_state")
+
+        profile_items = memory.recall_filtered("我叫什么", top_k=5, categories=["identity", "preference"])
+        failure_items = memory.recall_filtered("Docker timeout", top_k=5, categories=["tool_failure"], require_tags=["docker"])
+
+        self.assertEqual(inf.saved[0][3], "alice")
+        self.assertEqual(inf.saved[0][4], "identity")
+        self.assertEqual(inf.saved[0][6], "profile")
+        self.assertEqual(inf.saved[1][4], "tool_failure")
+        self.assertEqual(profile_items[0].category, "identity")
+        self.assertEqual(failure_items[0].slot_hint, "tool_state")
+
     def test_long_term_memory_marks_conflicting_identity_as_superseded(self):
         from internal.memory.memory import LongTerm
 
@@ -2145,6 +2183,237 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(cancelled, 0)
         self.assertFalse(event.is_set())
+        self.assertFalse(agent._cancel_event.is_set())
+
+    def test_cancel_without_active_task_does_not_poison_future_requests(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_lock = threading.RLock()
+        agent._cancel_event = threading.Event()
+        agent._active_cancel_events = {}
+        agent._active_task_users = {}
+
+        cancelled = agent.cancel(user_id="idle-user")
+
+        self.assertEqual(cancelled, 0)
+        self.assertFalse(agent._cancel_event.is_set())
+
+    def test_light_rag_request_context_uses_fresh_cancel_event(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._request_local = threading.local()
+        agent._default_user_id = "default_user"
+        agent._default_stm = SimpleNamespace()
+        agent._default_ltm = SimpleNamespace()
+        agent._default_preference = SimpleNamespace()
+        agent._profiles = {
+            "default_user": {
+                "stm": agent._default_stm,
+                "ltm": agent._default_ltm,
+                "preference": agent._default_preference,
+            }
+        }
+        agent._profile_lock = threading.RLock()
+        agent._cancel_event = threading.Event()
+        agent._cancel_event.set()
+
+        agent._activate_light_request_context("default_user")
+
+        self.assertFalse(agent._current_cancel_event().is_set())
+        agent._release_request_runtime()
+
+    def test_implicit_chat_does_not_force_rag(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeRag:
+            loaded = True
+
+            def __init__(self):
+                self.called = False
+
+            def query(self, question):
+                self.called = True
+                return "RAG answer", []
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = threading.Event()
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = FakeRag()
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat answer"
+
+        resp = agent.process_with_options(
+            "你好，用一句话介绍你自己",
+            ChatOptions(use_rag=False, selected_tools=[], explicit=False),
+        )
+
+        self.assertEqual(resp.mode, "chat")
+        self.assertEqual(resp.answer, "chat answer")
+        self.assertFalse(agent.rag.called)
+
+    def test_implicit_use_rag_still_forces_rag(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeRag:
+            loaded = True
+
+            def __init__(self):
+                self.called = False
+
+            def query(self, question):
+                self.called = True
+                return "RAG answer", []
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = threading.Event()
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = FakeRag()
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat answer"
+
+        resp = agent.process_with_options(
+            "Docker cloud builder 怎么设置默认？",
+            ChatOptions(use_rag=True, selected_tools=[], explicit=False),
+        )
+
+        self.assertEqual(resp.mode, "rag")
+        self.assertEqual(resp.answer, "RAG answer")
+        self.assertTrue(agent.rag.called)
+
+    def test_memory_request_routes_to_chat_not_rag_or_tools(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeRag:
+            loaded = True
+
+            def __init__(self):
+                self.called = False
+
+            def query(self, question):
+                self.called = True
+                return "RAG answer", []
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = threading.Event()
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = FakeRag()
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: setattr(resp, "extracted_info", "已记住")
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat answer"
+
+        resp = agent.process_with_options(
+            "请记住这轮对话主要围绕知识库问答体验",
+            ChatOptions(use_rag=False, selected_tools=[], explicit=False),
+        )
+
+        self.assertEqual(resp.mode, "chat")
+        self.assertEqual(resp.answer, "chat answer")
+        self.assertFalse(agent.rag.called)
+        self.assertIsNone(resp.tool_call)
+
+    def test_plain_technical_question_without_rag_uses_general_chat(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeRag:
+            loaded = True
+
+            def __init__(self):
+                self.called = False
+
+            def query(self, question):
+                self.called = True
+                return "RAG answer", []
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = threading.Event()
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = FakeRag()
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "general model answer"
+
+        resp = agent.process_with_options(
+            "RAG 里召回率和 NDCG 有什么区别？",
+            ChatOptions(use_rag=False, selected_tools=[], explicit=False),
+        )
+
+        self.assertEqual(resp.mode, "chat")
+        self.assertEqual(resp.answer, "general model answer")
+        self.assertFalse(agent.rag.called)
+        self.assertIsNone(resp.tool_call)
+
+    def test_meta_question_with_weather_and_knowledge_base_stays_chat(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = threading.Event()
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=True, query=lambda question: ("RAG answer", []))
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat answer"
+
+        resp = agent.process_with_options(
+            "客户端知识库开关打开时，普通天气问题应该怎么处理？",
+            ChatOptions(use_rag=False, selected_tools=[], explicit=False),
+        )
+
+        self.assertEqual(resp.mode, "chat")
+        self.assertEqual(resp.answer, "chat answer")
+        self.assertIsNone(resp.tool_call)
+
+    def test_direct_weather_and_explicit_rag_search_still_route_to_tools(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = ToolExecutor(default_tools())
+
+        self.assertEqual(agent._detect_tool("今天上海天气怎么样？", agent.tool_executor._tool_map), "get_weather")
+        self.assertEqual(agent._detect_tool("请搜索知识库 Docker buildx 默认 builder", agent.tool_executor._tool_map), "rag_search")
+        self.assertIsNone(agent._detect_tool("知识库开关打开时天气问题怎么处理", agent.tool_executor._tool_map))
 
     def test_context_assembler_captures_request_scoped_memory_for_worker_threads(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
@@ -4201,6 +4470,8 @@ class P0BaselineTests(unittest.TestCase):
         )
         agent.preference = SimpleNamespace(get_all=lambda: {})
         agent.rag = SimpleNamespace(loaded=False)
+        agent.llm = SimpleNamespace(chat=lambda messages, system_prompt="": "最终结论：RAG 评测应同时看检索质量和回答质量。")
+        agent.cfg = SimpleNamespace(llm_provider="mock", llm_model="mock")
         agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
         agent.tool_executor = ToolExecutor(default_tools())
         agent.subagents = default_subagents(agent)
@@ -4211,7 +4482,9 @@ class P0BaselineTests(unittest.TestCase):
         resp = agent.process_with_options("用多智能体帮我分析这个问题：如何做 RAG 评测？", ChatOptions(explicit=False))
 
         self.assertEqual(resp.mode, "subagents")
-        self.assertIn("多智能体结果", resp.answer)
+        self.assertIn("最终结论", resp.answer)
+        self.assertNotIn("多智能体结果", resp.answer)
+        self.assertNotIn("研究摘要", resp.answer)
         self.assertEqual(
             [step.tool for step in resp.steps if step.type == "Action"],
             ["research_agent", "writer_agent", "review_agent"],
@@ -4347,6 +4620,36 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(resp.mode, "tool")
         self.assertEqual(resp.tool_call["tool_name"], "list_documents")
+
+    def test_document_tool_answer_is_human_readable_but_keeps_payload_json(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+            list_rag_documents=lambda limit=50: [{"doc_id": "doc-1", "title": "Report", "chunk_count": 2}],
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._register_document_tools()
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options("列出文档", ChatOptions(explicit=False))
+
+        self.assertEqual(resp.mode, "tool")
+        self.assertIn("找到 1 个文档", resp.answer)
+        self.assertIn("Report", resp.answer)
+        self.assertFalse(resp.answer.lstrip().startswith("{"))
+        self.assertIn("documents", resp.tool_call["payload_json"])
         self.assertIn("doc-1", resp.answer)
 
     def test_tool_executor_returns_structured_tool_result(self):
@@ -4587,6 +4890,26 @@ class P0BaselineTests(unittest.TestCase):
         self.assertTrue(items)
         self.assertTrue(all(item.text.startswith("[禁止]") for item in items))
 
+    def test_prompt_context_recall_source_respects_slot_filters(self):
+        calls = []
+        assembler = build_default_assembler(
+            preference_provider=lambda user_id: {},
+            recall_fn=lambda text, top_k: [],
+            tool_provider=lambda: {},
+            planner_provider=lambda: None,
+            task_mem=TaskMemBuffer(),
+            tool_tracker=ToolStateTracker(),
+            recall_filter_fn=lambda text, **kwargs: calls.append((text, kwargs)) or [
+                SimpleNamespace(content="身份记忆", importance=0.9, category="identity", tags=["identity"], slot_hint="profile")
+            ],
+        )
+
+        rendered = assembler.assemble(ContextQuery(text="我是谁", mode="chat", user_id="alice")).render()
+
+        self.assertIn("身份记忆", rendered)
+        self.assertEqual(calls[0][1]["categories"], ["episodic", "fact", "general"])
+        self.assertEqual(calls[0][1]["top_k"], 3)
+
     def test_prompt_context_keeps_required_constraints_under_tiny_budget(self):
         assembler = build_default_assembler(
             preference_provider=lambda user_id: {"语言": "中文", "偏好": "x" * 300},
@@ -4606,6 +4929,124 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("【硬性约束】", rendered)
         self.assertIn("[禁止]", rendered)
         self.assertNotIn("长期记忆", rendered)
+
+    def test_conversation_compressor_keeps_recent_messages_and_hides_secrets(self):
+        from internal.memory.conversation import ConversationCompressor
+
+        compressor = ConversationCompressor(trigger_messages=4, keep_recent_messages=2, max_summary_chars=500)
+        messages = [
+            {"role": "user", "content": "目标：先修复 RAG 答非所问"},
+            {"role": "assistant", "content": "已完成 P0 修复并验证通过"},
+            {"role": "user", "content": "以后回答简洁，api_key=sk-secret1234567890 不要泄露"},
+            {"role": "assistant", "content": "记录偏好"},
+            {"role": "user", "content": "最近问题：继续测试客户端"},
+        ]
+
+        result = compressor.compress(messages)
+
+        self.assertTrue(result.compressed)
+        self.assertEqual(len(result.messages), 3)
+        self.assertEqual(result.messages[-1]["content"], "最近问题：继续测试客户端")
+        self.assertIn("会话摘要", result.messages[0]["content"])
+        self.assertIn("先修复 RAG", result.messages[0]["content"])
+        self.assertNotIn("sk-secret", result.messages[0]["content"])
+
+    def test_agent_build_history_uses_conversation_summary_for_long_context(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(
+            conversation_summary_enabled=True,
+            conversation_summary_trigger_messages=4,
+            conversation_summary_keep_recent_messages=2,
+            conversation_summary_max_chars=500,
+        )
+        agent._request_local = threading.local()
+        agent.conversation_compressor = agent._new_conversation_compressor()
+        agent.stm = ShortTerm(max_turns=10)
+        for idx in range(3):
+            agent.stm.add("user", f"目标 {idx}：继续优化客户端体验")
+            agent.stm.add("assistant", f"已完成第 {idx} 步")
+
+        messages = agent._build_history_messages("最新问题：现在怎么继续？")
+
+        self.assertEqual(messages[0].role, "system")
+        self.assertIn("会话摘要", messages[0].content)
+        self.assertLess(len(messages), agent.stm.count() + 1)
+        self.assertEqual(messages[-1].content, "最新问题：现在怎么继续？")
+
+    def test_agent_conversation_summary_trigger_fits_short_term_window(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(
+            short_term_max_turns=5,
+            conversation_summary_enabled=True,
+            conversation_summary_trigger_messages=12,
+            conversation_summary_keep_recent_messages=6,
+            conversation_summary_max_chars=500,
+        )
+
+        compressor = agent._new_conversation_compressor()
+
+        self.assertEqual(compressor.trigger_messages, 8)
+
+    def test_chat_system_prompt_prefers_concise_general_answers(self):
+        from internal.llm.llm import Message
+
+        captured = {}
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(llm_provider="mock", llm_model="mock")
+        agent._request_local = threading.local()
+        agent._current_token_callback = lambda: None
+        def fake_chat(messages, system_prompt=""):
+            captured["system_prompt"] = system_prompt
+            return "ok"
+
+        agent.llm = SimpleNamespace(chat=fake_chat)
+
+        answer = agent._chat_response("", [Message(role="user", content="RAG 是什么？")])
+
+        self.assertEqual(answer, "ok")
+        self.assertIn("默认用 2-5 句", captured["system_prompt"])
+        self.assertIn("普通技术概念题控制在 150 字以内", captured["system_prompt"])
+        self.assertIn("不要写长标题", captured["system_prompt"])
+        self.assertIn("不要因为没有知识库上下文就拒答", captured["system_prompt"])
+
+    def test_chat_response_compacts_overlong_general_answer(self):
+        from internal.llm.llm import Message
+
+        calls = []
+        long_answer = "标题\n" + "RAG 召回率关注找全，NDCG 关注排序。" * 20
+
+        def fake_chat(messages, system_prompt=""):
+            calls.append((messages, system_prompt))
+            if "回答压缩器" in system_prompt:
+                return "召回率看是否找全相关内容；NDCG 看相关内容是否排得靠前。"
+            return long_answer
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(llm_provider="mock", llm_model="mock")
+        agent._request_local = threading.local()
+        agent._current_token_callback = lambda: None
+        agent.llm = SimpleNamespace(chat=fake_chat)
+
+        answer = agent._chat_response("", [Message(role="user", content="RAG 里召回率和 NDCG 有什么区别？")])
+
+        self.assertEqual(answer, "召回率看是否找全相关内容；NDCG 看相关内容是否排得靠前。")
+        self.assertTrue(any("回答压缩器" in call[1] for call in calls))
+
+    def test_chat_response_keeps_detailed_answer_when_user_asks_detail(self):
+        from internal.llm.llm import Message
+
+        long_answer = "步骤\n" + "详细解释。" * 100
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(llm_provider="mock", llm_model="mock")
+        agent._request_local = threading.local()
+        agent._current_token_callback = lambda: None
+        agent.llm = SimpleNamespace(chat=lambda messages, system_prompt="": long_answer)
+
+        answer = agent._chat_response("", [Message(role="user", content="请详细解释 RAG 评测步骤")])
+
+        self.assertEqual(answer, long_answer)
 
     def test_runtime_state_tracks_status_and_snapshot(self):
         runtime = RuntimeState(task_id="task-1", query="hello")
