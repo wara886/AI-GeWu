@@ -49,18 +49,26 @@ rag:
   chunk_size: 200
   chunk_overlap: 50
   top_k: 3
-  rrf_constant_k: 20
-  semantic_weight: 1.2
-  bm25_weight: 1.0
+  rrf_constant_k: 10
+  semantic_weight: 1.0
+  bm25_weight: 0.3
   kg_weight: 0.3
-  kg_search_timeout_ms: 2000
+  kg_search_timeout_ms: 3000
   fetch_multiplier: 5
+  candidate_max_n: 200
   context_top_k: 8
-  neighbor_window: 1
+  neighbor_window: 2
   max_context_chars: 12000
   search_timeout_ms: 12000
   generation_timeout_ms: 20000
   generation_fallback_max_chars: 2400
+  answer_gate:
+    enabled: true
+    top_k: 5
+    confidence_threshold: 0.22
+    min_term_coverage: 0.12
+    metadata_min: 3.0
+    direct_min: 2.0
   worker_threads: 6
   parallel_search_enabled: true
   rewrite:
@@ -71,6 +79,12 @@ rag:
     enabled: false
     max_variants: 3
     routes_enabled: false
+  meta_tags:
+    enabled: true
+    llm_enabled: false
+    llm_min_confidence: 0.55
+    max_queries: 2
+    boost_weight: 0.06
   upload_boost:
     enabled: true
     recent_docs: 3
@@ -79,15 +93,15 @@ rag:
   metadata_boost:
     enabled: true
     weight: 0.75
-  rerank_enabled: false
-  reranker_provider: none
+  rerank_enabled: true
+  reranker_provider: local
   reranker_model_path: ""
   reranker_device: auto
   reranker_batch_size: 4
-  reranker_candidate_top_k: 20
+  reranker_candidate_top_k: 50
   reranker_max_length: 512
-  reranker_input_mode: metadata_context
-  reranker_input_neighbor_window: 1
+  reranker_input_mode: raw
+  reranker_input_neighbor_window: 0
   reranker_final_score_mode: rerank_candidate_group_z
   reranker_candidate_score_weight: 0.1
   reranker_group_score_mode: doc
@@ -111,6 +125,19 @@ graph_runtime:
   replan_enabled: true
   max_replan: 2
   replan_on_failed: true
+
+sandbox:
+  # Host-side Python runs use an ephemeral Docker container for every command.
+  # docker-compose overrides this to local because the app is already isolated.
+  backend: docker
+  image: ubuntu:22.04
+  timeout_s: 10
+  max_output: 4000
+  memory_mb: 128
+  cpu_percent: 50
+  max_pids: 64
+  network_disabled: true
+  read_only_rootfs: true
 
 server:
   port: "8080"

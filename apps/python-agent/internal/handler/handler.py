@@ -2,11 +2,15 @@
 import logging
 import os
 import asyncio
+import ipaddress
 import json
+import socket
 import time
 from io import BytesIO
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
+import requests
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, StreamingResponse
@@ -18,8 +22,82 @@ from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
 from internal.sandbox import sandbox_status
+from internal.tools.tools import ToolError, ToolResult
 
 logger = logging.getLogger(__name__)
+
+
+def _private_mcp_endpoints_allowed() -> bool:
+    return str(os.environ.get("AGI_MCP_ALLOW_PRIVATE_ENDPOINTS", "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _validate_mcp_endpoint(endpoint: str) -> str:
+    parsed = urlparse(str(endpoint or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("MCP endpoint 仅支持有效的 http/https 地址")
+    if parsed.username or parsed.password:
+        raise ValueError("MCP endpoint 不允许在 URL 中携带账号密码")
+    if _private_mcp_endpoints_allowed():
+        return parsed.geturl()
+    try:
+        addresses = {item[4][0] for item in socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)}
+    except socket.gaierror as exc:
+        raise ValueError(f"MCP endpoint 域名无法解析：{exc}") from exc
+    for address in addresses:
+        ip = ipaddress.ip_address(address)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            raise ValueError("MCP endpoint 默认禁止访问本机、内网或保留地址；开发环境可显式设置 AGI_MCP_ALLOW_PRIVATE_ENDPOINTS=true")
+    return parsed.geturl()
+
+
+def _call_mcp_endpoint(endpoint: str, args: Dict[str, Any]) -> ToolResult:
+    started = time.monotonic()
+    metadata = {"backend": "mcp", "endpoint": endpoint}
+    try:
+        safe_endpoint = _validate_mcp_endpoint(endpoint)
+        response = requests.post(safe_endpoint, json=args, timeout=(3, 15))
+        metadata["status_code"] = str(response.status_code)
+        payload = response.text[:1_000_000]
+        if response.status_code >= 400:
+            retryable = response.status_code >= 500
+            return ToolResult(
+                success=False,
+                payload=payload,
+                error=ToolError(
+                    code="http_5xx" if retryable else "http_4xx",
+                    message=f"MCP 返回 HTTP {response.status_code}",
+                    retryable=retryable,
+                ),
+                duration_ms=int((time.monotonic() - started) * 1000),
+                metadata=metadata,
+            )
+        return ToolResult(
+            success=True,
+            payload=payload,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            metadata=metadata,
+        )
+    except requests.Timeout as exc:
+        return ToolResult(
+            success=False,
+            error=ToolError(code="timeout", message=f"MCP 请求超时：{exc}", retryable=True),
+            duration_ms=int((time.monotonic() - started) * 1000),
+            metadata=metadata,
+        )
+    except requests.RequestException as exc:
+        return ToolResult(
+            success=False,
+            error=ToolError(code="network", message=f"MCP 请求失败：{exc}", retryable=True),
+            duration_ms=int((time.monotonic() - started) * 1000),
+            metadata=metadata,
+        )
+    except ValueError as exc:
+        return ToolResult(
+            success=False,
+            error=ToolError(code="endpoint_blocked", message=str(exc), retryable=False),
+            duration_ms=int((time.monotonic() - started) * 1000),
+            metadata=metadata,
+        )
 
 try:
     from PyPDF2 import PdfReader
@@ -54,6 +132,10 @@ class AuthRequest(BaseModel):
 
 class RAGQueryRequest(BaseModel):
     question: str = Field(..., min_length=1)
+    retrieve_only: bool = False
+    top_k: int = Field(default=0, ge=0, le=50)
+    disable_rerank: bool = False
+    candidate_top_k: int = Field(default=0, ge=0, le=300)
 
 
 class DocumentDeleteRequest(BaseModel):
@@ -96,6 +178,10 @@ class MCPRegisterRequest(BaseModel):
     description: str = ""
     endpoint: str = Field(..., min_length=1)
     params: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class MCPTestRequest(BaseModel):
+    endpoint: str = Field(..., min_length=1)
 
 
 # ─── 工具函数 ───────────────────────────────────────────────────────────────
@@ -143,7 +229,7 @@ def _response_to_dict(resp: Response) -> Dict[str, Any]:
         "long_term_count": resp.long_term_count,
         "preferences": resp.preferences,
         "interrupted": resp.interrupted,
-        "success": True,
+        "success": resp.success,
     }
 
 
@@ -172,6 +258,9 @@ def _rag_results_payload(results: List[dict]) -> List[dict]:
             "source_url": r.get("source_url", ""),
             "language": r.get("language", ""),
             "domain": r.get("domain", ""),
+            "metadata": r.get("metadata", {}) if isinstance(r.get("metadata", {}), dict) else {},
+            "meta_tag_score": r.get("meta_tag_score", 0),
+            "scores": r.get("scores", {}) if isinstance(r.get("scores", {}), dict) else {},
         }
         for r in results
     ]
@@ -258,6 +347,37 @@ def _stream_stage_plan(req: ChatRequest) -> List[Dict[str, str]]:
         {"stage": "route", "message": "正在进入直接对话模式..."},
         {"stage": "generate", "message": "正在调用模型生成回答..."},
     ]
+
+
+def _stream_heartbeat_payload(req: ChatRequest, cfg: APIConfig, elapsed_ms: int) -> Dict[str, Any]:
+    if req.use_rag:
+        elapsed_s = elapsed_ms / 1000.0
+        rewrite_timeout = max(0, int(getattr(cfg, "rag_rewrite_timeout_ms", 0) or 0)) / 1000.0
+        kg_timeout = max(0, int(getattr(cfg, "kg_search_timeout_ms", 0) or 0)) / 1000.0
+        search_timeout = max(1, int(getattr(cfg, "rag_search_timeout_ms", 12000) or 12000)) / 1000.0
+        generation_timeout = max(1, int(getattr(cfg, "rag_generation_timeout_ms", 20000) or 20000)) / 1000.0
+        if elapsed_s <= max(1.0, rewrite_timeout + 1.0):
+            stage, message = "rewrite", "正在分析问题并准备检索..."
+        elif elapsed_s <= max(2.0, rewrite_timeout + kg_timeout + 2.0):
+            stage, message = "retrieve", "正在检索 Milvus / Elasticsearch / Neo4j..."
+        elif elapsed_s <= search_timeout + max(2.0, rewrite_timeout + kg_timeout):
+            stage, message = "fuse", "正在融合候选片段并构造上下文..."
+        elif elapsed_s <= search_timeout + generation_timeout:
+            stage, message = "generate", "已拿到检索结果，正在生成答案..."
+        else:
+            stage, message = "fallback", "生成较慢，正在准备可用的检索兜底答案..."
+        return {"stage": stage, "message": message, "elapsed_ms": elapsed_ms}
+    if req.selected_tools:
+        return {
+            "stage": "tool",
+            "message": "工具仍在执行，完成后会直接返回结果...",
+            "elapsed_ms": elapsed_ms,
+        }
+    return {
+        "stage": "generate",
+        "message": "模型仍在生成回答...",
+        "elapsed_ms": elapsed_ms,
+    }
 
 
 def _stream_compat_events(data: Dict[str, Any]) -> List[tuple[str, Dict[str, Any]]]:
@@ -422,10 +542,20 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/chat/cancel")
-    async def chat_cancel():
+    async def chat_cancel(
+        task_id: str = "",
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
         try:
-            agent.cancel()
-            return {"ok": True, "success": True, "message": "已发送取消信号"}
+            scoped_user_id = _user_id_from_auth(authorization, user_id)
+            cancelled_count = agent.cancel(task_id, scoped_user_id)
+            return {
+                "ok": True,
+                "success": True,
+                "cancelled_count": cancelled_count,
+                "message": "已发送取消信号" if cancelled_count else "当前没有正在执行的任务",
+            }
         except Exception as e:
             logger.error("取消聊天失败: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
@@ -444,23 +574,41 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 explicit=req.explicit,
                 user_id=user_id,
             )
-            task = asyncio.create_task(asyncio.to_thread(agent.process_with_options, req.message, opts))
+            token_queue: asyncio.Queue[str] = asyncio.Queue()
+            loop = asyncio.get_running_loop()
+
+            def on_token(chunk: str):
+                if chunk:
+                    loop.call_soon_threadsafe(token_queue.put_nowait, str(chunk))
+
+            task = asyncio.create_task(
+                asyncio.to_thread(agent.process_with_options_stream, req.message, opts, on_token)
+            )
             stages = _stream_stage_plan(req)
             stage_idx = 0
+            next_stage_at = time.monotonic()
+            next_heartbeat_at = time.monotonic() + 2.0
+            streamed_answer = False
 
-            while not task.done():
-                if stage_idx < len(stages):
+            while not task.done() or not token_queue.empty():
+                try:
+                    chunk = await asyncio.wait_for(token_queue.get(), timeout=0.2)
+                except asyncio.TimeoutError:
+                    chunk = ""
+                if chunk:
+                    streamed_answer = True
+                    yield _sse_event("token", {"content": chunk})
+                    yield _sse_event("delta", {"text": chunk})
+                    continue
+                now = time.monotonic()
+                if stage_idx < len(stages) and now >= next_stage_at:
                     yield _sse_event("stage", stages[stage_idx])
                     stage_idx += 1
-                    await asyncio.sleep(0.5)
-                else:
+                    next_stage_at = now + 0.5
+                elif now >= next_heartbeat_at:
                     elapsed_ms = int((time.monotonic() - started) * 1000)
-                    yield _sse_event("heartbeat", {
-                        "stage": "working",
-                        "message": "仍在处理，请稍候...",
-                        "elapsed_ms": elapsed_ms,
-                    })
-                    await asyncio.sleep(2.0)
+                    yield _sse_event("heartbeat", _stream_heartbeat_payload(req, cfg, elapsed_ms))
+                    next_heartbeat_at = now + 2.0
 
             try:
                 resp = await task
@@ -471,10 +619,18 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 return
 
             data = _response_to_dict(resp)
+            if req.use_rag and data.get("rag_diagnostics"):
+                yield _sse_event("stage", {
+                    "stage": "diagnostics",
+                    "message": "检索完成，正在输出答案...",
+                })
+                yield _sse_event("rag_diagnostics", data.get("rag_diagnostics") or {})
             for event, payload in _stream_runtime_events(data):
                 yield _sse_event(event, payload)
             for event, payload in _stream_compat_events(data):
                 if event == "token":
+                    if streamed_answer:
+                        continue
                     yield _sse_event(event, payload)
                     yield _sse_event("delta", {"text": payload.get("content", "")})
                     await asyncio.sleep(0.005)
@@ -572,10 +728,22 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/documents")
     async def documents_list(limit: int = 50):
+        bounded_limit = max(1, min(int(limit or 50), 200))
+        docs = []
         if hasattr(inf, "list_documents"):
-            docs = await asyncio.to_thread(inf.list_documents, limit=max(1, min(int(limit or 50), 200)))
-        else:
-            docs = await asyncio.to_thread(inf.list_rag_documents, limit=max(1, min(int(limit or 50), 200)))
+            docs = await asyncio.to_thread(inf.list_documents, limit=bounded_limit)
+        if not docs and hasattr(inf, "list_uploaded_documents"):
+            docs = await asyncio.to_thread(inf.list_uploaded_documents, limit=bounded_limit)
+        if len(docs) < bounded_limit and hasattr(inf, "list_rag_documents"):
+            seen = {str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "") for item in docs}
+            rag_docs = await asyncio.to_thread(inf.list_rag_documents, limit=bounded_limit)
+            for item in rag_docs:
+                key = str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "")
+                if key and key in seen:
+                    continue
+                docs.append(item)
+                if len(docs) >= bounded_limit:
+                    break
         return {"documents": docs, "success": True}
 
     @app.post("/api/documents")
@@ -626,8 +794,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             try:
                 data = await asyncio.to_thread(inf.get_document, document_id)
                 return {**data, "success": True}
-            except Exception as e:
-                raise HTTPException(status_code=404, detail=str(e))
+            except Exception:
+                # RAG-only documents predate the versioned document table. Let
+                # the unified reader fall back to their indexed chunks.
+                pass
         result = await asyncio.to_thread(
             agent._tool_read_document,
             {"document_id": document_id, "max_chunks": max(1, min(int(max_chunks or 100), 200))},
@@ -635,7 +805,19 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         data = json.loads(result)
         if not data.get("success"):
             raise HTTPException(status_code=404, detail=data.get("error") or "文档不存在")
-        return {"document": data, "version": {"id": "rag_chunks", "chunk_count": data.get("chunk_count", 0)}, "success": True}
+        return {
+            "document": {
+                "id": data.get("document_id") or document_id,
+                "title": data.get("title") or "Document",
+                "doc_type": "rag_chunks",
+            },
+            "version": {
+                "id": "rag_chunks",
+                "content_md": data.get("content") or "",
+                "chunk_count": data.get("chunk_count", 0),
+            },
+            "success": True,
+        }
 
     @app.post("/api/documents/{document_id}/ingest")
     async def document_ingest(document_id: str, req: DocumentIngestRequest):
@@ -666,10 +848,26 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     @app.post("/api/rag/query")
     async def rag_query(req: RAGQueryRequest):
         try:
-            answer, results = await asyncio.to_thread(agent.rag_query, req.question)
+            if req.retrieve_only:
+                results, context, diagnostics = await asyncio.to_thread(
+                    agent.rag_retrieve_with_diagnostics,
+                    req.question,
+                    req.top_k,
+                    req.disable_rerank,
+                    req.candidate_top_k,
+                )
+                return {
+                    "answer": "",
+                    "context": context,
+                    "results": _rag_results_payload(results),
+                    "diagnostics": diagnostics,
+                    "success": True,
+                }
+            answer, results, diagnostics = await asyncio.to_thread(agent.rag_query_with_diagnostics, req.question)
             return {
                 "answer": answer,
                 "results": _rag_results_payload(results),
+                "diagnostics": diagnostics,
                 "success": True,
             }
         except HTTPException:
@@ -686,9 +884,13 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             endpoint = req.endpoint.strip()
             if not name or not endpoint:
                 raise HTTPException(status_code=400, detail="缺少 name 或 endpoint 参数")
+            try:
+                endpoint = _validate_mcp_endpoint(endpoint)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-            def _mcp_func(args: Dict[str, str]) -> str:
-                return f"MCP 工具 {name} 已注册，端点: {endpoint}，参数: {args}"
+            def _mcp_func(args: Dict[str, str]) -> ToolResult:
+                return _call_mcp_endpoint(endpoint, args)
 
             agent.register_mcp_tool(name, description, req.params, _mcp_func)
             return {"success": True, "ok": True}
@@ -698,6 +900,18 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             logger.error("注册 MCP 工具失败: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
+    @app.post("/api/tools/mcp/test")
+    async def test_mcp_tool(req: MCPTestRequest):
+        result = await asyncio.to_thread(_call_mcp_endpoint, req.endpoint.strip(), {})
+        return {
+            "success": result.success,
+            "message": "连接成功" if result.success else (result.error.message if result.error else "连接失败"),
+            "error_code": result.error.code if result.error else "",
+            "retryable": result.error.retryable if result.error else False,
+            "duration_ms": result.duration_ms,
+            "metadata": result.metadata or {},
+        }
+
     @app.get("/api/status")
     async def status():
         return {
@@ -705,7 +919,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "rag_loaded": agent.rag.loaded,
             "short_term_count": agent.stm.count(),
             "long_term_count": len(agent.ltm.items),
-            "preferences": agent._profile_preferences(),
+            # System health must never expose whichever user's profile happens
+            # to be active on the shared agent instance.
+            "preferences": {},
             "tools_count": len(agent.get_tools()),
             "sub_agents_count": len(getattr(agent, "subagents", {}) or {}),
             "sandbox": sandbox_status(cfg),
@@ -744,55 +960,59 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     @app.get("/api/memory")
     async def memory(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         user_id = _user_id_from_auth(authorization, user_id)
-        agent._ensure_user_context(user_id)
-        return {
-            "user_id": agent.user_id,
-            "short_term_turns": agent.stm.count(),
-            "long_term_count": len(agent.ltm.items),
-            "preferences": agent._profile_preferences(),
-        }
+        with agent.request_lock(user_id):
+            agent._ensure_user_context(user_id)
+            return {
+                "user_id": agent.user_id,
+                "short_term_turns": agent.stm.count(),
+                "long_term_count": len(agent.ltm.items),
+                "preferences": agent._profile_preferences(),
+            }
 
     @app.get("/api/memory/superseded")
     async def memory_superseded(limit: int = 50, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         user_id = _user_id_from_auth(authorization, user_id)
-        agent._ensure_user_context(user_id)
-        items = []
-        if hasattr(inf, "list_superseded_long_term_items"):
-            items.extend(inf.list_superseded_long_term_items(user_id, limit=limit))
-        seen = {item.get("id") for item in items if item.get("id")}
-        for item in getattr(agent.ltm, "items", []) or []:
-            item_id = getattr(item, "id", 0)
-            if getattr(item, "superseded", False) and item_id not in seen:
-                items.append({
-                    "id": item_id,
-                    "content": getattr(item, "content", ""),
-                    "importance": getattr(item, "importance", 0.0),
-                    "superseded": True,
-                    "superseded_by": None,
-                    "superseded_at": None,
-                    "supersedes": list(getattr(item, "supersedes", []) or []),
-                })
+        with agent.request_lock(user_id):
+            agent._ensure_user_context(user_id)
+            items = []
+            if hasattr(inf, "list_superseded_long_term_items"):
+                items.extend(inf.list_superseded_long_term_items(user_id, limit=limit))
+            seen = {item.get("id") for item in items if item.get("id")}
+            for item in getattr(agent.ltm, "items", []) or []:
+                item_id = getattr(item, "id", 0)
+                if getattr(item, "superseded", False) and item_id not in seen:
+                    items.append({
+                        "id": item_id,
+                        "content": getattr(item, "content", ""),
+                        "importance": getattr(item, "importance", 0.0),
+                        "superseded": True,
+                        "superseded_by": None,
+                        "superseded_at": None,
+                        "supersedes": list(getattr(item, "supersedes", []) or []),
+                    })
         return {"items": items[: max(1, min(int(limit or 50), 200))], "success": True}
 
     @app.get("/api/memory/quarantined")
     async def memory_quarantined(limit: int = 50, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         user_id = _user_id_from_auth(authorization, user_id)
-        agent._ensure_user_context(user_id)
-        items = []
-        if hasattr(inf, "list_quarantined_long_term_items"):
-            items.extend(inf.list_quarantined_long_term_items(user_id, limit=limit))
-        seen = {item.get("id") for item in items if item.get("id")}
-        if hasattr(agent.ltm, "quarantined_items"):
-            for item in agent.ltm.quarantined_items(limit=limit):
-                if item.get("id") not in seen:
-                    items.append(item)
+        with agent.request_lock(user_id):
+            agent._ensure_user_context(user_id)
+            items = []
+            if hasattr(inf, "list_quarantined_long_term_items"):
+                items.extend(inf.list_quarantined_long_term_items(user_id, limit=limit))
+            seen = {item.get("id") for item in items if item.get("id")}
+            if hasattr(agent.ltm, "quarantined_items"):
+                for item in agent.ltm.quarantined_items(limit=limit):
+                    if item.get("id") not in seen:
+                        items.append(item)
         return {"items": items[: max(1, min(int(limit or 50), 200))], "success": True}
 
     @app.post("/api/memory/quarantine")
     async def memory_quarantine(req: MemoryQuarantineRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         user_id = _user_id_from_auth(authorization, user_id)
-        agent._ensure_user_context(user_id)
-        ok = agent.ltm.quarantine(req.id, req.reason)
+        with agent.request_lock(user_id):
+            agent._ensure_user_context(user_id)
+            ok = agent.ltm.quarantine(req.id, req.reason)
         if not ok:
             raise HTTPException(status_code=404, detail="长期记忆不存在")
         return {"ok": True, "id": req.id, "success": True}
@@ -800,8 +1020,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     @app.post("/api/memory/unquarantine")
     async def memory_unquarantine(req: MemoryQuarantineRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         user_id = _user_id_from_auth(authorization, user_id)
-        agent._ensure_user_context(user_id)
-        ok = agent.ltm.unquarantine(req.id)
+        with agent.request_lock(user_id):
+            agent._ensure_user_context(user_id)
+            ok = agent.ltm.unquarantine(req.id)
         if not ok:
             raise HTTPException(status_code=404, detail="长期记忆不存在")
         return {"ok": True, "id": req.id, "success": True}

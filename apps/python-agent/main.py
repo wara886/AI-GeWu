@@ -9,9 +9,18 @@
 import logging
 import os
 import sys
+from pathlib import Path
 
-# 把项目根（final/）加入 sys.path，让 `config.config` / `internal.*` 可被绝对导入
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+from dotenv import load_dotenv
+
+# 优先级：shell > 应用 .env > 仓库 .env。override=False 保证已有值不被覆盖。
+APP_ROOT = Path(__file__).resolve().parent
+REPOSITORY_ROOT = APP_ROOT.parents[1]
+load_dotenv(APP_ROOT / ".env", override=False)
+load_dotenv(REPOSITORY_ROOT / ".env", override=False)
+
+# 把 Python agent 目录加入 sys.path，让 `config.config` / `internal.*` 可被绝对导入
+PROJECT_ROOT = str(APP_ROOT)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 

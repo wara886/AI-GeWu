@@ -92,22 +92,25 @@ services:
 
   # ── Kafka（KRaft 单节点，免 Zookeeper） ──
   kafka:
-    image: bitnami/kafka:3.6
-    container_name: agi-kafka
+    image: apache/kafka:4.2.1
+    container_name: agi-python-kafka
     environment:
-      KAFKA_CFG_NODE_ID: 1
-      KAFKA_CFG_PROCESS_ROLES: controller,broker
-      KAFKA_CFG_LISTENERS: INTERNAL://:9092,EXTERNAL://:29092,CONTROLLER://:9093
-      KAFKA_CFG_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:29092
-      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: INTERNAL
-      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
-      ALLOW_PLAINTEXT_LISTENER: "yes"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: controller,broker
+      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
     ports:
       - "29092:29092"
     volumes:
-      - kafka_data:/bitnami/kafka
+      - kafka_data:/var/lib/kafka/data
 
   neo4j:
     image: neo4j:5.20-community
@@ -161,15 +164,36 @@ services:
       AGI_EMBEDDING_MODEL_PATH: ${AGI_DOCKER_EMBEDDING_MODEL_PATH:-/models/sentence_transformers/models--BAAI--bge-m3/snapshots/5617a9f61b028005a4858fdac845db406aefb181}
       AGI_EMBEDDING_DIM: "1024"
       AGI_KAFKA_BROKERS: kafka:9092
+      # Prefer AGI_SEARCH_* when set, while preserving the supported Tavily aliases.
+      AGI_SEARCH_API_KEY: ${AGI_SEARCH_API_KEY:-${TAVILY_API_KEY:-}}
+      AGI_SEARCH_API_URL: ${AGI_SEARCH_API_URL:-${TAVILY_API_URL:-https://api.tavily.com/search}}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      TAVILY_API_URL: ${TAVILY_API_URL:-https://api.tavily.com/search}
+      AGI_MCP_ALLOW_PRIVATE_ENDPOINTS: ${AGI_MCP_ALLOW_PRIVATE_ENDPOINTS:-false}
+      # The app container has no Docker CLI/socket. Keep execution inside its
+      # existing container boundary by default; `mock` disables execution.
+      AGI_SANDBOX_BACKEND: ${AGI_SANDBOX_BACKEND:-local}
+      AGI_SANDBOX_IMAGE: ${AGI_SANDBOX_IMAGE:-ubuntu:22.04}
+      AGI_SANDBOX_TIMEOUT_S: ${AGI_SANDBOX_TIMEOUT_S:-10}
+      AGI_SANDBOX_MAX_OUTPUT: ${AGI_SANDBOX_MAX_OUTPUT:-4000}
+      AGI_SANDBOX_MEMORY_MB: ${AGI_SANDBOX_MEMORY_MB:-128}
+      AGI_SANDBOX_CPU_PERCENT: ${AGI_SANDBOX_CPU_PERCENT:-50}
+      AGI_SANDBOX_MAX_PIDS: ${AGI_SANDBOX_MAX_PIDS:-64}
+      AGI_SANDBOX_NETWORK_DISABLED: ${AGI_SANDBOX_NETWORK_DISABLED:-true}
+      AGI_SANDBOX_READ_ONLY_ROOTFS: ${AGI_SANDBOX_READ_ONLY_ROOTFS:-true}
       AGI_NEO4J_ENABLED: "true"
       AGI_NEO4J_URI: bolt://neo4j:7687
       AGI_NEO4J_USER: neo4j
       AGI_NEO4J_PASSWORD: password123
     ports:
       - "8080:8080"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     volumes:
       - ./config/config.yaml:/app/config/config.yaml:ro
-      - ${AGI_SENTENCE_TRANSFORMERS_DIR:-/Users/yuan_dian/AI_project/DeepReport-wara886/models/sentence_transformers}:/models/sentence_transformers:ro
+      - ${AGI_SENTENCE_TRANSFORMERS_DIR:-${HOME}/.cache/huggingface/hub}:/models/sentence_transformers:ro
 
 volumes:
   postgres_data:

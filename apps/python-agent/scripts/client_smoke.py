@@ -102,7 +102,7 @@ def run(base_url: str) -> None:
 
     status_code, html = _request_text(base_url, "/")
     _assert(status_code == 200, "frontend did not load")
-    for marker in ("个人知识库", "handleSendBtn", "streamChat", "ragToggle", "uploadZone"):
+    for marker in ("技术知识库", "handleSendBtn", "streamChat", "ragToggle", "uploadZone"):
         _assert(marker in html, f"frontend missing marker: {marker}")
 
     status_code, status = _request_json(base_url, "GET", "/api/status")

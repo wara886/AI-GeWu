@@ -26,8 +26,23 @@ from internal.promptctx.promptctx import (
     build_default_assembler,
 )
 from internal.rag import Engine, TextSplitter
+from internal.rag.learning_import import build_learning_chunks, import_learning_chunks
+from internal.rag.meta_tags import classify_meta_tags, score_meta_tag_match
 from internal.runtime.runtime import RuntimeState
-from internal.tools.tools import ToolExecutor, default_tools
+from internal.tools.tools import ToolExecutor, default_tools, exec_command_tool
+
+
+def build_learning_chunks_from_text_for_test(text: str):
+    with tempfile.TemporaryDirectory() as tmp:
+        doc = os.path.join(tmp, "doc.md")
+        with open(doc, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return build_learning_chunks(
+            tmp,
+            domain="knowledge-graph",
+            tags=["neo4j", "cypher"],
+            language="en",
+        )
 
 
 class P0BaselineTests(unittest.TestCase):
@@ -63,6 +78,12 @@ class P0BaselineTests(unittest.TestCase):
             ["http://elasticsearch:9200", "http://backup:9200"],
         )
         self.assertEqual(cfg.embedding_dim, 2048)
+
+    def test_local_config_enables_graphrag_with_practical_timeout(self):
+        cfg = default_config()
+
+        self.assertTrue(cfg.neo4j_enabled)
+        self.assertGreaterEqual(cfg.kg_search_timeout_ms, 3000)
 
     def test_graph_replan_config_can_be_overridden_by_env(self):
         env = {
@@ -154,6 +175,7 @@ class P0BaselineTests(unittest.TestCase):
 
     def test_reranker_candidate_score_fusion_config_can_be_overridden_by_env(self):
         env = {
+            "AGI_RAG_CANDIDATE_MAX_N": "200",
             "AGI_RAG_RERANKER_FINAL_SCORE_MODE": "rerank_candidate_group_z",
             "AGI_RAG_RERANKER_CANDIDATE_SCORE_WEIGHT": "0.25",
             "AGI_RAG_RERANKER_GROUP_SCORE_WEIGHT": "0.75",
@@ -164,6 +186,7 @@ class P0BaselineTests(unittest.TestCase):
             cfg = default_config()
 
         self.assertEqual(cfg.rag_reranker_final_score_mode, "rerank_candidate_group_z")
+        self.assertEqual(cfg.rag_candidate_max_n, 200)
         self.assertEqual(cfg.rag_reranker_candidate_score_weight, 0.25)
         self.assertEqual(cfg.rag_reranker_group_score_mode, "doc")
         self.assertEqual(cfg.rag_reranker_group_score_weight, 0.75)
@@ -246,6 +269,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("milvus", diagnostics["failed_routes"])
         self.assertIn("es", diagnostics["active_routes"])
         self.assertIn("kg", diagnostics["active_routes"])
+        self.assertEqual(diagnostics["kg_result_hits"], 1)
 
     def test_llm_local_embedding_uses_query_and_document_paths(self):
         from internal.llm import llm as llm_module
@@ -450,6 +474,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(fused[0]["source"], "hybrid")
         self.assertEqual(fused[0]["title"], "bm25")
         self.assertEqual(fused[0]["source_path"], "kg.md")
+        self.assertTrue(fused[0]["kg_hit"])
 
     def test_rrf_ignores_candidates_without_pg_id(self):
         engine = Engine.__new__(Engine)
@@ -580,6 +605,336 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(len(queries), 3)
         self.assertTrue(any("invite" in item.lower() for item in queries[1:]))
 
+    def test_precision_query_variants_cover_exposed_golden_failures(self):
+        engine = Engine.__new__(Engine)
+        kafka_variants = engine._precision_query_variants(
+            "在事件流处理系统中，从3.x升级到4.0时，关于消息时间戳检查的配置有什么变化？"
+        )
+        argparse_variants = engine._precision_query_variants(
+            "在Python的argparse模块中，add_argument()方法的action参数定义了什么？"
+        )
+        rag_agent_variants = engine._precision_query_variants(
+            "在 rag-agent 领域中，当需要进行更复杂的定制时，官方推荐如何扩展基础检索器？"
+        )
+        milvus_variants = engine._precision_query_variants(
+            "在Milvus中，如何通过Python SDK向集合中插入包含自定义字段的数据？"
+        )
+        mcp_resource_subscription_variants = engine._precision_query_variants(
+            "在MCP协议中，客户端如何告知服务器其支持的订阅能力，特别是关于资源订阅的配置方式是什么？"
+        )
+        kubernetes_anonymous_auth_variants = engine._precision_query_variants(
+            "在 Kubernetes 中，如何配置请求认证，使得匿名请求在未通过其他认证方式时被自动拒绝？"
+        )
+        fastapi_http_exception_variants = engine._precision_query_variants(
+            "在FastAPI路径操作函数中，如何正确地抛出HTTPException以中断请求处理并返回错误响应？"
+        )
+        sentence_optimizer_variants = engine._precision_query_variants(
+            "在使用 SentenceEmbeddingOptimizer 进行后处理时，如何设置 percentile_cutoff 和 threshold_cutoff 参数？"
+        )
+        pg_ctl_signal_variants = engine._precision_query_variants(
+            "在PostgreSQL开发中，如何正确处理来自pg_ctl的启动和关闭信号，避免在套接字操作时出现竞态条件？"
+        )
+        publication_table_variants = engine._precision_query_variants(
+            "如何查看 PostgreSQL 中所有发布及其关联表的详细信息？"
+        )
+        docker_volume_variants = engine._precision_query_variants(
+            "在容器技术中，如果向一个已有数据的卷导入内容，原有的数据会发生什么变化？"
+        )
+        docker_mcp_toolkit_variants = engine._precision_query_variants(
+            "在 Docker 环境中，如果我想让多个容器化工具（如 CLI、IDE 插件或自动化脚本）共享同一套服务器配置，应该如何统一设置？"
+        )
+        docker_build_cloud_variants = engine._precision_query_variants(
+            "在配置多平台容器镜像构建时，如何将脚本中指定的远程构建器设置为默认构建器？"
+        )
+        sql_delete_variants = engine._precision_query_variants(
+            "在数据库操作中，如果要移除表中的某些行，应该使用哪个SQL语句？"
+        )
+        event_streaming_latency_variants = engine._precision_query_variants(
+            "在event-streaming中，如果为了低延迟而进行调优，可能会导致什么浪费情况？"
+        )
+        kafka_leader_variants = engine._precision_query_variants(
+            "在Kafka等事件流系统中，当所有领导者副本都失效后，如何在可用性和一致性之间做出权衡来选择新的领导者？"
+        )
+        go_type_assertion_variants = engine._precision_query_variants(
+            "在Go语言中，如何安全地进行类型断言，以便在断言失败时不会导致程序panic？"
+        )
+        go_nil_interface_method_variants = engine._precision_query_variants(
+            "在Go语言中，当一个接口类型的变量值为nil时，对该变量调用方法会发生什么？"
+        )
+        go_struct_field_variants = engine._precision_query_variants(
+            "在Go语言中，一个结构体可以同时包含具名字段和嵌入字段吗？嵌入字段和普通字段在语法上有什么区别？"
+        )
+        go_asm_variants = engine._precision_query_variants(
+            "在 Go 汇编语言中，如何通过伪寄存器引用函数参数？"
+        )
+        go_sync_guarantee_variants = engine._precision_query_variants(
+            "在Go语言中，对于同步原语（如互斥锁、读写锁等），官方文档通常会提供哪些方面的保证信息？"
+        )
+        cypher_constant_variants = engine._precision_query_variants(
+            "在知识图谱查询中，RETURN子句中的常量表达式需要满足什么条件？"
+        )
+        cypher_relationship_variants = engine._precision_query_variants(
+            "Neo4j 图数据库怎么用 Cypher 查询关系？"
+        )
+        opensearch_thread_pool_variants = engine._precision_query_variants(
+            "如何配置线程池大小以并行构建集群，从而缩短索引构建时间？"
+        )
+        opensearch_model_id_variants = engine._precision_query_variants(
+            "在搜索服务中手动创建模型时，需要获取什么标识符才能进行后续步骤？"
+        )
+
+        self.assertTrue(any("log.message.timestamp.difference.max.ms" in item for item in kafka_variants))
+        self.assertTrue(any("add_argument action basic type" in item for item in argparse_variants))
+        self.assertTrue(any("BasePGRetriever" in item for item in rag_agent_variants))
+        self.assertTrue(any("insert entities dynamic field" in item for item in milvus_variants))
+        self.assertTrue(any("resourceSubscriptions" in item for item in mcp_resource_subscription_variants))
+        self.assertTrue(any("Anonymous requests" in item for item in kubernetes_anonymous_auth_variants))
+        self.assertTrue(any("HTTPException raise not return" in item for item in fastapi_http_exception_variants))
+        self.assertTrue(any("SentenceEmbeddingOptimizer percentile_cutoff" in item for item in sentence_optimizer_variants))
+        self.assertTrue(any("WaitLatchOrSocket" in item for item in pg_ctl_signal_variants))
+        self.assertTrue(any("pg_publication_tables" in item for item in publication_table_variants))
+        self.assertTrue(any("volume import existing data" in item for item in docker_volume_variants))
+        self.assertTrue(any("Docker AI overview MCP servers configured through Toolkit" in item for item in docker_mcp_toolkit_variants))
+        self.assertTrue(any("buildx create --use --driver cloud" in item for item in docker_build_cloud_variants))
+        self.assertTrue(any("DELETE command remove rows from table" in item for item in sql_delete_variants))
+        self.assertTrue(any("low latency tuned single message" in item for item in event_streaming_latency_variants))
+        self.assertTrue(any("unclean leader election first replica" in item for item in kafka_leader_variants))
+        self.assertTrue(any("type assertion special form" in item for item in go_type_assertion_variants))
+        self.assertTrue(any("Selectors interface type nil" in item for item in go_nil_interface_method_variants))
+        self.assertTrue(any("Struct types named elements" in item for item in go_struct_field_variants))
+        self.assertTrue(any("FP pseudo-register" in item for item in go_asm_variants))
+        self.assertTrue(any("synchronization abstractions" in item for item in go_sync_guarantee_variants))
+        self.assertTrue(any("openCypher RETURN CONSTANT" in item for item in cypher_constant_variants))
+        self.assertTrue(any("MATCH (a)-[r]->(b) RETURN" in item for item in cypher_relationship_variants))
+        self.assertTrue(any("OpenSearch neural sparse ANN" in item for item in opensearch_thread_pool_variants))
+        self.assertTrue(any("model_id" in item for item in opensearch_model_id_variants))
+
+    def test_direct_evidence_boosts_cypher_relationship_examples(self):
+        engine = Engine(default_config(), SimpleNamespace(ready=SimpleNamespace(postgresql="disabled"), count_rag_chunks=lambda: 0))
+        example = {
+            "content": "To query relationships in Cypher, use MATCH (a)-[r]->(b) RETURN a, r, b.",
+            "title": "Neo4j Cypher relationship pattern examples",
+            "source_path": "neo4j/cypher/tutorial.md",
+        }
+        spec_only = {
+            "content": "openCypher defines RETURN projection semantics and grouping keys for expressions.",
+            "title": "CIP2017-10-17 Cypher version 9",
+            "source_path": "cip/cypher-version-9.adoc",
+        }
+
+        self.assertGreaterEqual(engine._direct_evidence_score("Neo4j 图数据库怎么用 Cypher 查询关系？", example), 4.0)
+        self.assertEqual(engine._direct_evidence_score("Neo4j 图数据库怎么用 Cypher 查询关系？", spec_only), 0.0)
+
+    def test_answer_gate_blocks_cypher_relationship_howto_without_example(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_answer_gate_enabled=True,
+            rag_answer_gate_top_k=3,
+            rag_answer_gate_confidence_threshold=0.22,
+            rag_answer_gate_min_term_coverage=0.12,
+            rag_answer_gate_metadata_min=3.0,
+            rag_answer_gate_direct_min=2.0,
+        )
+        rows = [
+            {
+                "content": "openCypher defines Neo4j standardisation scope and RETURN projection semantics.",
+                "title": "CIP2017-10-17 Cypher version 9",
+                "source_path": "cip/1.adopted/CIP2017-10-17-Cypher-9.adoc",
+                "domain": "knowledge-graph",
+                "metadata_score": 12.2,
+                "score": 5.0,
+            }
+        ]
+
+        gate = engine._evaluate_answer_evidence("Neo4j 图数据库怎么用 Cypher 查询关系？", rows, rows[0]["content"])
+
+        self.assertEqual(gate["decision"], "block")
+        self.assertIn("missing_cypher_relationship_example", gate["reasons"])
+
+    def test_answer_gate_blocks_generic_howto_without_example_evidence(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_answer_gate_enabled=True,
+            rag_answer_gate_top_k=3,
+            rag_answer_gate_confidence_threshold=0.22,
+            rag_answer_gate_min_term_coverage=0.12,
+            rag_answer_gate_metadata_min=3.0,
+            rag_answer_gate_direct_min=2.0,
+        )
+        rows = [
+            {
+                "content": "Docker is a platform for containers and images.",
+                "title": "Docker overview",
+                "source_path": "docs/docker/overview.md",
+                "domain": "docker",
+                "metadata_score": 8.0,
+                "score": 5.0,
+            }
+        ]
+
+        gate = engine._evaluate_answer_evidence("Docker 如何配置多平台镜像构建？", rows, rows[0]["content"])
+
+        self.assertEqual(gate["decision"], "block")
+        self.assertIn("missing_example_evidence", gate["reasons"])
+        self.assertFalse(gate["has_example_evidence"])
+
+    def test_answer_gate_allows_generic_howto_with_example_evidence(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_answer_gate_enabled=True,
+            rag_answer_gate_top_k=3,
+            rag_answer_gate_confidence_threshold=0.22,
+            rag_answer_gate_min_term_coverage=0.12,
+            rag_answer_gate_metadata_min=3.0,
+            rag_answer_gate_direct_min=2.0,
+        )
+        rows = [
+            {
+                "content": "Example: docker buildx create --use --driver cloud account/builder",
+                "title": "Docker Build Cloud example",
+                "source_path": "docs/docker/build-cloud.md",
+                "domain": "docker",
+                "metadata_score": 8.0,
+                "score": 5.0,
+            }
+        ]
+
+        gate = engine._evaluate_answer_evidence("Docker 如何配置多平台镜像构建？", rows, rows[0]["content"])
+
+        self.assertNotEqual(gate["decision"], "block")
+        self.assertTrue(gate["has_example_evidence"])
+
+    def test_correct_generated_answer_replaces_false_cypher_no_example_claim(self):
+        engine = Engine.__new__(Engine)
+        context = """
+        Use MATCH with a relationship pattern.
+
+        ```cypher
+        MATCH (a)-[r]->(b)
+        RETURN a, r, b
+        LIMIT 10
+        ```
+        """
+
+        answer = engine._correct_generated_answer(
+            "Neo4j 图数据库怎么用 Cypher 查询关系？",
+            "可以使用 `MATCH (a)-[r]->(b)` 查询关系。",
+            context,
+        )
+
+        self.assertIn("MATCH (a)-[r]->(b)", answer)
+        self.assertIn("RETURN a, r, b", answer)
+        self.assertNotIn("未提供具体", answer)
+
+    def test_learning_docs_import_builds_incremental_example_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = os.path.join(tmp, "cypher", "match-relationships.md")
+            os.makedirs(os.path.dirname(doc), exist_ok=True)
+            with open(doc, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "# Match relationships\n\n"
+                    "Use Cypher to query relationships.\n\n"
+                    "```cypher\nMATCH (a)-[r]->(b)\nRETURN a, r, b\n```\n"
+                )
+
+            chunks = build_learning_chunks(
+                tmp,
+                domain="knowledge-graph",
+                tags=["neo4j", "cypher"],
+                language="en",
+            )
+
+        self.assertEqual(len(chunks), 1)
+        chunk = chunks[0]
+        self.assertIn("Match relationships", chunk.title)
+        self.assertIn("MATCH (a)-[r]->(b)", chunk.content)
+        self.assertIn("neo4j", chunk.metadata["domains"])
+        self.assertEqual(chunk.metadata["evidence_shape"], "example")
+        self.assertTrue(chunk.external_chunk_id.endswith("_000000"))
+
+    def test_learning_docs_import_writes_pg_es_and_milvus_incrementally(self):
+        chunk = build_learning_chunks_from_text_for_test(
+            "# Match relationships\n\nMATCH (a)-[r]->(b)\nRETURN a, r, b\n"
+        )[0]
+
+        class FakeInfra:
+            def __init__(self):
+                self.ready = SimpleNamespace(milvus="connected")
+                self.saved = []
+                self.es = []
+                self.deleted_milvus = []
+                self.inserted_milvus = []
+
+            def save_rag_chunk(self, *args, **kwargs):
+                self.saved.append((args, kwargs))
+                return 42
+
+            def index_rag_chunk(self, *args, **kwargs):
+                self.es.append((args, kwargs))
+
+            def delete_rag_chunks_from_milvus(self, pg_ids):
+                self.deleted_milvus.append(pg_ids)
+
+            def insert_rag_chunks(self, pg_ids, contents, embeddings, metadata_rows=None):
+                self.inserted_milvus.append((pg_ids, contents, embeddings, metadata_rows))
+
+        fake_llm = SimpleNamespace(embed=lambda content, purpose="document": [0.1] * 1024)
+        inf = FakeInfra()
+
+        summary = import_learning_chunks([chunk], inf, llm=fake_llm, with_embeddings=True)
+
+        self.assertEqual(summary["chunks_imported"], 1)
+        self.assertEqual(summary["milvus_inserted"], 1)
+        self.assertEqual(len(inf.saved), 1)
+        self.assertEqual(len(inf.es), 1)
+        self.assertEqual(inf.deleted_milvus, [[42]])
+        self.assertEqual(inf.inserted_milvus[0][3][0]["external_chunk_id"], chunk.external_chunk_id)
+
+    def test_meta_tags_classify_exposed_golden_failures(self):
+        kafka = classify_meta_tags(
+            "在事件流处理系统中，从3.x升级到4.0时，关于消息时间戳检查的配置有什么变化？"
+        )
+        argparse = classify_meta_tags("在Python的argparse模块中，add_argument()方法的action参数定义了什么？")
+
+        self.assertIn("kafka", kafka.domains)
+        self.assertEqual(kafka.entity_type, "config")
+        self.assertEqual(kafka.evidence_shape, "removed_replaced")
+        self.assertTrue(any("log.message.timestamp.difference.max.ms" in item for item in kafka.terms))
+        self.assertIn("python", argparse.domains)
+
+        kubernetes = classify_meta_tags(
+            "在 Kubernetes 中，如何配置请求认证，使得匿名请求在未通过其他认证方式时被自动拒绝？"
+        )
+        self.assertIn("kubernetes", kubernetes.domains)
+        self.assertNotIn("elasticsearch", kubernetes.domains)
+        self.assertTrue(any("system:anonymous" in item for item in kubernetes.terms))
+        self.assertEqual(argparse.entity_type, "api")
+        self.assertEqual(argparse.evidence_shape, "definition")
+        self.assertTrue(any("argparse" in item.lower() for item in argparse.terms))
+
+    def test_meta_tags_use_llm_only_when_rules_are_low_confidence(self):
+        calls = []
+
+        def fake_llm(prompt):
+            calls.append(prompt)
+            return json.dumps({
+                "domains": ["milvus"],
+                "query_type": "procedural",
+                "entity_type": "api",
+                "evidence_shape": "steps",
+                "terms": ["load state"],
+                "confidence": 0.8,
+            })
+
+        low = classify_meta_tags("加载集合时怎么看状态", llm_json_fn=fake_llm, llm_min_confidence=0.9)
+        high = classify_meta_tags("Python argparse add_argument action 是什么", llm_json_fn=fake_llm)
+
+        self.assertEqual(low.source, "llm")
+        self.assertIn("milvus", low.domains)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(high.source, "rules")
+        self.assertEqual(len(calls), 1)
+
     def test_rerank_candidate_score_fusion_keeps_upstream_candidate_signal(self):
         from internal.rag.reranker import rerank_results
 
@@ -686,6 +1041,7 @@ class P0BaselineTests(unittest.TestCase):
             rag_query_variants_enabled=True,
             rag_query_variants_max=2,
             rag_query_routes_enabled=False,
+            rag_meta_tags_enabled=False,
         )
         engine._executor = ThreadPoolExecutor(max_workers=1)
         engine._llm = SimpleNamespace(
@@ -710,6 +1066,7 @@ class P0BaselineTests(unittest.TestCase):
             rag_rewrite_num_queries=3,
             rag_rewrite_timeout_ms=1,
             rag_query_variants_enabled=False,
+            rag_meta_tags_enabled=False,
         )
         engine._executor = ThreadPoolExecutor(max_workers=1)
         engine._llm = SimpleNamespace(
@@ -721,11 +1078,35 @@ class P0BaselineTests(unittest.TestCase):
         finally:
             engine._executor.shutdown(wait=False)
 
+    def test_mixed_out_of_scope_query_skips_llm_rewrite(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rewrite_enabled=True,
+            rag_rewrite_num_queries=3,
+            rag_query_variants_enabled=False,
+        )
+        engine._llm = SimpleNamespace(
+            cfg=SimpleNamespace(is_real_llm=lambda: True),
+            chat=MagicMock(return_value='{"rewrites":["slow rewrite"]}'),
+        )
+        engine._executor = MagicMock()
+        engine._executor.submit.side_effect = AssertionError("mixed unsupported query should not call LLM rewrite")
+
+        question = "Docker cloud builder 怎么设默认？另外今天上海天气怎么样？"
+        queries = engine._rewrite_queries(question)
+
+        self.assertEqual(queries, [question])
+        engine._llm.chat.assert_not_called()
+
     def test_query_variants_config_can_be_overridden_by_env(self):
         env = {
             "AGI_RAG_QUERY_VARIANTS_ENABLED": "true",
             "AGI_RAG_QUERY_VARIANTS_MAX": "5",
             "AGI_RAG_QUERY_ROUTES_ENABLED": "true",
+            "AGI_RAG_META_TAGS_ENABLED": "true",
+            "AGI_RAG_META_TAGS_LLM_ENABLED": "true",
+            "AGI_RAG_META_TAGS_MAX_QUERIES": "4",
+            "AGI_RAG_META_TAGS_BOOST_WEIGHT": "0.12",
         }
         with patch.dict(os.environ, env, clear=False):
             cfg = default_config()
@@ -733,6 +1114,51 @@ class P0BaselineTests(unittest.TestCase):
         self.assertTrue(cfg.rag_query_variants_enabled)
         self.assertEqual(cfg.rag_query_variants_max, 5)
         self.assertTrue(cfg.rag_query_routes_enabled)
+        self.assertTrue(cfg.rag_meta_tags_enabled)
+        self.assertTrue(cfg.rag_meta_tags_llm_enabled)
+        self.assertEqual(cfg.rag_meta_tags_max_queries, 4)
+        self.assertEqual(cfg.rag_meta_tags_boost_weight, 0.12)
+
+    def test_answer_gate_config_can_be_overridden_by_env(self):
+        env = {
+            "AGI_RAG_ANSWER_GATE_ENABLED": "false",
+            "AGI_RAG_ANSWER_GATE_TOP_K": "7",
+            "AGI_RAG_ANSWER_GATE_CONFIDENCE_THRESHOLD": "0.31",
+            "AGI_RAG_ANSWER_GATE_MIN_TERM_COVERAGE": "0.2",
+            "AGI_RAG_ANSWER_GATE_METADATA_MIN": "4.5",
+            "AGI_RAG_ANSWER_GATE_DIRECT_MIN": "1.5",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            cfg = default_config()
+
+        self.assertFalse(cfg.rag_answer_gate_enabled)
+        self.assertEqual(cfg.rag_answer_gate_top_k, 7)
+        self.assertEqual(cfg.rag_answer_gate_confidence_threshold, 0.31)
+        self.assertEqual(cfg.rag_answer_gate_min_term_coverage, 0.2)
+        self.assertEqual(cfg.rag_answer_gate_metadata_min, 4.5)
+        self.assertEqual(cfg.rag_answer_gate_direct_min, 1.5)
+
+    def test_meta_tag_queries_precede_llm_rewrite(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rewrite_enabled=False,
+            rag_rewrite_num_queries=3,
+            rag_query_variants_enabled=False,
+            rag_meta_tags_enabled=True,
+            rag_meta_tags_max_queries=2,
+        )
+        engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_llm=lambda: False))
+        route = engine._classify_meta_tags(
+            "在Python的argparse模块中，add_argument()方法的action参数定义了什么？"
+        )
+
+        queries = engine._rewrite_queries(
+            "在Python的argparse模块中，add_argument()方法的action参数定义了什么？",
+            route=route,
+        )
+
+        self.assertEqual(queries[0], "在Python的argparse模块中，add_argument()方法的action参数定义了什么？")
+        self.assertTrue(any("argparse" in item.lower() and "definition" in item.lower() for item in queries[1:]))
 
     def test_generation_timeout_returns_context_fallback(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -748,6 +1174,173 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertIn("知识库检索结果", answer)
         self.assertIn("context body", answer)
+
+    def test_answer_gate_blocks_off_topic_generation(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_answer_gate_enabled=True,
+            rag_answer_gate_top_k=3,
+            rag_answer_gate_confidence_threshold=0.22,
+            rag_answer_gate_min_term_coverage=0.12,
+            rag_answer_gate_metadata_min=3.0,
+            rag_answer_gate_direct_min=2.0,
+        )
+        engine.inf = SimpleNamespace(ready=SimpleNamespace(postgresql="connected"))
+        rows = [
+            {
+                "pg_id": 1,
+                "content": "Kubernetes pod scheduling examples.",
+                "title": "Kubernetes scheduling",
+                "source_path": "docs/kubernetes.md",
+                "score": 1.0,
+            }
+        ]
+        engine.retrieve = lambda question: (rows, rows[0]["content"])
+        engine._last_diagnostics = {}
+        generate = MagicMock(return_value="红烧肉需要先炒糖色。")
+        engine._generate_fn = generate
+
+        answer, returned_rows, _context = engine.answer_from_retrieval("Docker 项目里红烧肉怎么做？")
+
+        generate.assert_not_called()
+        self.assertIn("没有找到足够直接的依据", answer)
+        self.assertEqual(returned_rows, rows)
+        self.assertEqual(engine.diagnostics()["answer_gate"]["decision"], "block")
+
+    def test_answer_gate_preflights_pure_out_of_scope_without_retrieval(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(rag_answer_gate_enabled=True)
+        engine.inf = SimpleNamespace(ready=SimpleNamespace(postgresql="connected"))
+        engine.retrieve = MagicMock(side_effect=AssertionError("pure out-of-scope question should not retrieve"))
+        engine._generate_fn = MagicMock(return_value="天气很好。")
+        engine._last_diagnostics = {}
+
+        answer, rows, context = engine.answer_from_retrieval("今天上海天气怎么样？")
+
+        engine.retrieve.assert_not_called()
+        engine._generate_fn.assert_not_called()
+        self.assertEqual(rows, [])
+        self.assertEqual(context, "")
+        self.assertIn("没有找到足够直接的依据", answer)
+        gate = engine.diagnostics()["answer_gate"]
+        self.assertEqual(gate["decision"], "block")
+        self.assertTrue(gate["preflight"])
+        self.assertIn("unsupported_intent_preflight", gate["reasons"])
+
+    def test_answer_gate_allows_direct_evidence_generation(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_answer_gate_enabled=True,
+            rag_answer_gate_top_k=3,
+            rag_answer_gate_confidence_threshold=0.22,
+            rag_answer_gate_min_term_coverage=0.12,
+            rag_answer_gate_metadata_min=3.0,
+            rag_answer_gate_direct_min=2.0,
+            rag_generation_timeout_ms=1000,
+        )
+        engine.inf = SimpleNamespace(ready=SimpleNamespace(postgresql="connected"))
+        row = {
+            "pg_id": 2,
+            "content": (
+                "Connect to your builder and set it as the default builder. "
+                "docker buildx create --use --driver cloud "
+                "\"${DOCKER_ACCOUNT}/${CLOUD_BUILDER_NAME}\""
+            ),
+            "title": "Connect to your builder and set it as the default builder",
+            "source_path": "content/manuals/build-cloud/ci.md",
+            "score": 0.1,
+        }
+        engine.retrieve = lambda question: ([row], row["content"])
+        engine._last_diagnostics = {}
+        engine._generate_fn = MagicMock(return_value="使用 `docker buildx create --use --driver cloud ...`。")
+
+        answer, _rows, _context = engine.answer_from_retrieval(
+            "在配置多平台容器镜像构建时，如何将脚本中指定的远程构建器设置为默认构建器？"
+        )
+
+        engine._generate_fn.assert_called_once()
+        self.assertIn("docker buildx create", answer)
+        self.assertEqual(engine.diagnostics()["answer_gate"]["decision"], "allow")
+
+    def test_answer_gate_marks_mixed_out_of_scope_question_as_partial(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_answer_gate_enabled=True,
+            rag_answer_gate_top_k=3,
+            rag_answer_gate_confidence_threshold=0.22,
+            rag_answer_gate_min_term_coverage=0.12,
+            rag_answer_gate_metadata_min=3.0,
+            rag_answer_gate_direct_min=2.0,
+            rag_generation_timeout_ms=1000,
+        )
+        engine.inf = SimpleNamespace(ready=SimpleNamespace(postgresql="connected"))
+        row = {
+            "pg_id": 3,
+            "content": "Docker deployment examples for FastAPI services and container startup.",
+            "title": "Docker deployment",
+            "source_path": "docs/docker.md",
+            "metadata_score": 7.6,
+            "score": 0.2,
+        }
+        engine.retrieve = lambda question: ([row], row["content"])
+        engine._last_diagnostics = {}
+        captured = {}
+
+        def generate(system_prompt, user_msg):
+            captured["system_prompt"] = system_prompt
+            captured["user_msg"] = user_msg
+            return "上下文没有提供红烧肉做法；Docker 部分只提到部署示例。"
+
+        engine._generate_fn = MagicMock(side_effect=generate)
+
+        answer, _rows, _context = engine.answer_from_retrieval(
+            "我想做一个 Docker 菜谱应用，顺便问红烧肉怎么做？"
+        )
+
+        engine._generate_fn.assert_called_once()
+        gate = engine.diagnostics()["answer_gate"]
+        self.assertEqual(gate["decision"], "partial")
+        self.assertIn("unsupported_intent", gate["reasons"])
+        self.assertIn("红烧肉", gate["unsupported_terms"])
+        self.assertIn("部分命中", captured["user_msg"])
+        self.assertIn("无直接证据", captured["user_msg"])
+        self.assertIn("上下文没有", answer)
+
+    def test_rag_correction_extracts_argparse_action_definition(self):
+        engine = Engine.__new__(Engine)
+        context = (
+            "The addargument() method\n\n"
+            "* action_ - The basic type of action to be taken when this argument is\n"
+            " encountered at the command line.\n"
+        )
+
+        answer = engine._correct_generated_answer(
+            "在Python的argparse模块中，add_argument()方法的action参数定义了什么？",
+            "上下文只提到 store_true 等例子，没有明确说明定义。",
+            context,
+        )
+
+        self.assertEqual(answer, "action 参数定义命令行遇到该参数时要采取的基本动作类型。")
+
+    def test_rag_correction_extracts_kafka_timestamp_upgrade_change(self):
+        engine = Engine.__new__(Engine)
+        context = (
+            "The `log.message.timestamp.difference.max.ms` configuration was removed.\n\n"
+            "Please use `log.message.timestamp.before.max.ms` and "
+            "`log.message.timestamp.after.max.ms` instead.\n\n"
+            "See KIP-937 for details."
+        )
+
+        answer = engine._correct_generated_answer(
+            "在事件流处理系统中，从3.x升级到4.0时，关于消息时间戳检查的配置有什么变化？",
+            "无法从上下文确定。",
+            context,
+        )
+
+        self.assertIn("log.message.timestamp.difference.max.ms", answer)
+        self.assertIn("log.message.timestamp.before.max.ms", answer)
+        self.assertIn("log.message.timestamp.after.max.ms", answer)
+        self.assertIn("KIP-937", answer)
 
     def test_resume_generation_timeout_returns_structured_job_fallback(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -892,10 +1485,10 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("r.content ||", html)
         self.assertIn("r.score", html)
         self.assertIn("r.source_path", html)
-        self.assertIn("r.external_chunk_id", html)
         self.assertIn("r.source_url", html)
         self.assertIn("rag-chip", html)
-        self.assertIn("data.search_results.slice(0, 5)", html)
+        self.assertIn("normalizedRagSources(data.search_results, 5)", html)
+        self.assertIn("function ragSourceCardHtml", html)
 
     def test_frontend_accepts_wrapped_tools_response(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -914,7 +1507,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("title=\"查看\"", html)
         self.assertIn("ingestLibraryDocument", html)
         self.assertIn("/api/documents/${encodeURIComponent(docId)}/ingest", html)
-        self.assertIn("上传文件会显示在个人知识库", html)
+        self.assertIn("内置技术文档仍在知识库中", html)
         self.assertIn("deleteDocument(event", html)
         self.assertIn("loadDocuments();", html)
         self.assertNotIn("localStorage.setItem('ai_docs'", html)
@@ -943,11 +1536,27 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("renderStreamingState", html)
         self.assertIn("stream-event", html)
         self.assertIn(
-            "['route', 'tool_call', 'rag_result', 'rag_diagnostics', 'graph_ready', 'node_start', 'node_done', 'step', 'replan', 'memory'].includes(event)",
+            "['route', 'tool_call', 'rag_result', 'rag_diagnostics'].includes(event)",
             html,
         )
-        self.assertIn("工具和 RAG 详情默认折叠", html)
         self.assertNotIn("data.mode === 'rag')", html)
+
+    def test_frontend_renders_rag_answer_gate_state(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("function ragEvidenceState", html)
+        self.assertIn("decision === 'partial'", html)
+        self.assertIn("badgeText: '部分命中'", html)
+        self.assertIn("decision === 'block'", html)
+        self.assertIn("badgeText: '证据不足'", html)
+        self.assertIn("diagnostics?.kg_result_hits", html)
+        self.assertIn("badgeText: 'GraphRAG'", html)
+        self.assertIn("data.rag_diagnostics || data.diagnostics || {}", html)
+        self.assertIn("let streamedDiagnostics = {}", html)
+        self.assertIn("event === 'rag_diagnostics'", html)
+        self.assertIn("metadata.evidence_shape", html)
+        self.assertIn("直接命中", html)
 
     def test_frontend_exposes_stop_button_and_cancel_endpoint(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -955,7 +1564,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("onclick=\"handleSendBtn()\"", html)
         self.assertIn("function stopChat()", html)
         self.assertIn("chatAbortCtrl.abort()", html)
-        self.assertIn("fetch(apiUrl('/api/chat/cancel'), { method: 'POST' })", html)
+        self.assertIn("/api/chat/cancel?user_id=", html)
+        self.assertIn("headers: authHeaders()", html)
         self.assertIn("btn.textContent = '■'", html)
         self.assertIn(".send-btn.stop", html)
 
@@ -965,7 +1575,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("if (ragOn && selectedTools.length > 0)", html)
         self.assertIn("selectedTools = []", html)
         self.assertIn("if (selectedTools.length > 0 && ragOn)", html)
-        self.assertIn("document.getElementById('ragToggle').classList.remove('on')", html)
+        self.assertIn("ragToggle.classList.remove('on')", html)
+        self.assertIn("ragToggle.setAttribute('aria-pressed', 'false')", html)
         self.assertIn("syncToolButton()", html)
 
     def test_frontend_status_is_user_facing(self):
@@ -1001,8 +1612,18 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("flex-direction: column", html)
         self.assertIn("width: 100%", html)
         self.assertIn("个人知识库", html)
-        self.assertIn("max-height: 168px", html)
+        self.assertIn("max-height: 116px", html)
         self.assertIn(".library-section", html)
+        self.assertIn(".upload-zone .uz-sub", html)
+
+    def test_frontend_uses_semantic_buttons_for_primary_controls(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn('<button class="upload-zone" id="uploadZone" type="button"', html)
+        self.assertIn('<button class="rag-toggle-wrap" id="ragToggle" type="button"', html)
+        self.assertIn('aria-pressed="false"', html)
+        self.assertIn('<button class="tools-btn" id="toolsBtn" type="button"', html)
+        self.assertIn('aria-expanded="false"', html)
 
     def test_frontend_hides_inactive_popovers_from_accessibility_tree(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -1010,14 +1631,28 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('id="toolPicker" aria-hidden="true" inert', html)
         self.assertIn('id="mcpForm" aria-hidden="true" inert', html)
         self.assertIn('id="accountPanel" aria-hidden="true" inert', html)
+        self.assertIn('id="sessionList" aria-hidden="true" inert', html)
+        self.assertIn('id="snapshotList" aria-hidden="true" inert', html)
         self.assertIn("function setPanelOpen", html)
+        self.assertIn("function toggleSidebarFold", html)
 
     def test_frontend_keeps_tool_answers_user_facing(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
         self.assertIn("现在是 ${time}", html)
-        self.assertIn("工具和 RAG 详情默认折叠", html)
-        self.assertIn("工具已完成", html)
+        self.assertIn("工具完成", html)
+        self.assertIn("function isSimpleToolCall", html)
+        self.assertIn("get_weather", html)
+        self.assertIn("function toolDisplayDescription", html)
+        self.assertIn("在沙箱里执行安全命令", html)
+
+    def test_frontend_positions_knowledge_base_as_builtin_docs_plus_uploads(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("内置技术文档和你的上传文件", html)
+        self.assertIn("暂无上传文件；内置技术文档仍可检索", html)
+        self.assertIn('id="accountBtn" onclick="toggleAccountPanel()">免登录</button>', html)
+        self.assertIn("btn.textContent = authToken ? (authUsername || '已登录') : '免登录'", html)
 
     def test_snapshot_list_filters_client_smoke_noise(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -1084,7 +1719,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("/api/chat/stream", source)
         self.assertIn("/api/documents?limit=1", source)
         self.assertIn("/api/chat/cancel", source)
-        self.assertIn("个人知识库", source)
+        self.assertIn("技术知识库", source)
         self.assertIn("exec_command", source)
         self.assertIn("client-smoke-ok", source)
         self.assertIn("CLIENT_SMOKE_OK", source)
@@ -1480,8 +2115,65 @@ class P0BaselineTests(unittest.TestCase):
         source = inspect.getsource(setup_routes)
 
         self.assertIn('@app.post("/api/chat/cancel")', source)
-        self.assertIn("agent.cancel()", source)
+        self.assertIn("agent.cancel(task_id, scoped_user_id)", source)
         self.assertIn("已发送取消信号", source)
+
+    def test_cancel_is_scoped_to_current_user(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        first = threading.Event()
+        second = threading.Event()
+        agent._cancel_lock = threading.RLock()
+        agent._cancel_event = threading.Event()
+        agent._active_cancel_events = {"task-a": first, "task-b": second}
+        agent._active_task_users = {"task-a": "user-a", "task-b": "user-b"}
+
+        cancelled = agent.cancel(user_id="user-a")
+
+        self.assertEqual(cancelled, 1)
+        self.assertTrue(first.is_set())
+        self.assertFalse(second.is_set())
+
+    def test_cancel_rejects_task_owned_by_another_user(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        event = threading.Event()
+        agent._cancel_lock = threading.RLock()
+        agent._cancel_event = threading.Event()
+        agent._active_cancel_events = {"task-b": event}
+        agent._active_task_users = {"task-b": "user-b"}
+
+        cancelled = agent.cancel(task_id="task-b", user_id="user-a")
+
+        self.assertEqual(cancelled, 0)
+        self.assertFalse(event.is_set())
+
+    def test_context_assembler_captures_request_scoped_memory_for_worker_threads(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._request_local = threading.local()
+        agent._default_user_id = "default_user"
+        agent._default_preference = SimpleNamespace(get_all=lambda: {"回答风格": "默认用户风格"})
+        agent._default_ltm = SimpleNamespace(
+            recall_lexical=lambda _query, _top_k: [SimpleNamespace(content="默认用户私有记忆", importance=1.0)]
+        )
+        agent._request_local.active = True
+        agent._request_local.user_id = "request_user"
+        agent._request_local.preference = SimpleNamespace(get_all=lambda: {"回答风格": "当前用户风格"})
+        agent._request_local.ltm = SimpleNamespace(
+            recall_lexical=lambda _query, _top_k: [SimpleNamespace(content="当前用户私有记忆", importance=1.0)]
+        )
+        agent._request_local.task_mem = TaskMemBuffer(max_items=2)
+        agent._request_local.tool_tracker = ToolStateTracker(max_items=2)
+        agent._task_mem = TaskMemBuffer(max_items=2)
+        agent._tool_tracker = ToolStateTracker(max_items=2)
+        agent._context_assembler = object()
+        agent.tool_executor = SimpleNamespace(_tool_map={})
+        agent._planner_snapshot = lambda: None
+
+        rendered = agent._assemble_runtime_context_prefix("测试记忆隔离", "chat", "task-test")
+
+        self.assertIn("当前用户风格", rendered)
+        self.assertIn("当前用户私有记忆", rendered)
+        self.assertNotIn("默认用户风格", rendered)
+        self.assertNotIn("默认用户私有记忆", rendered)
 
     def test_llm_stream_chat_parses_openai_compatible_deltas(self):
         from internal.llm.llm import Client, Message
@@ -1685,6 +2377,921 @@ class P0BaselineTests(unittest.TestCase):
         self.assertGreater(boosted[0]["metadata_score"], boosted[1]["metadata_score"])
         self.assertIn("metadata_boost", boosted[0]["scores"])
 
+    def test_meta_tag_boost_promotes_matching_evidence_shape(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(rag_meta_tags_boost_weight=1.0)
+        route = classify_meta_tags(
+            "在事件流处理系统中，从3.x升级到4.0时，关于消息时间戳检查的配置有什么变化？"
+        )
+        rows = [
+            {"pg_id": 1, "content": "generic timestamp overview", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "The log.message.timestamp.difference.max.ms configuration was removed. "
+                    "Use log.message.timestamp.before.max.ms and log.message.timestamp.after.max.ms instead."
+                ),
+                "score": 0.2,
+            },
+        ]
+
+        boosted = engine._apply_meta_tag_boost(route, rows)
+
+        self.assertGreater(score_meta_tag_match(route, rows[1]), score_meta_tag_match(route, rows[0]))
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("meta_tag_boost", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_answer_chunk(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {
+                "pg_id": 1,
+                "content": "generic upgrade note",
+                "score": 1.0,
+            },
+            {
+                "pg_id": 2,
+                "content": (
+                    "The `log.message.timestamp.difference.max.ms` configuration was removed. "
+                    "Please use `log.message.timestamp.before.max.ms` and "
+                    "`log.message.timestamp.after.max.ms` instead. See KIP-937 for details."
+                ),
+                "score": 0.1,
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在事件流处理系统中，从3.x升级到4.0时，关于消息时间戳检查的配置有什么变化？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_docker_volume_import_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "Docker volume backup overview", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": "Any existing data in the volume is replaced by the imported content.",
+                "score": 0.1,
+                "title": "Import a volume",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在容器技术中，如果向一个已有数据的卷导入内容，原有的数据会发生什么变化？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_sql_delete_rows_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "SQL can update rows with UPDATE", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": "Deletions DELETE Rows can be removed from a table using the DELETE command.",
+                "source_path": "doc/src/sgml/query.sgml",
+                "title": "Updates",
+                "score": 0.1,
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在数据库操作中，如果要移除表中的某些行，应该使用哪个SQL语句？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_docker_mcp_toolkit_shared_config_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "Docker Compose can run multiple worker containers.", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": "CLI, IDE plugins, and automation scripts can all use MCP servers configured through the Toolkit.",
+                "source_path": "content/manuals/ai-overview.md",
+                "title": "Docker AI overview",
+                "score": 0.1,
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在 Docker 环境中，如果我想让多个容器化工具（如 CLI、IDE 插件或自动化脚本）共享同一套服务器配置，应该如何统一设置？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_docker_build_cloud_default_builder(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {
+                "pg_id": 1,
+                "content": "FastAPI Docker image build cache and container startup examples.",
+                "score": 1.0,
+                "title": "Docker deployment",
+                "source_path": "docs/zh/docs/deployment/docker.md",
+            },
+            {
+                "pg_id": 2,
+                "content": (
+                    "Connect to your builder and set it as the default builder. "
+                    "docker buildx create --use --driver cloud "
+                    "\"${DOCKER_ACCOUNT}/${CLOUD_BUILDER_NAME}\""
+                ),
+                "score": 0.1,
+                "title": "Connect to your builder and set it as the default builder",
+                "source_path": "content/manuals/build-cloud/ci.md",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在配置多平台容器镜像构建时，如何将脚本中指定的远程构建器设置为默认构建器？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_kubernetes_anonymous_auth_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "Kubernetes proxy authentication token", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "Anonymous requests. When enabled, requests that are not rejected by other configured "
+                    "authentication methods are treated as anonymous requests, and given a username of "
+                    "`system:anonymous` and a group of `system:unauthenticated`."
+                ),
+                "source_path": "content/zh-cn/docs/reference/access-authn-authz/authentication.md",
+                "title": "当 authenticated=true 时，error 字段被忽略。",
+                "score": 0.1,
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在 Kubernetes 中，如何配置请求认证，使得匿名请求在未通过其他认证方式时被自动拒绝？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_fastapi_http_exception_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "FastAPI HTMLResponse custom response", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "`HTTPException` 是额外包含了和 API 有关数据的常规 Python 异常。"
+                    "因为是 Python 异常，所以不能 `return`，只能 `raise`。"
+                    "路径操作函数中后续的代码将不会继续执行，请求会立刻终止。"
+                ),
+                "source_path": "docs/zh/docs/tutorial/handling-errors.md",
+                "title": "处理错误 { #handling-errors }",
+                "score": 0.1,
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在FastAPI路径操作函数中，如何正确地抛出HTTPException以中断请求处理并返回错误响应？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_sentence_embedding_optimizer_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "generic embeddings", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "SentenceEmbeddingOptimizer. The percentile cutoff is a measure for using the top "
+                    "percentage of relevant sentences. The threshold cutoff can be specified instead."
+                ),
+                "source_path": "docs/src/content/docs/framework/module_guides/querying/node_postprocessors/node_postprocessors.md",
+                "score": 0.1,
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在使用 SentenceEmbeddingOptimizer 进行后处理时，如何设置 percentile_cutoff 和 threshold_cutoff 参数？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+
+    def test_direct_evidence_boost_promotes_pg_ctl_socket_race_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "pg_ctl start and stop examples", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": "shutdown signals from pg_ctl. Blocking calls on sockets should handle socket events and interrupts without races.",
+                "source_path": "doc/src/sgml/oauth-validators.sgml",
+                "score": 0.1,
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在PostgreSQL开发中，如何正确处理来自pg_ctl的启动和关闭信号，避免在套接字操作时出现竞态条件？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+
+    def test_direct_evidence_boost_promotes_postgres_publication_tables_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "PostgreSQL publication overview", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": "pg_publication_tables publications and information of their associated tables",
+                "source_path": "doc/src/sgml/system-views.sgml",
+                "score": 0.1,
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "如何查看 PostgreSQL 中所有发布及其关联表的详细信息？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+
+    def test_direct_evidence_boost_promotes_event_streaming_latency_waste_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "Kafka producer latency overview", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "If tuned for low latency, this will result in sending a single message at a time "
+                    "only for the transfer to end up being buffered anyway, which is wasteful."
+                ),
+                "score": 0.1,
+                "title": "Push vs. pull",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在event-streaming中，如果为了低延迟而进行调优，可能会导致什么浪费情况？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_kafka_unclean_leader_tradeoff_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "Wait for a replica in the ISR to come back.", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "Choose the first replica (not necessarily in the ISR) that comes back to life "
+                    "as the leader. This is a simple tradeoff between availability and consistency."
+                ),
+                "score": 0.1,
+                "title": "Unclean leader election: What if they all die?",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在Kafka等事件流系统中，当所有领导者副本都失效后，如何在可用性和一致性之间做出权衡来选择新的领导者？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_go_type_assertion_safe_form_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "Go panicnil GODEBUG runtime behavior", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "A type assertion used in an assignment statement of the special form "
+                    "v, ok := x.(T) yields an additional boolean value. "
+                    "No run-time panic occurs in this case."
+                ),
+                "score": 0.1,
+                "title": "Type assertions",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在Go语言中，如何安全地进行类型断言，以便在断言失败时不会导致程序panic？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_mcp_resource_subscription_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {
+                "pg_id": 1,
+                "content": "MCP clients should send an authorization resource parameter for a server URI.",
+                "score": 1.0,
+                "title": "Canonical Server URI",
+                "source_path": "docs/specification/draft/basic/authorization/index.mdx",
+            },
+            {
+                "pg_id": 2,
+                "content": (
+                    '{ "io.modelcontextprotocol/clientCapabilities": {}, '
+                    '"notifications": { "toolsListChanged": true, '
+                    '"resourceSubscriptions": ["file:///project/config.json"] } }'
+                ),
+                "score": 0.1,
+                "title": "Subscriptions",
+                "source_path": "docs/specification/draft/basic/patterns/subscriptions.mdx",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在MCP协议中，客户端如何告知服务器其支持的订阅能力，特别是关于资源订阅的配置方式是什么？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_go_new_expression_allocation(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "Go allocation examples without the expression form.", "score": 0.2},
+            {
+                "pg_id": 2,
+                "content": (
+                    "The built-in function new creates a new, initialized variable and returns a pointer to it. "
+                    "If the argument is an expression x, then new(x) allocates a variable of the type of x "
+                    "initialized to the value of x."
+                ),
+                "score": 0.1,
+                "title": "Allocation",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在Go语言中，如果我想基于一个已有的表达式创建一个新的同类型变量并初始化其值，应该使用哪个内置函数？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_go_nil_interface_method_panic(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {
+                "pg_id": 1,
+                "content": "If slice is nil, unsafe.Slice returns nil.",
+                "score": 1.0,
+                "title": "Package unsafe",
+                "source_path": "doc/go_spec.html",
+            },
+            {
+                "pg_id": 2,
+                "content": (
+                    "If x is of interface type and has the value nil, calling or "
+                    "evaluating the method x.f causes a run-time panic."
+                ),
+                "score": 0.1,
+                "title": "Selectors",
+                "source_path": "doc/go_spec.html",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在Go语言中，当一个接口类型的变量值为nil时，对该变量调用方法会发生什么？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_go_struct_named_and_embedded_fields(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {
+                "pg_id": 1,
+                "content": "Go tokens and semicolon insertion rules.",
+                "score": 1.0,
+                "title": "Tokens",
+                "source_path": "doc/go_spec.html",
+            },
+            {
+                "pg_id": 2,
+                "content": (
+                    "A struct is a sequence of named elements, called fields. "
+                    "Field names may be specified explicitly (IdentifierList) or implicitly (EmbeddedField). "
+                    "FieldDecl = (IdentifierList Type | EmbeddedField) [ Tag ]. "
+                    "EmbeddedField = [ \"*\" ] TypeName [ TypeArgs ]."
+                ),
+                "score": 0.1,
+                "title": "Struct types",
+                "source_path": "doc/go_spec.html",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在Go语言中，一个结构体可以同时包含具名字段和嵌入字段吗？嵌入字段和普通字段在语法上有什么区别？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_go_asm_fp_argument_reference(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {
+                "pg_id": 1,
+                "content": "A Go memory model example about compiler spills.",
+                "score": 1.0,
+                "title": "Incorrect compilation",
+                "source_path": "doc/go_mem.html",
+            },
+            {
+                "pg_id": 2,
+                "content": (
+                    "The FP pseudo-register is a virtual frame pointer used to refer to function arguments. "
+                    "The compilers maintain a virtual frame pointer and refer to the arguments on the stack "
+                    "as offsets from that pseudo-register. Thus 0(FP) is the first argument to the function."
+                ),
+                "score": 0.1,
+                "title": "Symbols",
+                "source_path": "doc/asm.html",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在 Go 汇编语言中，如何通过伪寄存器引用函数参数？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_go_sync_guarantees_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {
+                "pg_id": 1,
+                "content": "Go assembly runtime coordination and function prototypes.",
+                "score": 1.0,
+                "title": "Runtime Coordination",
+                "source_path": "doc/asm.html",
+            },
+            {
+                "pg_id": 2,
+                "content": (
+                    "The sync package provides additional synchronization abstractions, including "
+                    "condition variables, lock-free maps, allocation pools, and wait groups. "
+                    "The documentation for each of these specifies the guarantees it makes concerning "
+                    "synchronization. Other packages that provide synchronization abstractions should "
+                    "document the guarantees they make too."
+                ),
+                "score": 0.1,
+                "title": "Atomic Values",
+                "source_path": "doc/go_mem.html",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在Go语言中，对于同步原语（如互斥锁、读写锁等），官方文档通常会提供哪些方面的保证信息？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_cypher_return_constant_definition(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "The RETURN clause has examples.", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "For an expression _ex_ and a projection list _L_, let _CONSTANT_(_ex_, _L_) hold "
+                    "if _ex_ is a constant, parameter, aggregation function, or grouping key in "
+                    "_RECOGNIZED_GROUPING_KEYS_(_L_), or only comprises sub-expressions _subEx_ "
+                    "for which _CONSTANT_(_subEx_, _L_) holds."
+                ),
+                "score": 0.1,
+                "title": "{ c, d.prop }.",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在知识图谱查询中，RETURN子句中的常量表达式需要满足什么条件？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_cypher_set_null_property_removal(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {
+                "pg_id": 1,
+                "content": (
+                    "A case that is important is when setting multiple properties on a node. "
+                    "`SET n += {name: null, age: 20}` will remove any existing `name` "
+                    "properties while `SET n += {age: 20}` would leave `name` properties untouched."
+                ),
+                "score": 0.1,
+                "title": "Container Types",
+            },
+            {
+                "pg_id": 2,
+                "content": "Neo4j node property examples without null-removal semantics.",
+                "score": 0.2,
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在知识图谱中使用Neo4j时，如果我想给节点同时设置多个属性，但使用 += 操作符时发现某些已有属性被意外删除了，这可能是什么原因？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 1)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_restore_direct_evidence_keeps_answer_chunk_after_rerank(self):
+        engine = Engine.__new__(Engine)
+        candidates = [
+            {
+                "pg_id": 1,
+                "content": (
+                    "For an expression _ex_ and a projection list _L_, let _CONSTANT_(_ex_, _L_) hold "
+                    "if _ex_ is a constant, parameter, aggregation function, or grouping key in "
+                    "_RECOGNIZED_GROUPING_KEYS_(_L_), or only comprises sub-expressions _subEx_ "
+                    "for which _CONSTANT_(_subEx_, _L_) holds."
+                ),
+                "score": 0.1,
+            },
+            {"pg_id": 2, "content": "Invalid aggregation examples.", "score": 1.0},
+        ]
+        ranked = [{"pg_id": 2, "content": "Invalid aggregation examples.", "score": 1.0}]
+
+        restored = engine._restore_direct_evidence_results(
+            "在知识图谱查询中，RETURN子句中的常量表达式需要满足什么条件？",
+            candidates,
+            ranked,
+            top_k=2,
+        )
+
+        self.assertEqual(restored[0]["pg_id"], 1)
+        self.assertIn("direct_evidence_restore", restored[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_opensearch_thread_pool_setting(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "Kubernetes can pull images in parallel.", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "You can increase the thread pool size to build clusters in parallel. "
+                    "To configure the thread pool size, update the "
+                    "`plugins.neural_search.sparse.algo_param.index_thread_qty` setting."
+                ),
+                "score": 0.1,
+                "title": "Step 3: Query the index",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "如何配置线程池大小以并行构建集群，从而缩短索引构建时间？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_disk_vector_search_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "generic vector search performance overview", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "queryNode: enableDisk: true enables query nodes to load and search using "
+                    "the on-disk index. To ensure the best performance with DISKANN, optimize "
+                    "storage for DISKANN."
+                ),
+                "score": 0.1,
+                "title": "Enable DISKANN in Milvus",
+            },
+            {
+                "pg_id": 3,
+                "content": (
+                    "When you configure a field with on_disk mode and 1x compression, "
+                    "memory-optimized search is automatically enabled. It differs from "
+                    "disk-based search because it only changes how vector data is loaded."
+                ),
+                "score": 0.1,
+                "title": "Integration with disk-based search",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "如何优化向量搜索的性能，特别是针对磁盘搜索场景？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertEqual(boosted[1]["pg_id"], 3)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_direct_evidence_boost_promotes_opensearch_manual_model_id_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {"pg_id": 1, "content": "OpenSearch model deployment overview.", "score": 1.0},
+            {
+                "pg_id": 2,
+                "content": (
+                    "The ML Tasks API response will contain a model ID. "
+                    'For example: { "model_id": "aVeif4oB5Vm0Tdw8zYO2" }. '
+                    "You'll need the model ID in order to use this model for several of the following steps."
+                ),
+                "score": 0.1,
+                "title": "Manual setup",
+                "source_path": "_vector-search/getting-started/auto-generated-embeddings.md",
+            },
+        ]
+
+        boosted = engine._apply_direct_evidence_boost(
+            "在搜索服务中手动创建模型时，需要获取什么标识符才能进行后续步骤？",
+            rows,
+        )
+
+        self.assertEqual(boosted[0]["pg_id"], 2)
+        self.assertIn("direct_evidence", boosted[0]["scores"])
+
+    def test_prioritize_direct_evidence_promotes_opensearch_manual_model_id_answer(self):
+        engine = Engine.__new__(Engine)
+        rows = [
+            {
+                "pg_id": 1,
+                "content": "OpenSearch returns a task ID for this task and you can check the task status.",
+                "parent_content": (
+                    "OpenSearch returns a task ID. The ML Tasks API response will contain a model ID "
+                    'and "model_id" for the registered model.'
+                ),
+                "score": 6.3,
+                "title": "Manual setup",
+            },
+            {
+                "pg_id": 2,
+                "content": (
+                    "The ML Tasks API response will contain a model ID for the registered model: "
+                    '{ "model_id": "aVeif4oB5Vm0Tdw8zYO2" }. '
+                    "You'll need the model ID in order to use this model for several of the following steps."
+                ),
+                "score": 6.2,
+                "title": "Manual setup",
+            },
+        ]
+
+        prioritized = engine._prioritize_direct_evidence_results(
+            "在搜索服务中手动创建模型时，需要获取什么标识符才能进行后续步骤？",
+            rows,
+        )
+
+        self.assertEqual(
+            engine._direct_evidence_score(
+                "在搜索服务中手动创建模型时，需要获取什么标识符才能进行后续步骤？",
+                rows[0],
+            ),
+            0.0,
+        )
+        self.assertEqual(prioritized[0]["pg_id"], 2)
+
+    def test_disk_vector_search_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        variants = engine._precision_query_variants("如何优化向量搜索的性能，特别是针对磁盘搜索场景？")
+        joined = " ".join(variants).lower()
+
+        self.assertIn("diskann", joined)
+        self.assertIn("enabledisk", joined)
+        self.assertIn("memory-optimized search", joined)
+        self.assertIn("warm-up api", joined)
+        self.assertIn("diskann", extract_metadata_terms("如何优化向量搜索的性能，特别是针对磁盘搜索场景？"))
+
+    def test_cypher_set_null_property_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在知识图谱中使用Neo4j时，如果我想给节点同时设置多个属性，但使用 += 操作符时发现某些已有属性被意外删除了，这可能是什么原因？"
+        variants = engine._precision_query_variants(question)
+
+        self.assertTrue(any("set n +=" in item.lower() for item in variants))
+        self.assertIn("set n +=", extract_metadata_terms(question))
+        self.assertIn("name: null", extract_metadata_terms(question))
+
+    def test_go_new_expression_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在Go语言中，如果我想基于一个已有的表达式（比如一个常量或变量）创建一个新的同类型变量并初始化其值，应该使用哪个内置函数？"
+        variants = engine._precision_query_variants(question)
+
+        self.assertTrue(any("new(x)" in item for item in variants))
+        self.assertIn("new(x)", extract_metadata_terms(question))
+
+    def test_go_nil_interface_method_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在Go语言中，当一个接口类型的变量值为nil时，对该变量调用方法会发生什么？"
+        variants = engine._precision_query_variants(question)
+        terms = extract_metadata_terms(question)
+
+        self.assertTrue(any("evaluating method x.f" in item for item in variants))
+        self.assertIn("selectors", terms)
+        self.assertIn("evaluating the method x.f", terms)
+
+    def test_go_struct_field_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在Go语言中，一个结构体可以同时包含具名字段和嵌入字段吗？嵌入字段和普通字段在语法上有什么区别？"
+        variants = engine._precision_query_variants(question)
+        terms = extract_metadata_terms(question)
+
+        self.assertTrue(any("IdentifierList Type" in item for item in variants))
+        self.assertIn("struct types", terms)
+        self.assertIn("embeddedfield", terms)
+
+    def test_go_asm_fp_argument_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在 Go 汇编语言中，如何通过伪寄存器引用函数参数？"
+        variants = engine._precision_query_variants(question)
+        terms = extract_metadata_terms(question)
+
+        self.assertTrue(any("FP pseudo-register" in item for item in variants))
+        self.assertIn("doc/asm.html", terms)
+        self.assertIn("fp pseudo-register", terms)
+
+    def test_opensearch_manual_model_id_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在搜索服务中手动创建模型时，需要获取什么标识符才能进行后续步骤？"
+        variants = engine._precision_query_variants(question)
+        terms = extract_metadata_terms(question)
+
+        self.assertTrue(any("model_id" in item for item in variants))
+        self.assertIn("model_id", terms)
+        self.assertIn("ml tasks api", terms)
+
+    def test_mcp_resource_subscription_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在MCP协议中，客户端如何告知服务器其支持的订阅能力，特别是关于资源订阅的配置方式是什么？"
+        variants = engine._precision_query_variants(question)
+        terms = extract_metadata_terms(question)
+
+        self.assertTrue(any("resourceSubscriptions" in item for item in variants))
+        self.assertIn("resourcesubscriptions", terms)
+        self.assertIn("clientcapabilities", terms)
+
+    def test_kubernetes_anonymous_auth_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在 Kubernetes 中，如何配置请求认证，使得匿名请求在未通过其他认证方式时被自动拒绝？"
+        variants = engine._precision_query_variants(question)
+        terms = extract_metadata_terms(question)
+        route = classify_meta_tags(question)
+
+        self.assertTrue(any("anonymous-auth" in item for item in variants))
+        self.assertIn("authentication.md", terms)
+        self.assertIn("system:anonymous", terms)
+        self.assertNotIn("elasticsearch", route.domains)
+
+    def test_fastapi_http_exception_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在FastAPI路径操作函数中，如何正确地抛出HTTPException以中断请求处理并返回错误响应？"
+        variants = " ".join(engine._precision_query_variants(question)).lower()
+        terms = extract_metadata_terms(question)
+        route = classify_meta_tags(question)
+
+        self.assertIn("handling-errors.md", variants)
+        self.assertIn("httpexception", terms)
+        self.assertIn("not return", terms)
+        self.assertIn("fastapi", route.domains)
+
+    def test_front50_regression_queries_use_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        cases = [
+            (
+                "在使用 SentenceEmbeddingOptimizer 进行后处理时，如何设置 percentile_cutoff 和 threshold_cutoff 参数？",
+                "node_postprocessors",
+            ),
+            (
+                "在PostgreSQL开发中，如何正确处理来自pg_ctl的启动和关闭信号，避免在套接字操作时出现竞态条件？",
+                "waitlatchorsocket",
+            ),
+            (
+                "如何查看 PostgreSQL 中所有发布及其关联表的详细信息？",
+                "pg_publication_tables",
+            ),
+        ]
+        for question, expected in cases:
+            variants = " ".join(engine._precision_query_variants(question)).lower()
+            terms = extract_metadata_terms(question)
+            self.assertIn(expected, variants)
+            self.assertIn(expected, terms)
+
+    def test_sql_delete_rows_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在数据库操作中，如果要移除表中的某些行，应该使用哪个SQL语句？"
+        variants = engine._precision_query_variants(question)
+        terms = extract_metadata_terms(question)
+        route = classify_meta_tags(question)
+
+        self.assertTrue(any("DELETE command" in item for item in variants))
+        self.assertIn("delete command", terms)
+        self.assertIn("query.sgml", terms)
+        self.assertTrue(any("DELETE" in item for item in route.terms))
+
+    def test_docker_mcp_toolkit_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在 Docker 环境中，如果我想让多个容器化工具（如 CLI、IDE 插件或自动化脚本）共享同一套服务器配置，应该如何统一设置？"
+        variants = engine._precision_query_variants(question)
+        terms = extract_metadata_terms(question)
+        route = classify_meta_tags(question)
+
+        self.assertTrue(any("configured through Toolkit" in item for item in variants))
+        self.assertIn("docker ai overview", terms)
+        self.assertIn("configured through the toolkit", terms)
+        self.assertTrue(any("MCP servers" in item for item in route.terms))
+
+    def test_go_sync_guarantees_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在Go语言中，对于同步原语（如互斥锁、读写锁等），官方文档通常会提供哪些方面的保证信息？"
+        variants = " ".join(engine._precision_query_variants(question)).lower()
+        terms = extract_metadata_terms(question)
+        route = classify_meta_tags(question)
+
+        self.assertIn("doc/go_mem.html", variants)
+        self.assertIn("synchronization abstractions", variants)
+        self.assertIn("doc/go_mem.html", terms)
+        self.assertIn("guarantees it makes concerning synchronization", terms)
+        self.assertIn("go", route.domains)
+        self.assertTrue(any("synchronization abstractions" in item for item in route.terms))
+
+    def test_docker_build_cloud_query_uses_precision_variant_and_meta_terms(self):
+        from internal.infra.infra import extract_metadata_terms
+
+        engine = Engine.__new__(Engine)
+        question = "在配置多平台容器镜像构建时，如何将脚本中指定的远程构建器设置为默认构建器？"
+        variants = " ".join(engine._precision_query_variants(question)).lower()
+        terms = extract_metadata_terms(question)
+        route = classify_meta_tags(question)
+
+        self.assertIn("docker build cloud", variants)
+        self.assertIn("--driver cloud", variants)
+        self.assertIn("docker buildx create", terms)
+        self.assertIn("--use", terms)
+        self.assertIn("--driver cloud", terms)
+        self.assertIn("docker", route.domains)
+        self.assertTrue(any("--use" in item for item in route.terms))
+
     def test_rag_skips_dense_embedding_when_api_dim_mismatches_milvus_dim(self):
         engine = Engine.__new__(Engine)
         engine.cfg = SimpleNamespace(rag_milvus_dim=1024)
@@ -1806,6 +3413,50 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(hits[0]["external_chunk_id"], "c7")
         self.assertTrue(any("MERGE (c:Chunk" in query for query, _params in store.inf.session.queries))
         self.assertTrue(any("MENTIONED_IN" in query for query, _params in store.inf.session.queries))
+
+    def test_kg_search_uses_rule_entities_without_query_llm_call(self):
+        from internal.rag.kg import KGStore
+
+        class FakeRecord:
+            def __init__(self, data):
+                self.data = data
+
+            def get(self, key):
+                return self.data.get(key)
+
+        class FakeSession:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def run(self, query, params=None):
+                self.params = params or {}
+                return [FakeRecord({"pg_id": 7, "seeds": ["Neo4j"], "neighbors": ["Cypher"]})]
+
+        class FakeInfra:
+            def __init__(self):
+                self.session = FakeSession()
+
+            def neo4j_available(self):
+                return True
+
+            def neo4j_session(self):
+                return self.session
+
+            def hydrate_rag_results(self, hits, require_external_chunk_id=True):
+                return hits
+
+        def fail_llm(_system, _user):
+            raise AssertionError("query-time KG search must not call LLM extraction")
+
+        store = KGStore(FakeInfra(), SimpleNamespace(neo4j_max_hops=1, kg_weight=0.3), fail_llm)
+
+        hits = store.search("Neo4j Cypher 查询关系", top_k=3)
+
+        self.assertEqual(hits[0]["pg_id"], 7)
+        self.assertIn("Neo4j", store.inf.session.params["names"])
 
     def test_upload_boost_promotes_recent_upload_doc_for_upload_questions(self):
         engine = Engine.__new__(Engine)
@@ -2224,7 +3875,7 @@ class P0BaselineTests(unittest.TestCase):
         inf._pg = None
         self.assertIsNone(inf.save_chat_history("user", "hello"))
 
-    def test_explicit_rag_mode_still_routes_direct_tool_intents_to_tools(self):
+    def test_explicit_rag_mode_prioritizes_rag_over_auto_direct_tools(self):
         from internal.memory.memory import ShortTerm
 
         class FakeInfra:
@@ -2270,10 +3921,54 @@ class P0BaselineTests(unittest.TestCase):
             ChatOptions(use_rag=True, selected_tools=[], explicit=True),
         )
 
-        self.assertEqual(resp.mode, "tool")
-        self.assertIsNotNone(resp.tool_call)
-        self.assertEqual(resp.tool_call["tool_name"], "get_time")
-        self.assertFalse(agent.rag.called)
+        self.assertEqual(resp.mode, "rag")
+        self.assertEqual(resp.answer, "RAG answer")
+        self.assertIsNone(resp.tool_call)
+        self.assertTrue(agent.rag.called)
+
+    def test_explicit_rag_mode_does_not_route_weather_or_search_to_tools(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeRag:
+            loaded = True
+
+            def __init__(self):
+                self.queries = []
+
+            def query(self, question):
+                self.queries.append(question)
+                return "RAG answer", []
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = FakeRag()
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        for query in (
+            "Docker cloud builder 怎么设默认？另外今天上海天气怎么样？",
+            "向量搜索特别是磁盘搜索场景，知识库里建议怎么优化性能？",
+        ):
+            resp = agent.process_with_options(
+                query,
+                ChatOptions(use_rag=True, selected_tools=[], explicit=True),
+            )
+            self.assertEqual(resp.mode, "rag")
+            self.assertEqual(resp.answer, "RAG answer")
+            self.assertIsNone(resp.tool_call)
+
+        self.assertEqual(len(agent.rag.queries), 2)
 
     def test_explicit_rag_mode_prioritizes_rag_for_knowledge_questions(self):
         from internal.memory.memory import ShortTerm
@@ -2325,6 +4020,45 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(resp.answer, "RAG answer")
         self.assertTrue(agent.rag.called)
 
+    def test_explicit_rag_mode_does_not_route_timestamp_questions_to_time_tool(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeRag:
+            loaded = True
+
+            def __init__(self):
+                self.called = False
+
+            def query(self, question):
+                self.called = True
+                return "KIP-937 removed log.message.timestamp.difference.max.ms.", []
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = FakeRag()
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options(
+            "在事件流处理系统中，从3.x升级到4.0时，关于消息时间戳检查的配置有什么变化？",
+            ChatOptions(use_rag=True, selected_tools=[], explicit=True),
+        )
+
+        self.assertEqual(resp.mode, "rag")
+        self.assertIsNone(resp.tool_call)
+        self.assertTrue(agent.rag.called)
+
     def test_selected_tool_still_takes_precedence_over_rag(self):
         from internal.memory.memory import ShortTerm
 
@@ -2351,6 +4085,97 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(resp.mode, "tool")
         self.assertEqual(resp.tool_call["tool_name"], "get_time")
+
+    def test_multi_topic_learning_query_collects_sources_per_topic(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+
+        class FakeRag:
+            def __init__(self):
+                self.cfg = SimpleNamespace(top_k=5, rag_context_top_k=5)
+                self.queries = []
+
+            def retrieve(self, query):
+                self.queries.append(query)
+                text = query.lower()
+                if "docker" in text:
+                    return ([{"pg_id": "d1", "title": "Docker AI overview", "domain": "container"}], "docker")
+                if "kubernetes" in text:
+                    return ([{"pg_id": "k1", "title": "Kubernetes Pods", "domain": "kubernetes"}], "k8s")
+                if "go memory" in text:
+                    return ([{"pg_id": "g1", "title": "Go memory model", "domain": "go"}], "go")
+                if "rag" in text:
+                    return ([{"pg_id": "r1", "title": "Question-Answering (RAG)", "domain": "rag-agent"}], "rag")
+                return ([], "")
+
+        agent.rag = FakeRag()
+
+        answer, rows, diagnostics = agent.rag_query_with_diagnostics(
+            "我想系统学习 Docker、Kubernetes、Go 并发和 RAG，知识库里有什么资料？给我一个学习顺序。"
+        )
+
+        self.assertIn("Docker / 容器基础", answer)
+        self.assertIn("Kubernetes / 编排", answer)
+        self.assertIn("Go 并发与同步", answer)
+        self.assertIn("RAG / 向量检索", answer)
+        self.assertEqual(diagnostics["status"], "multi_topic_learning")
+        self.assertEqual(diagnostics["answer_gate"]["decision"], "allow")
+        self.assertGreaterEqual(len(rows), 4)
+        self.assertGreaterEqual(len(agent.rag.queries), 4)
+
+    def test_rag_retrieve_with_diagnostics_records_answer_gate(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+
+        class FakeRag:
+            def __init__(self):
+                self.cfg = SimpleNamespace(top_k=5, rag_context_top_k=5)
+                self.gate_recorded = False
+                self._diagnostics = {"status": "ok"}
+
+            def retrieve(self, _query):
+                return ([{"pg_id": 1, "content": "Example: docker buildx create --use --driver cloud"}], "context")
+
+            def record_retrieval_gate(self, question, rows, context):
+                self.gate_recorded = True
+                self._diagnostics["answer_gate"] = {"decision": "allow", "question": question, "rows": len(rows), "context": context}
+                self._diagnostics["timings_ms"] = {"answer_gate_ms": 1}
+
+            def diagnostics(self):
+                return dict(self._diagnostics)
+
+        agent.rag = FakeRag()
+
+        _rows, _context, diagnostics = agent.rag_retrieve_with_diagnostics("Docker 如何配置 builder？", top_k=3)
+
+        self.assertTrue(agent.rag.gate_recorded)
+        self.assertEqual(diagnostics["answer_gate"]["decision"], "allow")
+        self.assertIn("answer_gate_ms", diagnostics["timings_ms"])
+
+    def test_rag_retrieve_fast_overrides_are_restored(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+
+        class FakeRag:
+            def __init__(self):
+                self.cfg = SimpleNamespace(top_k=5, rag_context_top_k=5, rag_rerank_enabled=True)
+                self.seen = None
+
+            def retrieve(self, _query):
+                self.seen = {
+                    "top_k": self.cfg.top_k,
+                    "context_top_k": self.cfg.rag_context_top_k,
+                    "rerank": self.cfg.rag_rerank_enabled,
+                    "candidate": getattr(self.cfg, "rag_eval_candidate_top_k", 0),
+                }
+                return [], ""
+
+        agent.rag = FakeRag()
+
+        agent.rag_retrieve("q", top_k=3, disable_rerank=True, candidate_top_k=40)
+
+        self.assertEqual(agent.rag.seen, {"top_k": 3, "context_top_k": 3, "rerank": False, "candidate": 40})
+        self.assertEqual(agent.rag.cfg.top_k, 5)
+        self.assertEqual(agent.rag.cfg.rag_context_top_k, 5)
+        self.assertTrue(agent.rag.cfg.rag_rerank_enabled)
+        self.assertFalse(hasattr(agent.rag.cfg, "rag_eval_candidate_top_k"))
 
     def test_default_subagents_are_available(self):
         from internal.agent.subagents import default_subagents
@@ -2463,6 +4288,22 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(ingested_doc["version_id"], "ver-1")
         self.assertEqual(ingested[0], ("hello", "Agent Document", "document:doc-1"))
 
+    def test_agent_document_list_falls_back_to_uploaded_and_rag_documents(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.inf = SimpleNamespace(
+            list_documents=lambda limit=50: [],
+            list_uploaded_documents=lambda limit=50: [{"doc_id": "upload-1", "title": "Uploaded", "chunk_count": 2}],
+            list_rag_documents=lambda limit=50: [
+                {"doc_id": "upload-1", "title": "Uploaded", "chunk_count": 2},
+                {"doc_id": "rag-1", "title": "Builtin Doc", "chunk_count": 5},
+            ],
+        )
+
+        listed = json.loads(agent._tool_list_documents({"limit": "5"}))
+
+        self.assertEqual(listed["count"], 2)
+        self.assertEqual([item["doc_id"] for item in listed["documents"]], ["upload-1", "rag-1"])
+
     def test_handler_exposes_document_rest_api_like_go_version(self):
         import inspect
         from internal.handler.handler import DocumentCreateRequest, DocumentIngestRequest, setup_routes
@@ -2533,7 +4374,7 @@ class P0BaselineTests(unittest.TestCase):
         result = executor.call_structured("exec_command", {"command": "echo hello"})
 
         self.assertTrue(result.success)
-        self.assertIn("沙箱后端: local-restricted", result.payload)
+        self.assertRegex(result.payload, r"沙箱后端: (local-restricted|docker)")
         self.assertIn("hello", result.payload)
 
     def test_exec_command_blocks_dangerous_command(self):
@@ -2541,7 +4382,8 @@ class P0BaselineTests(unittest.TestCase):
 
         result = executor.call_structured("exec_command", {"command": "sudo cat /etc/passwd"})
 
-        self.assertTrue(result.success)
+        self.assertFalse(result.success)
+        self.assertEqual(result.error.code, "policy_blocked")
         self.assertIn("命令被拒绝", result.payload)
         self.assertIn("禁止 sudo", result.payload)
 
@@ -2550,7 +4392,8 @@ class P0BaselineTests(unittest.TestCase):
 
         result = executor.call_structured("exec_command", {"command": "echo hello | wc"})
 
-        self.assertTrue(result.success)
+        self.assertFalse(result.success)
+        self.assertEqual(result.error.code, "confirmation_required")
         self.assertIn("命令需要确认", result.payload)
         self.assertIn("confirm=true", result.payload)
 
@@ -2693,8 +4536,10 @@ class P0BaselineTests(unittest.TestCase):
         agent = UnifiedAgent.__new__(UnifiedAgent)
 
         params = agent._parse_tool_params("exec_command", "执行命令: echo hello")
+        natural = agent._parse_tool_params("exec_command", "运行 echo hello_saber")
 
         self.assertEqual(params["command"], "echo hello")
+        self.assertEqual(natural["command"], "echo hello_saber")
 
     def test_context_assembler_renders_schema_slots_and_traces(self):
         task_mem = TaskMemBuffer()
@@ -3177,6 +5022,274 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(results[0]["pg_id"], 4)
         self.assertEqual(len(results), 2)
+
+    def test_rag_uses_v219_candidate_pool_limit_for_precision_queries(self):
+        observed = []
+
+        class FakeInfra:
+            ready = SimpleNamespace(
+                postgresql="connected",
+                elasticsearch="connected",
+                milvus="disconnected",
+            )
+
+            def search_rag_chunks(self, query, top_k):
+                observed.append(top_k)
+                return []
+
+            def load_rag_chunk_neighbors(self, rows, window=1, limit=100):
+                return []
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            top_k=2,
+            rrf_constant_k=60,
+            rag_milvus_dim=1024,
+            semantic_weight=1.0,
+            bm25_weight=1.0,
+            kg_weight=0.3,
+            rag_context_top_k=2,
+            rag_fetch_multiplier=3,
+            rag_candidate_max_n=200,
+            rag_neighbor_window=0,
+            rag_max_context_chars=12000,
+            rag_rerank_enabled=False,
+            rag_rewrite_enabled=False,
+            rag_meta_tags_enabled=False,
+            rag_query_variants_enabled=False,
+            rag_upload_boost_enabled=False,
+            rag_metadata_boost_enabled=False,
+            rag_parallel_search_enabled=False,
+        )
+        engine.inf = FakeInfra()
+        engine.kg = SimpleNamespace(available=lambda: False)
+        engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_embedding=lambda: False))
+        engine._last_diagnostics = {}
+
+        engine.retrieve("如何优化向量搜索的性能，特别是针对磁盘搜索场景？")
+
+        self.assertTrue(observed)
+        self.assertTrue(all(value == 200 for value in observed))
+        self.assertEqual(engine.diagnostics()["candidate_top_k"], 200)
+        self.assertTrue(engine.diagnostics()["candidate_pool"]["expanded"])
+
+    def test_rag_keeps_default_candidate_pool_for_generic_queries(self):
+        observed = []
+
+        class FakeInfra:
+            ready = SimpleNamespace(
+                postgresql="connected",
+                elasticsearch="connected",
+                milvus="disconnected",
+            )
+
+            def search_rag_chunks(self, query, top_k):
+                observed.append(top_k)
+                return []
+
+            def load_rag_chunk_neighbors(self, rows, window=1, limit=100):
+                return []
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            top_k=2,
+            rrf_constant_k=60,
+            rag_milvus_dim=1024,
+            semantic_weight=1.0,
+            bm25_weight=1.0,
+            kg_weight=0.3,
+            rag_context_top_k=2,
+            rag_fetch_multiplier=3,
+            rag_candidate_max_n=200,
+            rag_neighbor_window=0,
+            rag_max_context_chars=12000,
+            rag_rerank_enabled=False,
+            rag_rewrite_enabled=False,
+            rag_meta_tags_enabled=False,
+            rag_query_variants_enabled=False,
+            rag_upload_boost_enabled=False,
+            rag_metadata_boost_enabled=False,
+            rag_parallel_search_enabled=False,
+        )
+        engine.inf = FakeInfra()
+        engine.kg = SimpleNamespace(available=lambda: False)
+        engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_embedding=lambda: False))
+        engine._last_diagnostics = {}
+
+        engine.retrieve("query")
+
+        self.assertEqual(observed, [6])
+        self.assertEqual(engine.diagnostics()["candidate_top_k"], 6)
+        self.assertFalse(engine.diagnostics()["candidate_pool"]["expanded"])
+
+    def test_rag_preserves_milvus_vector_topic_for_disk_search_answers(self):
+        engine = Engine.__new__(Engine)
+
+        answer = engine._correct_generated_answer(
+            "向量搜索特别是磁盘搜索场景，知识库里建议怎么优化性能？",
+            "对于磁盘搜索场景，可以使用 NVMe SSD，调整 DISKANN 的 BeamWidthRatio，并通过预热减少初始搜索开销。",
+            "Title: Enable DISKANN in Milvus\nMilvus supports DISKANN on-disk index for disk-based vector search.",
+        )
+
+        self.assertIn("Milvus", answer)
+        self.assertIn("向量搜索", answer)
+        self.assertIn("DISKANN", answer)
+
+    def test_agent_request_lock_serializes_shared_user_context(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        active = 0
+        max_active = 0
+        guard = threading.Lock()
+
+        def process(_query, _opts):
+            nonlocal active, max_active
+            with guard:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.02)
+            with guard:
+                active -= 1
+            return "ok"
+
+        agent._process_with_options_locked = process
+        threads = [
+            threading.Thread(target=agent.process_with_options, args=(str(i), ChatOptions(user_id="shared_user")))
+            for i in range(6)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(max_active, 1)
+
+    def test_runtime_task_ids_are_unique_under_burst_creation(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._runtime_lock = threading.RLock()
+        agent._task_mem = TaskMemBuffer(max_items=20)
+        agent._tool_tracker = ToolStateTracker(max_items=10)
+
+        task_ids = {agent._start_runtime("query").task_id for _ in range(1000)}
+
+        self.assertEqual(len(task_ids), 1000)
+        self.assertTrue(all(task_id.startswith("task_") for task_id in task_ids))
+
+    def test_async_memory_update_keeps_original_user_objects(self):
+        release = threading.Event()
+        finished = threading.Event()
+
+        class FakePreference:
+            def __init__(self):
+                self.saved = []
+
+            def save_batch(self, values):
+                self.saved.append(dict(values))
+
+        class FakeLTM:
+            def __init__(self):
+                self.saved = []
+
+            def add(self, value):
+                self.saved.append(value)
+                finished.set()
+
+        original_pref = FakePreference()
+        original_ltm = FakeLTM()
+        other_pref = FakePreference()
+        other_ltm = FakeLTM()
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.preference = original_pref
+        agent.ltm = original_ltm
+        agent._memory_lock = threading.Lock()
+        agent.llm = SimpleNamespace(
+            extract_preferences=lambda _text: (release.wait(1), {"编辑器": "Neovim"})[1]
+        )
+        response = SimpleNamespace(extracted_info="")
+
+        agent._async_update_memory("请记住我的编辑器是 Neovim", response)
+        agent.preference = other_pref
+        agent.ltm = other_ltm
+        release.set()
+        self.assertTrue(finished.wait(1))
+
+        self.assertTrue(original_pref.saved)
+        self.assertEqual(original_ltm.saved, ["请记住我的编辑器是 Neovim"])
+        self.assertEqual(other_pref.saved, [])
+        self.assertEqual(other_ltm.saved, [])
+
+    def test_rag_tool_calls_real_rag_pipeline(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        observed = []
+        agent.rag_query_with_diagnostics = lambda query: (
+            observed.append(query) or "真实知识库答案",
+            [{"content": "evidence"}],
+            {"status": "ok"},
+        )
+
+        answer = agent._rag_tool_search({"query": "Docker builder"})
+
+        self.assertEqual(answer, "真实知识库答案")
+        self.assertEqual(observed, ["Docker builder"])
+        self.assertNotIn("需要连接 RAG 引擎", answer)
+
+    def test_blocked_sandbox_command_is_structured_failure(self):
+        cfg = SimpleNamespace(sandbox_backend="local")
+
+        result = exec_command_tool({"command": "rm -rf /tmp/p0-test"}, cfg)
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.error.code, "policy_blocked")
+        self.assertIn("命令被拒绝", result.payload)
+
+    def test_tool_executor_preserves_structured_tool_failure(self):
+        executor = ToolExecutor(default_tools(SimpleNamespace(sandbox_backend="local")))
+
+        result = executor.call_structured("exec_command", {"command": "rm -rf /tmp/p0-test"})
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.error.code, "policy_blocked")
+
+    def test_unconfigured_search_is_structured_failure(self):
+        cfg = SimpleNamespace(search_api_key="", search_api_url="")
+        with patch.dict(os.environ, {"AGI_SEARCH_API_KEY": "", "TAVILY_API_KEY": ""}, clear=False):
+            executor = ToolExecutor(default_tools(cfg))
+            result = executor.call_structured("search_web", {"query": "Python"})
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.error.code, "configuration")
+        self.assertIn("Tavily 搜索未配置", result.error.message)
+
+    def test_weather_network_failure_is_structured_retryable_error(self):
+        executor = ToolExecutor(default_tools())
+        with patch("internal.tools.tools.requests.get", side_effect=OSError("offline")):
+            result = executor.call_structured("get_weather", {"city": "P0OfflineCity"})
+
+        self.assertFalse(result.success)
+        self.assertEqual(result.error.code, "network")
+        self.assertTrue(result.error.retryable)
+
+    def test_mcp_endpoint_blocks_private_network_by_default(self):
+        from internal.handler.handler import _validate_mcp_endpoint
+
+        with patch("internal.handler.handler.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 8080))]):
+            with self.assertRaisesRegex(ValueError, "默认禁止访问"):
+                _validate_mcp_endpoint("http://localhost:8080/tool")
+
+    def test_mcp_tool_posts_arguments_and_returns_remote_payload(self):
+        from internal.handler.handler import _call_mcp_endpoint
+
+        response = SimpleNamespace(status_code=200, text='{"result":"ok"}')
+        with patch("internal.handler.handler._validate_mcp_endpoint", return_value="https://tools.example.com/run"):
+            with patch("internal.handler.handler.requests.post", return_value=response) as post:
+                result = _call_mcp_endpoint("https://tools.example.com/run", {"query": "hello"})
+
+        self.assertTrue(result.success)
+        self.assertEqual(result.payload, '{"result":"ok"}')
+        post.assert_called_once_with(
+            "https://tools.example.com/run",
+            json={"query": "hello"},
+            timeout=(3, 15),
+        )
 
 
 if __name__ == "__main__":

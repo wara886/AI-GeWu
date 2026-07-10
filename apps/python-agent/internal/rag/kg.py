@@ -177,8 +177,11 @@ class KGStore:
     def search(self, query: str, top_k: int) -> List[dict]:
         if not self.available():
             return []
-        extracted = self.extractor.extract(query)
-        names = extracted.entities
+        # Query-time KG recall must stay inside the RAG latency budget.  Entity
+        # extraction for documents can use the LLM, but search uses deterministic
+        # extraction to avoid a slow auxiliary LLM call turning the KG route into
+        # a timeout.
+        names = _rule_entities(query, limit=6)
         if not names:
             return []
         hops = max(1, min(int(getattr(self.cfg, "neo4j_max_hops", 2) or 2), 3))

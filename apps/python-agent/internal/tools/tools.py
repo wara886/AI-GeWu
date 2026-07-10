@@ -7,9 +7,27 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
 import requests
-from internal.sandbox import ExecResult, exec_command_sandbox
+from internal.sandbox import ExecResult, exec_command_sandbox, sandbox_status
 
 logger = logging.getLogger(__name__)
+_WEATHER_CACHE: Dict[str, tuple[float, str]] = {}
+_WEATHER_CACHE_TTL_S = 300
+_WEATHER_ZH = {
+    "sunny": "晴",
+    "clear": "晴",
+    "partly cloudy": "多云间晴",
+    "cloudy": "多云",
+    "overcast": "阴",
+    "mist": "薄雾",
+    "fog": "雾",
+    "light rain": "小雨",
+    "moderate rain": "中雨",
+    "heavy rain": "大雨",
+    "light snow": "小雪",
+    "moderate snow": "中雪",
+    "heavy snow": "大雪",
+    "thunderstorm": "雷暴",
+}
 
 
 @dataclass
@@ -19,6 +37,8 @@ class Tool:
     params: List[Dict[str, str]]
     func: Callable
     is_mcp: bool = False
+    available: bool = True
+    unavailable_reason: str = ""
 
 
 @dataclass
@@ -67,29 +87,57 @@ def get_time(_args: Dict[str, str]) -> str:
 
 
 def get_weather(args: Dict[str, str], _cfg: Optional[Any] = None) -> str:
-    city = args.get("city", "北京")
+    city = (args.get("city") or "北京").strip() or "北京"
+    cache_key = city.lower()
+    cached = _WEATHER_CACHE.get(cache_key)
+    now = time.monotonic()
+    if cached and now - cached[0] <= _WEATHER_CACHE_TTL_S:
+        return cached[1]
     try:
         resp = requests.get(
             f"https://wttr.in/{city}",
             params={"format": "j1", "lang": "zh"},
-            timeout=10,
+            timeout=3,
         )
         resp.raise_for_status()
         data = resp.json()
         current = (data.get("current_condition") or [{}])[0]
         weather = (current.get("lang_zh") or current.get("weatherDesc") or [{}])[0].get("value", "")
+        weather = _WEATHER_ZH.get(str(weather).strip().lower(), weather)
         temp = current.get("temp_C", "")
         feels_like = current.get("FeelsLikeC", "")
         humidity = current.get("humidity", "")
         wind = current.get("windspeedKmph", "")
         observed_at = current.get("localObsDateTime", "")
-        return (
+        result = (
             f"{city} 实时天气：{weather or '未知'}，气温 {temp}°C，体感 {feels_like}°C，"
-            f"湿度 {humidity}%，风速 {wind} km/h。观测时间：{observed_at or '未知'}。"
+            f"湿度 {humidity}%，风速 {wind} km/h。"
         )
+        if observed_at:
+            result += f"观测时间：{observed_at}。"
+        _WEATHER_CACHE[cache_key] = (now, result)
+        return result
     except Exception as e:
         logger.warning("实时天气查询失败: %s", e)
         return f"实时天气查询失败：{e}"
+
+
+def get_weather_tool(args: Dict[str, str], cfg: Optional[Any] = None) -> ToolResult:
+    started = time.monotonic()
+    payload = get_weather(args, cfg)
+    if payload.startswith("实时天气查询失败："):
+        return ToolResult(
+            success=False,
+            error=ToolError(code="network", message=payload, retryable=True),
+            duration_ms=int((time.monotonic() - started) * 1000),
+            metadata={"backend": "wttr.in"},
+        )
+    return ToolResult(
+        success=True,
+        payload=payload,
+        duration_ms=int((time.monotonic() - started) * 1000),
+        metadata={"backend": "wttr.in"},
+    )
 
 
 def _resolve_tavily_config(cfg: Optional[Any] = None) -> tuple:
@@ -153,6 +201,30 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
     return "\n\n".join(lines)
 
 
+def search_web_tool(args: Dict[str, str], cfg: Optional[Any] = None) -> ToolResult:
+    started = time.monotonic()
+    payload = search_web(args, cfg)
+    if payload == "请提供搜索关键词":
+        error = ToolError(code="param", message=payload)
+    elif payload.startswith("Tavily 搜索未配置："):
+        error = ToolError(code="configuration", message=payload)
+    elif payload.startswith("Tavily 搜索失败："):
+        error = ToolError(code="network", message=payload, retryable=True)
+    else:
+        return ToolResult(
+            success=True,
+            payload=payload,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            metadata={"backend": "tavily"},
+        )
+    return ToolResult(
+        success=False,
+        error=error,
+        duration_ms=int((time.monotonic() - started) * 1000),
+        metadata={"backend": "tavily"},
+    )
+
+
 def rag_search(args: Dict[str, str]) -> str:
     query = args.get("query", "")
     return f"知识库检索结果：关于 '{query}' 的相关知识...（需要连接 RAG 引擎）"
@@ -194,22 +266,77 @@ def exec_command(args: Dict[str, Any], cfg: Optional[Any] = None) -> str:
     return _format_exec_result(exec_command_sandbox(args, cfg))
 
 
+def exec_command_tool(args: Dict[str, Any], cfg: Optional[Any] = None) -> ToolResult:
+    started = time.monotonic()
+    result = exec_command_sandbox(args, cfg)
+    payload = _format_exec_result(result)
+    metadata = {
+        "tool_name": "exec_command",
+        "is_mcp": "false",
+        "sandbox_backend": result.backend,
+        "risk_level": result.validation.level,
+    }
+    if result.validation.level == "block":
+        return ToolResult(
+            success=False,
+            payload=payload,
+            error=ToolError(code="policy_blocked", message=result.validation.reason or "命令被安全策略拒绝"),
+            duration_ms=int((time.monotonic() - started) * 1000),
+            metadata=metadata,
+        )
+    if result.validation.level == "warn" and result.exit_code == -2:
+        return ToolResult(
+            success=False,
+            payload=payload,
+            error=ToolError(code="confirmation_required", message="该命令需要用户确认后才能执行"),
+            duration_ms=int((time.monotonic() - started) * 1000),
+            metadata=metadata,
+        )
+    if result.killed:
+        return ToolResult(
+            success=False,
+            payload=payload,
+            error=ToolError(code="timeout", message="命令执行超时", retryable=True),
+            duration_ms=int((time.monotonic() - started) * 1000),
+            metadata=metadata,
+        )
+    if result.exit_code != 0:
+        return ToolResult(
+            success=False,
+            payload=payload,
+            error=ToolError(code="non_zero_exit", message=f"命令退出码为 {result.exit_code}"),
+            duration_ms=int((time.monotonic() - started) * 1000),
+            metadata=metadata,
+        )
+    return ToolResult(
+        success=True,
+        payload=payload,
+        duration_ms=int((time.monotonic() - started) * 1000),
+        metadata=metadata,
+    )
+
+
 # ─────────────────────────────── 工具列表 ────────────────────────────────
 
 def default_tools(cfg: Optional[Any] = None) -> List[Tool]:
+    search_key, _search_url = _resolve_tavily_config(cfg)
+    sandbox = sandbox_status(cfg)
+    sandbox_available = bool(sandbox.get("available"))
     return [
         Tool(name="get_time", description="获取当前系统时间", params=[], func=get_time),
         Tool(
             name="get_weather",
             description="获取指定城市的天气信息",
             params=[{"name": "city", "type": "string", "description": "城市名称"}],
-            func=lambda args: get_weather(args, cfg),
+            func=lambda args: get_weather_tool(args, cfg),
         ),
         Tool(
             name="search_web",
             description="执行网络搜索",
             params=[{"name": "query", "type": "string", "description": "搜索关键词"}],
-            func=lambda args: search_web(args, cfg),
+            func=lambda args: search_web_tool(args, cfg),
+            available=bool(search_key),
+            unavailable_reason="未配置 Tavily API Key" if not search_key else "",
         ),
         Tool(
             name="rag_search",
@@ -224,7 +351,9 @@ def default_tools(cfg: Optional[Any] = None) -> List[Tool]:
                 {"name": "command", "type": "string", "description": "要执行的单条命令"},
                 {"name": "confirm", "type": "boolean", "description": "警告级命令二次确认"},
             ],
-            func=lambda args: exec_command(args, cfg),
+            func=lambda args: exec_command_tool(args, cfg),
+            available=sandbox_available,
+            unavailable_reason="沙箱后端不可用" if not sandbox_available else "",
         ),
     ]
 
@@ -252,6 +381,17 @@ class ToolExecutor:
         tool = self._tool_map[tool_name]
         try:
             result = tool.func(args)
+            if isinstance(result, ToolResult):
+                result.duration_ms = max(
+                    int(result.duration_ms or 0),
+                    int((time.monotonic() - started) * 1000),
+                )
+                if result.metadata is None:
+                    result.metadata = {"tool_name": tool_name, "is_mcp": str(tool.is_mcp).lower()}
+                else:
+                    result.metadata.setdefault("tool_name", tool_name)
+                    result.metadata.setdefault("is_mcp", str(tool.is_mcp).lower())
+                return result
             payload = str(result)
             payload_json = None
             stripped = payload.strip()
@@ -294,11 +434,14 @@ class ToolExecutor:
                         for p in tool.params
                     ],
                     "is_mcp": tool.is_mcp,
+                    "available": tool.available,
+                    "unavailable_reason": tool.unavailable_reason,
                 }
             )
         return descriptions
 
     def add_tool(self, tool: Tool):
+        self.tools = [item for item in self.tools if item.name != tool.name]
         self.tools.append(tool)
         self._tool_map[tool.name] = tool
 

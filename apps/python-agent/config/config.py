@@ -119,6 +119,7 @@ class APIConfig:
         self.kg_weight = 0.3
         self.kg_search_timeout_ms = 2000
         self.rag_fetch_multiplier = 5
+        self.rag_candidate_max_n = 0
         self.rag_context_top_k = 8
         self.rag_neighbor_window = 1
         self.rag_max_context_chars = 12000
@@ -128,9 +129,20 @@ class APIConfig:
         self.rag_query_variants_enabled = False
         self.rag_query_variants_max = 3
         self.rag_query_routes_enabled = False
+        self.rag_meta_tags_enabled = True
+        self.rag_meta_tags_llm_enabled = False
+        self.rag_meta_tags_llm_min_confidence = 0.55
+        self.rag_meta_tags_max_queries = 2
+        self.rag_meta_tags_boost_weight = 0.06
         self.rag_search_timeout_ms = 12000
         self.rag_generation_timeout_ms = 20000
         self.rag_generation_fallback_max_chars = 2400
+        self.rag_answer_gate_enabled = True
+        self.rag_answer_gate_top_k = 5
+        self.rag_answer_gate_confidence_threshold = 0.22
+        self.rag_answer_gate_min_term_coverage = 0.12
+        self.rag_answer_gate_metadata_min = 3.0
+        self.rag_answer_gate_direct_min = 2.0
         self.rag_worker_threads = 6
         self.rag_parallel_search_enabled = True
         self.rag_upload_boost_enabled = True
@@ -295,6 +307,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.kg_weight = rag.get("kg_weight", 0.3)
         c.kg_search_timeout_ms = rag.get("kg_search_timeout_ms", 2000)
         c.rag_fetch_multiplier = rag.get("fetch_multiplier", 5)
+        c.rag_candidate_max_n = rag.get("candidate_max_n", 0)
         c.rag_context_top_k = rag.get("context_top_k", 8)
         c.rag_neighbor_window = rag.get("neighbor_window", 1)
         c.rag_max_context_chars = rag.get("max_context_chars", 12000)
@@ -306,9 +319,22 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_query_variants_enabled = bool(variants.get("enabled", False))
         c.rag_query_variants_max = variants.get("max_variants", 3)
         c.rag_query_routes_enabled = bool(variants.get("routes_enabled", False))
+        meta_tags = rag.get("meta_tags", {}) or {}
+        c.rag_meta_tags_enabled = bool(meta_tags.get("enabled", True))
+        c.rag_meta_tags_llm_enabled = bool(meta_tags.get("llm_enabled", False))
+        c.rag_meta_tags_llm_min_confidence = meta_tags.get("llm_min_confidence", 0.55)
+        c.rag_meta_tags_max_queries = meta_tags.get("max_queries", 2)
+        c.rag_meta_tags_boost_weight = meta_tags.get("boost_weight", 0.06)
         c.rag_search_timeout_ms = rag.get("search_timeout_ms", 12000)
         c.rag_generation_timeout_ms = rag.get("generation_timeout_ms", 20000)
         c.rag_generation_fallback_max_chars = rag.get("generation_fallback_max_chars", 2400)
+        answer_gate = rag.get("answer_gate", {}) or {}
+        c.rag_answer_gate_enabled = bool(answer_gate.get("enabled", True))
+        c.rag_answer_gate_top_k = answer_gate.get("top_k", 5)
+        c.rag_answer_gate_confidence_threshold = answer_gate.get("confidence_threshold", 0.22)
+        c.rag_answer_gate_min_term_coverage = answer_gate.get("min_term_coverage", 0.12)
+        c.rag_answer_gate_metadata_min = answer_gate.get("metadata_min", 3.0)
+        c.rag_answer_gate_direct_min = answer_gate.get("direct_min", 2.0)
         c.rag_worker_threads = rag.get("worker_threads", 6)
         c.rag_parallel_search_enabled = bool(rag.get("parallel_search_enabled", True))
         upload_boost = rag.get("upload_boost", {}) or {}
@@ -431,13 +457,43 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.rag_query_variants_enabled = _env_bool("AGI_RAG_QUERY_VARIANTS_ENABLED", c.rag_query_variants_enabled)
     c.rag_query_variants_max = _env_int("AGI_RAG_QUERY_VARIANTS_MAX", c.rag_query_variants_max)
     c.rag_query_routes_enabled = _env_bool("AGI_RAG_QUERY_ROUTES_ENABLED", c.rag_query_routes_enabled)
+    c.rag_meta_tags_enabled = _env_bool("AGI_RAG_META_TAGS_ENABLED", c.rag_meta_tags_enabled)
+    c.rag_meta_tags_llm_enabled = _env_bool("AGI_RAG_META_TAGS_LLM_ENABLED", c.rag_meta_tags_llm_enabled)
+    c.rag_meta_tags_max_queries = _env_int("AGI_RAG_META_TAGS_MAX_QUERIES", c.rag_meta_tags_max_queries)
+    meta_min_conf = os.environ.get("AGI_RAG_META_TAGS_LLM_MIN_CONFIDENCE")
+    if meta_min_conf is not None:
+        try:
+            c.rag_meta_tags_llm_min_confidence = float(meta_min_conf)
+        except ValueError:
+            logger.warning("忽略无效浮点环境变量 AGI_RAG_META_TAGS_LLM_MIN_CONFIDENCE=%r", meta_min_conf)
+    meta_boost_weight = os.environ.get("AGI_RAG_META_TAGS_BOOST_WEIGHT")
+    if meta_boost_weight is not None:
+        try:
+            c.rag_meta_tags_boost_weight = float(meta_boost_weight)
+        except ValueError:
+            logger.warning("忽略无效浮点环境变量 AGI_RAG_META_TAGS_BOOST_WEIGHT=%r", meta_boost_weight)
     c.rag_search_timeout_ms = _env_int("AGI_RAG_SEARCH_TIMEOUT_MS", c.rag_search_timeout_ms)
     c.kg_search_timeout_ms = _env_int("AGI_KG_SEARCH_TIMEOUT_MS", c.kg_search_timeout_ms)
+    c.rag_candidate_max_n = _env_int("AGI_RAG_CANDIDATE_MAX_N", c.rag_candidate_max_n)
     c.rag_generation_timeout_ms = _env_int("AGI_RAG_GENERATION_TIMEOUT_MS", c.rag_generation_timeout_ms)
     c.rag_generation_fallback_max_chars = _env_int(
         "AGI_RAG_GENERATION_FALLBACK_MAX_CHARS",
         c.rag_generation_fallback_max_chars,
     )
+    c.rag_answer_gate_enabled = _env_bool("AGI_RAG_ANSWER_GATE_ENABLED", c.rag_answer_gate_enabled)
+    c.rag_answer_gate_top_k = _env_int("AGI_RAG_ANSWER_GATE_TOP_K", c.rag_answer_gate_top_k)
+    for env_name, attr in (
+        ("AGI_RAG_ANSWER_GATE_CONFIDENCE_THRESHOLD", "rag_answer_gate_confidence_threshold"),
+        ("AGI_RAG_ANSWER_GATE_MIN_TERM_COVERAGE", "rag_answer_gate_min_term_coverage"),
+        ("AGI_RAG_ANSWER_GATE_METADATA_MIN", "rag_answer_gate_metadata_min"),
+        ("AGI_RAG_ANSWER_GATE_DIRECT_MIN", "rag_answer_gate_direct_min"),
+    ):
+        value = os.environ.get(env_name)
+        if value is not None:
+            try:
+                setattr(c, attr, float(value))
+            except ValueError:
+                logger.warning("忽略无效浮点环境变量 %s=%r", env_name, value)
     c.rag_worker_threads = _env_int("AGI_RAG_WORKER_THREADS", c.rag_worker_threads)
     c.rag_parallel_search_enabled = _env_bool("AGI_RAG_PARALLEL_SEARCH_ENABLED", c.rag_parallel_search_enabled)
     c.rag_upload_boost_enabled = _env_bool("AGI_RAG_UPLOAD_BOOST_ENABLED", c.rag_upload_boost_enabled)
@@ -529,6 +585,8 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.neo4j_max_hops = 3
     if c.rag_fetch_multiplier <= 0:
         c.rag_fetch_multiplier = 5
+    if c.rag_candidate_max_n < 0:
+        c.rag_candidate_max_n = 0
     if c.rag_context_top_k <= 0:
         c.rag_context_top_k = 8
     if c.rag_neighbor_window < 0:
@@ -580,6 +638,16 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_generation_timeout_ms = 20000
     if c.rag_generation_fallback_max_chars <= 0:
         c.rag_generation_fallback_max_chars = 2400
+    if c.rag_answer_gate_top_k <= 0:
+        c.rag_answer_gate_top_k = 5
+    if c.rag_answer_gate_confidence_threshold < 0:
+        c.rag_answer_gate_confidence_threshold = 0.22
+    if c.rag_answer_gate_min_term_coverage < 0:
+        c.rag_answer_gate_min_term_coverage = 0.12
+    if c.rag_answer_gate_metadata_min < 0:
+        c.rag_answer_gate_metadata_min = 3.0
+    if c.rag_answer_gate_direct_min <= 0:
+        c.rag_answer_gate_direct_min = 2.0
     if c.rag_worker_threads <= 0:
         c.rag_worker_threads = 6
     if c.rag_upload_boost_recent_docs <= 0:

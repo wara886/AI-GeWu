@@ -31,6 +31,9 @@ dist/
 *.pkl
 *.npy
 
+# Local Python-agent evaluation output.
+apps/python-agent/results/
+
 最终简历杀器.md
 interview_prep*
 *面试*

@@ -5,6 +5,8 @@ import logging
 import re
 import threading
 import time
+import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -70,6 +72,7 @@ class Response:
     long_term_count: int = 0
     preferences: Dict[str, str] = field(default_factory=dict)
     interrupted: bool = False
+    success: bool = True
 
 
 # 工具关键字触发表（与 main 分支保持一致）
@@ -177,21 +180,76 @@ _IDENTITY_MODEL_MARKERS = (
 
 
 class UnifiedAgent:
+    def _request_value(self, name: str, default_name: str):
+        local = self.__dict__.get("_request_local")
+        if local is not None and getattr(local, "active", False) and hasattr(local, name):
+            return getattr(local, name)
+        if default_name in self.__dict__:
+            return self.__dict__[default_name]
+        raise AttributeError(name)
+
+    def _set_request_value(self, name: str, default_name: str, value: Any):
+        local = self.__dict__.get("_request_local")
+        if local is not None and getattr(local, "active", False):
+            setattr(local, name, value)
+        else:
+            self.__dict__[default_name] = value
+
+    @property
+    def user_id(self) -> str:
+        return self._request_value("user_id", "_default_user_id")
+
+    @user_id.setter
+    def user_id(self, value: str):
+        self._set_request_value("user_id", "_default_user_id", value)
+
+    @property
+    def stm(self):
+        return self._request_value("stm", "_default_stm")
+
+    @stm.setter
+    def stm(self, value):
+        self._set_request_value("stm", "_default_stm", value)
+
+    @property
+    def ltm(self):
+        return self._request_value("ltm", "_default_ltm")
+
+    @ltm.setter
+    def ltm(self, value):
+        self._set_request_value("ltm", "_default_ltm", value)
+
+    @property
+    def preference(self):
+        return self._request_value("preference", "_default_preference")
+
+    @preference.setter
+    def preference(self, value):
+        self._set_request_value("preference", "_default_preference", value)
+
     def __init__(self, cfg: APIConfig, inf: Infrastructure):
         self.cfg = cfg
         self.inf = inf
         self.llm = LLMClient(cfg)
+        self._request_local = threading.local()
         self.user_id = "default_user"
-        self._profiles: Dict[str, Dict[str, Any]] = {}
         self.stm = ShortTerm(cfg.short_term_max_turns)
         self.ltm = LongTerm(cfg, inf, self.user_id)
         self.preference = Preference(self.user_id, inf)
+        self._profiles: Dict[str, Dict[str, Any]] = {
+            self.user_id: {"stm": self.stm, "ltm": self.ltm, "preference": self.preference}
+        }
+        self._profile_lock = threading.RLock()
+        self._user_locks: Dict[str, threading.RLock] = {}
         self.rag = RAGEngine(cfg, inf, self.llm)
         self.tool_executor = ToolExecutor(default_tools(cfg))
         self._register_document_tools()
         self.max_iterations = cfg.max_iterations
         self.max_retries = cfg.max_retries
         self._cancel_event = threading.Event()
+        self._active_cancel_events: Dict[str, threading.Event] = {}
+        self._active_task_users: Dict[str, str] = {}
+        self._cancel_lock = threading.RLock()
         self._memory_lock = threading.Lock()
         self._runtime_lock = threading.RLock()
         self._runtime_state: Optional[RuntimeState] = None
@@ -211,6 +269,7 @@ class UnifiedAgent:
             task_mem=self._task_mem,
             tool_tracker=self._tool_tracker,
         )
+        self.tool_executor._tool_map["rag_search"].func = self._rag_tool_search
 
         logger.info("✅ UnifiedAgent 初始化完成")
 
@@ -220,34 +279,39 @@ class UnifiedAgent:
 
     def _ensure_user_context(self, user_id: str = "") -> str:
         target = self._normalize_user_id(user_id)
-        current = getattr(self, "user_id", "default_user")
-        if target == current:
-            return target
-
-        if hasattr(self, "stm") and hasattr(self, "ltm") and hasattr(self, "preference"):
-            self._profiles[current] = {
-                "stm": self.stm,
-                "ltm": self.ltm,
-                "preference": self.preference,
+        if not hasattr(self, "_profiles"):
+            current = getattr(self, "user_id", "default_user")
+            self._profiles = {
+                current: {
+                    "stm": self.stm,
+                    "ltm": self.ltm,
+                    "preference": self.preference,
+                }
             }
-
-        profile = self._profiles.get(target)
-        if profile is None:
-            ltm = LongTerm(self.cfg, self.inf, target)
-            ltm.set_embed_fn(self.llm.embed)
-            ltm.set_query_embed_fn(lambda text: self.llm.embed(text, purpose="query"))
-            ltm.load_from_storage()
-            profile = {
-                "stm": ShortTerm(self.cfg.short_term_max_turns),
-                "ltm": ltm,
-                "preference": Preference(target, self.inf),
-            }
-            self._profiles[target] = profile
-
-        self.user_id = target
-        self.stm = profile["stm"]
-        self.ltm = profile["ltm"]
-        self.preference = profile["preference"]
+        lock = getattr(self, "_profile_lock", None)
+        guard = lock if lock is not None else nullcontext()
+        with guard:
+            profile = self._profiles.get(target)
+            if profile is None:
+                ltm = LongTerm(self.cfg, self.inf, target)
+                ltm.set_embed_fn(self.llm.embed)
+                ltm.set_query_embed_fn(lambda text: self.llm.embed(text, purpose="query"))
+                ltm.load_from_storage()
+                profile = {
+                    "stm": ShortTerm(self.cfg.short_term_max_turns),
+                    "ltm": ltm,
+                    "preference": Preference(target, self.inf),
+                }
+                self._profiles[target] = profile
+        local = getattr(self, "_request_local", None)
+        if local is None:
+            local = threading.local()
+            self._request_local = local
+        local.active = True
+        local.user_id = target
+        local.stm = profile["stm"]
+        local.ltm = profile["ltm"]
+        local.preference = profile["preference"]
         return target
 
     def _save_chat_history(self, role: str, content: str, user_id: str):
@@ -259,11 +323,89 @@ class UnifiedAgent:
     def _llm_generate(self, system_prompt: str, user_msg: str) -> str:
         return self.llm.chat([Message(role="user", content=user_msg)], system_prompt=system_prompt)
 
-    def cancel(self):
-        self._cancel_event.set()
+    def process_with_options_stream(self, query: str, opts: ChatOptions, on_token) -> Response:
+        with self.request_lock(getattr(opts, "user_id", "default_user")):
+            local = getattr(self, "_request_local", None)
+            if local is None:
+                local = threading.local()
+                self._request_local = local
+            local.active = True
+            local.token_callback = on_token
+            try:
+                return self._process_with_options_locked(query, opts)
+            finally:
+                if hasattr(local, "token_callback"):
+                    delattr(local, "token_callback")
+                self._release_request_runtime()
+
+    def _current_token_callback(self):
+        local = getattr(self, "_request_local", None)
+        return getattr(local, "token_callback", None) if local is not None else None
+
+    def request_lock(self, user_id: str = ""):
+        target = self._normalize_user_id(user_id)
+        profile_lock = getattr(self, "_profile_lock", None)
+        if profile_lock is None:
+            profile_lock = threading.RLock()
+            self._profile_lock = profile_lock
+        if not hasattr(self, "_user_locks"):
+            self._user_locks = {}
+        with profile_lock:
+            return self._user_locks.setdefault(target, threading.RLock())
+
+    def cancel(self, task_id: str = "", user_id: str = ""):
+        events = []
+        target_user = self._normalize_user_id(user_id) if user_id else ""
+        with getattr(self, "_cancel_lock", nullcontext()):
+            active = getattr(self, "_active_cancel_events", {})
+            task_users = getattr(self, "_active_task_users", {})
+            if task_id:
+                event = active.get(task_id)
+                owner = task_users.get(task_id, "")
+                if event and (not target_user or not owner or owner == target_user):
+                    events.append(event)
+            elif target_user:
+                events.extend(
+                    event
+                    for active_task_id, event in active.items()
+                    if task_users.get(active_task_id) == target_user
+                )
+            else:
+                events.extend(active.values())
+        for event in events:
+            event.set()
+        cancel_event = getattr(self, "_cancel_event", None)
+        if cancel_event is None:
+            cancel_event = threading.Event()
+            self._cancel_event = cancel_event
+        cancel_event.set()
+        return len(events)
+
+    def _current_cancel_event(self) -> threading.Event:
+        local = getattr(self, "_request_local", None)
+        event = getattr(local, "cancel_event", None) if local is not None else None
+        if event is not None:
+            return event
+        fallback = getattr(self, "_cancel_event", None)
+        if fallback is None:
+            fallback = threading.Event()
+            self._cancel_event = fallback
+        return fallback
+
+    @staticmethod
+    def _call_with_cancellation(func, *args, cancellation_callback=None):
+        try:
+            return func(*args, cancellation_callback=cancellation_callback)
+        except TypeError as exc:
+            if "cancellation_callback" not in str(exc):
+                raise
+            return func(*args)
+
+    def _is_cancelled(self) -> bool:
+        return self._current_cancel_event().is_set()
 
     def _reset_cancel(self):
-        self._cancel_event.clear()
+        self._current_cancel_event().clear()
 
     def process(self, query: str) -> Response:
         return self.process_with_options(query, ChatOptions(explicit=False))
@@ -285,6 +427,25 @@ class UnifiedAgent:
                 tool = f" ({step.get('tool')})" if step.get("tool") else ""
                 timeline.append(f"- {label}{tool}")
         replan = build_replan(snapshot, instruction, self.cfg)
+        public_instruction = instruction.strip() or "从中断处继续，并给出当前可完成的结果。"
+        if self._is_status_only_resume(public_instruction):
+            state_label = {
+                "completed": "已完成",
+                "interrupted": "已中断",
+                "failed": "执行失败",
+                "running": "仍在运行",
+            }.get(str(status), str(status or "未知"))
+            return Response(
+                query=f"继续任务 {task_id or 'snapshot'}：{public_instruction}",
+                answer=f"任务 {task_id or 'snapshot'} 当前状态：{state_label}。未重新调用工具或模型执行原任务。",
+                mode="chat",
+                task={
+                    **state,
+                    "task_id": task_id,
+                    "replan": replan,
+                    "resume_strategy": "status_only",
+                },
+            )
         replan_lines = "\n".join(f"- {action}" for action in replan.get("actions", [])) or "（无）"
         avoid_tools = "、".join(replan.get("avoid_tools", [])) or "（无）"
         resume_query = f"""继续执行历史任务，不要重复已完成且有副作用的工具调用。
@@ -304,7 +465,6 @@ class UnifiedAgent:
         resume_opts = opts or ChatOptions(explicit=True)
         resume_opts.skip_memory_update = True
         resp = self.process_with_options(resume_query, resume_opts)
-        public_instruction = instruction.strip() or "从中断处继续，并给出当前可完成的结果。"
         resp.query = f"继续任务 {task_id or 'snapshot'}：{public_instruction}"
         if self._looks_like_resume_echo(resp.answer):
             resp.answer = "已根据任务快照继续执行，并保留重规划结果。"
@@ -313,9 +473,19 @@ class UnifiedAgent:
             resp.task["resume_query"] = resp.query
         return resp
 
+    def _is_status_only_resume(self, instruction: str) -> bool:
+        text = re.sub(r"\s+", "", str(instruction or ""))
+        return any(marker in text for marker in ("只说明任务恢复状态", "只查看状态", "仅查看状态", "不要重新调用工具"))
+
     def process_with_options(self, query: str, opts: ChatOptions) -> Response:
+        with self.request_lock(getattr(opts, "user_id", "default_user")):
+            try:
+                return self._process_with_options_locked(query, opts)
+            finally:
+                self._release_request_runtime()
+
+    def _process_with_options_locked(self, query: str, opts: ChatOptions) -> Response:
         user_id = self._ensure_user_context(getattr(opts, "user_id", "default_user"))
-        self._reset_cancel()
         resp = Response(query=query)
         runtime = self._start_runtime(query)
         self.stm.add("user", query)
@@ -327,7 +497,7 @@ class UnifiedAgent:
 
         hist_msgs = self._build_history_messages(query)
 
-        if self._cancel_event.is_set():
+        if self._is_cancelled():
             resp.interrupted = True
             resp.answer = "[已中断] 请求在开始前被取消"
             runtime.interrupt()
@@ -347,8 +517,15 @@ class UnifiedAgent:
                     else:
                         resp.mode = "tool"
                         self._activate_runtime(runtime, resp.mode)
-                        mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
-                        resp.answer, resp.tool_call = self._run_tool_from_set(query, filtered, mem_prefix, hist_msgs)
+                        resp.answer, resp.tool_call = self._run_fast_tool(query, filtered)
+                elif self._is_identity_question(query):
+                    resp.mode = "chat"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer = self._identity_answer(query)
+                elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
+                    resp.mode = "rag"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query)
                 elif self._need_subagents(query):
                     resp.mode = "subagents"
                     self._activate_runtime(runtime, resp.mode)
@@ -356,22 +533,7 @@ class UnifiedAgent:
                 elif self._need_direct_tool(query):
                     resp.mode = "tool"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
-                    resp.answer, resp.tool_call = self._run_tool_from_set(
-                        query,
-                        self._direct_tools_map(),
-                        mem_prefix,
-                        hist_msgs,
-                    )
-                elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
-                    resp.mode = "rag"
-                    self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.search_results = self.rag.query(query)
-                    resp.rag_diagnostics = self.rag.diagnostics() if hasattr(self.rag, "diagnostics") else {}
-                elif self._is_identity_question(query):
-                    resp.mode = "chat"
-                    self._activate_runtime(runtime, resp.mode)
-                    resp.answer = self._identity_answer(query)
+                    resp.answer, resp.tool_call = self._run_fast_tool(query, self._direct_tools_map())
                 else:
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
@@ -385,8 +547,7 @@ class UnifiedAgent:
                 elif self._need_document_tool(query):
                     resp.mode = "tool"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
-                    resp.answer, resp.tool_call = self._run_tool_from_set(query, self.tool_executor._tool_map, mem_prefix, hist_msgs)
+                    resp.answer, resp.tool_call = self._run_fast_tool(query, self.tool_executor._tool_map)
                 elif self._need_react(query):
                     resp.mode = "react"
                     self._activate_runtime(runtime, resp.mode)
@@ -395,13 +556,11 @@ class UnifiedAgent:
                 elif self._need_tool(query):
                     resp.mode = "tool"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
-                    resp.answer, resp.tool_call = self._run_tool_from_set(query, self.tool_executor._tool_map, mem_prefix, hist_msgs)
+                    resp.answer, resp.tool_call = self._run_fast_tool(query, self.tool_executor._tool_map)
                 elif self._need_rag(query):
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.search_results = self.rag.query(query)
-                    resp.rag_diagnostics = self.rag.diagnostics() if hasattr(self.rag, "diagnostics") else {}
+                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query)
                 elif self._is_identity_question(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
@@ -417,15 +576,19 @@ class UnifiedAgent:
             self._save_runtime_snapshot(runtime, resp)
             raise
 
-        if self._cancel_event.is_set():
+        if self._is_cancelled():
             resp.interrupted = True
+            resp.answer = "[已中断]" if not resp.answer.startswith("[已中断]") else resp.answer
             runtime.interrupt()
+        elif resp.tool_call and not bool(resp.tool_call.get("success", False)):
+            resp.success = False
+            runtime.fail(str(resp.tool_call.get("error") or "工具调用失败"))
         elif runtime.status.value not in {"failed", "interrupted"}:
             runtime.complete()
 
         self.stm.add("assistant", resp.answer)
         self._save_chat_history("assistant", resp.answer, user_id)
-        threading.Thread(target=self._maybe_consolidate_memory, daemon=True).start()
+        threading.Thread(target=self._consolidate_memory_target, args=(self.ltm,), daemon=True).start()
 
         self.inf.publish_event("agent.chat", json.dumps({"query": query, "mode": resp.mode}, ensure_ascii=False))
         if isinstance(resp.task, dict):
@@ -450,11 +613,250 @@ class UnifiedAgent:
     def register_mcp_tool(self, name: str, description: str, params: List[Dict[str, str]], func):
         self.add_tool(new_mcp_tool(name, description, params, func))
 
+    def _rag_tool_search(self, args: Dict[str, str]) -> str:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            raise ValueError("请提供知识库检索问题")
+        answer, rows, diagnostics = self.rag_query_with_diagnostics(query)
+        if answer:
+            return answer
+        if rows:
+            return "\n\n".join(str(row.get("content") or "") for row in rows[:3]).strip()
+        status = str((diagnostics or {}).get("status") or "")
+        if status == "insufficient_evidence":
+            return "知识库中没有找到足够直接的依据。"
+        return "知识库中未找到相关内容。"
+
     def rag_ingest(self, document: str, *, title: str = "Uploaded Document", source_path: str = "upload") -> int:
         return self.rag.ingest(document, title=title, source_path=source_path)
 
     def rag_query(self, question: str) -> tuple:
-        return self.rag.query(question)
+        cancel_event = self._current_cancel_event()
+        return self._call_with_cancellation(
+            self.rag.query,
+            question,
+            cancellation_callback=cancel_event.is_set,
+        )
+
+    def rag_query_with_diagnostics(self, question: str) -> tuple:
+        if self._is_multi_topic_learning_query(question):
+            return self._rag_multi_topic_learning_with_diagnostics(question)
+        lock = getattr(self.rag, "_request_lock", None)
+        cancel_event = self._current_cancel_event()
+        cancel_check = cancel_event.is_set
+        token_callback = self._current_token_callback()
+
+        def run_query():
+            original_generate = getattr(self.rag, "_generate_fn", None)
+            if token_callback:
+                self.rag.set_generate_fn(
+                    lambda system_prompt, user_msg: self._stream_rag_generation(
+                        system_prompt,
+                        user_msg,
+                        token_callback,
+                        cancel_event,
+                    )
+                )
+            try:
+                answer, rows = self._call_with_cancellation(
+                    self.rag.query,
+                    question,
+                    cancellation_callback=cancel_check,
+                )
+                diagnostics = self.rag.diagnostics() if hasattr(self.rag, "diagnostics") else {}
+                return answer, rows, diagnostics
+            finally:
+                if token_callback:
+                    self.rag.set_generate_fn(original_generate)
+
+        if lock is None:
+            return run_query()
+        with lock:
+            return run_query()
+
+    def _stream_rag_generation(self, system_prompt: str, user_msg: str, callback, cancel_event: threading.Event) -> str:
+        chunks = []
+        for chunk in self.llm.stream_chat([Message(role="user", content=user_msg)], system_prompt=system_prompt):
+            if cancel_event.is_set():
+                break
+            chunks.append(chunk)
+            callback(chunk)
+        return "".join(chunks)
+
+    def rag_retrieve(self, question: str, top_k: int = 0, disable_rerank: bool = False, candidate_top_k: int = 0) -> tuple:
+        original_top_k = getattr(self.rag.cfg, "top_k", None)
+        original_context_top_k = getattr(self.rag.cfg, "rag_context_top_k", None)
+        original_rerank_enabled = getattr(self.rag.cfg, "rag_rerank_enabled", None)
+        original_eval_candidate_top_k = getattr(self.rag.cfg, "rag_eval_candidate_top_k", None)
+        if top_k:
+            self.rag.cfg.top_k = top_k
+            self.rag.cfg.rag_context_top_k = top_k
+        if disable_rerank:
+            self.rag.cfg.rag_rerank_enabled = False
+        if candidate_top_k:
+            self.rag.cfg.rag_eval_candidate_top_k = int(candidate_top_k)
+        try:
+            cancel_event = self._current_cancel_event()
+            return self._call_with_cancellation(
+                self.rag.retrieve,
+                question,
+                cancellation_callback=cancel_event.is_set,
+            )
+        finally:
+            if original_top_k is not None:
+                self.rag.cfg.top_k = original_top_k
+            if original_context_top_k is not None:
+                self.rag.cfg.rag_context_top_k = original_context_top_k
+            if original_rerank_enabled is not None:
+                self.rag.cfg.rag_rerank_enabled = original_rerank_enabled
+            if original_eval_candidate_top_k is not None:
+                self.rag.cfg.rag_eval_candidate_top_k = original_eval_candidate_top_k
+            elif hasattr(self.rag.cfg, "rag_eval_candidate_top_k"):
+                delattr(self.rag.cfg, "rag_eval_candidate_top_k")
+
+    def rag_retrieve_with_diagnostics(self, question: str, top_k: int = 0, disable_rerank: bool = False, candidate_top_k: int = 0) -> tuple:
+        lock = getattr(self.rag, "_request_lock", None)
+        if lock is None:
+            results, context = self.rag_retrieve(question, top_k, disable_rerank, candidate_top_k)
+            if hasattr(self.rag, "record_retrieval_gate"):
+                self.rag.record_retrieval_gate(question, results, context)
+            diagnostics = self.rag.diagnostics() if hasattr(self.rag, "diagnostics") else {}
+            return results, context, diagnostics
+        with lock:
+            results, context = self.rag_retrieve(question, top_k, disable_rerank, candidate_top_k)
+            if hasattr(self.rag, "record_retrieval_gate"):
+                self.rag.record_retrieval_gate(question, results, context)
+            diagnostics = self.rag.diagnostics() if hasattr(self.rag, "diagnostics") else {}
+            return results, context, diagnostics
+
+    def _learning_topic_definitions(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "name": "Docker / 容器基础",
+                "aliases": ("docker", "容器", "镜像", "buildx", "compose"),
+                "query": "Docker container Dockerfile Compose build cloud builder image deployment",
+                "reason": "先掌握镜像、容器、构建和部署基础。",
+            },
+            {
+                "name": "Kubernetes / 编排",
+                "aliases": ("kubernetes", "k8s", "编排", "pod", "deployment"),
+                "query": "Kubernetes Pods Deployments Services security authentication admission controllers",
+                "reason": "再学习服务编排、认证授权和集群对象。",
+            },
+            {
+                "name": "Go 并发与同步",
+                "aliases": ("go", "golang", "并发", "同步原语", "mutex", "rwmutex", "goroutine"),
+                "query": "Go memory model synchronization primitives mutex RWMutex goroutine channel guarantees",
+                "reason": "随后补齐后端并发模型和同步保证。",
+            },
+            {
+                "name": "RAG / 向量检索",
+                "aliases": ("rag", "向量", "检索", "召回", "重排", "milvus", "embedding"),
+                "query": "RAG retrieval augmented generation vector search Milvus embeddings reranking LlamaIndex Haystack",
+                "reason": "最后串到知识库问答、向量检索和评测优化。",
+            },
+            {
+                "name": "PostgreSQL / 数据库",
+                "aliases": ("postgresql", "postgres", "数据库", "sql"),
+                "query": "PostgreSQL SQL system views publication tables indexing query",
+                "reason": "作为工程存储和查询能力补充。",
+            },
+            {
+                "name": "MCP / Agent 协议",
+                "aliases": ("mcp", "agent", "协议", "资源订阅", "工具调用"),
+                "query": "MCP client capabilities resources subscriptions tools protocol",
+                "reason": "用于理解 Agent 工具和上下文协议。",
+            },
+        ]
+
+    def _learning_topics(self, question: str) -> List[Dict[str, Any]]:
+        text = (question or "").lower()
+        compact = re.sub(r"\s+", "", text)
+        topics = []
+        for topic in self._learning_topic_definitions():
+            if any(alias in text or alias in compact for alias in topic["aliases"]):
+                topics.append(topic)
+        return topics
+
+    def _is_multi_topic_learning_query(self, question: str) -> bool:
+        compact = re.sub(r"\s+", "", (question or "").lower())
+        if not any(marker in compact for marker in ("学习", "学习路线", "学习顺序", "资料", "知识库里有什么", "系统学习")):
+            return False
+        return len(self._learning_topics(question)) >= 2
+
+    def _rag_multi_topic_learning_with_diagnostics(self, question: str) -> tuple:
+        lock = getattr(self.rag, "_request_lock", None)
+        with (lock if lock is not None else nullcontext()):
+            return self._rag_multi_topic_learning_unlocked(question)
+
+    def _rag_multi_topic_learning_unlocked(self, question: str) -> tuple:
+        topics = self._learning_topics(question)
+        topic_results = []
+        combined_rows: List[dict] = []
+        seen = set()
+        original_top_k = getattr(self.rag.cfg, "top_k", None)
+        original_context_top_k = getattr(self.rag.cfg, "rag_context_top_k", None)
+        try:
+            self.rag.cfg.top_k = min(max(int(original_top_k or 5), 4), 6)
+            self.rag.cfg.rag_context_top_k = min(max(int(original_context_top_k or 5), 4), 6)
+            for topic in topics:
+                rows, _context = self.rag.retrieve(topic["query"])
+                selected = []
+                for row in rows[:3]:
+                    key = row.get("pg_id") or row.get("external_chunk_id") or row.get("content")
+                    if key not in seen:
+                        seen.add(key)
+                        combined_rows.append(row)
+                    selected.append(
+                        {
+                            "title": row.get("title") or row.get("source_path") or "knowledge-base",
+                            "domain": row.get("domain") or "",
+                            "source_path": row.get("source_path") or "",
+                        }
+                    )
+                topic_results.append({"topic": topic, "sources": selected})
+        finally:
+            if original_top_k is not None:
+                self.rag.cfg.top_k = original_top_k
+            if original_context_top_k is not None:
+                self.rag.cfg.rag_context_top_k = original_context_top_k
+
+        lines = ["知识库里能支撑这些学习方向，建议按下面顺序学："]
+        for idx, item in enumerate(topic_results, 1):
+            topic = item["topic"]
+            sources = item["sources"]
+            if sources:
+                titles = []
+                for source in sources:
+                    title = source["title"]
+                    if title not in titles:
+                        titles.append(title)
+                source_text = "；".join(titles[:3])
+                lines.append(f"{idx}. {topic['name']}：{topic['reason']}代表资料：{source_text}。")
+            else:
+                lines.append(f"{idx}. {topic['name']}：当前没有检索到足够直接的资料，先跳过或补充文档。")
+        lines.append("建议每一阶段都用具体问题追问，例如配置项、命令、API 行为或错误场景；这样比直接问大而全的学习路线更容易命中证据。")
+
+        diagnostics = {
+            "status": "multi_topic_learning",
+            "queries": [item["topic"]["query"] for item in topic_results],
+            "topics": [
+                {
+                    "name": item["topic"]["name"],
+                    "source_count": len(item["sources"]),
+                    "sources": item["sources"],
+                }
+                for item in topic_results
+            ],
+            "answer_gate": {
+                "enabled": True,
+                "decision": "allow",
+                "confidence": 1.0,
+                "reasons": ["multi_topic_learning"],
+                "inspected_count": len(combined_rows),
+            },
+        }
+        return "\n".join(lines), combined_rows[:12], diagnostics
 
     def _register_document_tools(self):
         for tool in self._document_tools():
@@ -501,12 +903,20 @@ class UnifiedAgent:
 
     def _tool_list_documents(self, args: Dict[str, Any]) -> str:
         limit = self._bounded_int(args.get("limit"), 10, 1, 50)
+        docs = []
         if hasattr(self.inf, "list_documents"):
             docs = self.inf.list_documents(limit=limit)
-        elif hasattr(self.inf, "list_rag_documents"):
-            docs = self.inf.list_rag_documents(limit=limit)
-        else:
+        if not docs and hasattr(self.inf, "list_uploaded_documents"):
             docs = self.inf.list_uploaded_documents(limit=limit)
+        if len(docs) < limit and hasattr(self.inf, "list_rag_documents"):
+            seen = {str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "") for item in docs}
+            for item in self.inf.list_rag_documents(limit=limit):
+                key = str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "")
+                if key and key in seen:
+                    continue
+                docs.append(item)
+                if len(docs) >= limit:
+                    break
         return self._json_tool_payload({"documents": docs, "count": len(docs)})
 
     def _tool_read_document(self, args: Dict[str, Any]) -> str:
@@ -648,6 +1058,19 @@ class UnifiedAgent:
         assembler = getattr(self, "_context_assembler", None)
         if not assembler:
             return self._build_memory_system_prefix(query)
+        local = getattr(self, "_request_local", None)
+        if local is not None and getattr(local, "active", False):
+            preferences = dict(self._profile_preferences())
+            request_ltm = self.ltm
+            planner_snapshot = self._planner_snapshot()
+            assembler = build_default_assembler(
+                preference_provider=lambda _user_id: preferences,
+                recall_fn=lambda text, top_k: request_ltm.recall_lexical(text, top_k),
+                tool_provider=lambda: self.tool_executor._tool_map,
+                planner_provider=lambda: planner_snapshot,
+                task_mem=self._current_task_mem(),
+                tool_tracker=self._current_tool_tracker(),
+            )
         rendered = assembler.assemble(
             ContextQuery(
                 text=query,
@@ -677,17 +1100,59 @@ class UnifiedAgent:
         return "继续执行历史任务" in text and "原任务ID:" in text and "重规划动作:" in text
 
     def _start_runtime(self, query: str) -> RuntimeState:
-        runtime = RuntimeState(task_id=f"task_{int(time.time() * 1000)}", query=query)
+        runtime = RuntimeState(task_id=f"task_{uuid.uuid4().hex}", query=query)
         if not hasattr(self, "_runtime_lock"):
             self._runtime_lock = threading.RLock()
         if not hasattr(self, "_task_mem"):
             self._task_mem = TaskMemBuffer(max_items=20)
         if not hasattr(self, "_tool_tracker"):
             self._tool_tracker = ToolStateTracker(max_items=10)
-        with self._runtime_lock:
-            self._runtime_state = runtime
-            self._task_mem.reset()
+        local = getattr(self, "_request_local", None)
+        if local is None:
+            local = threading.local()
+            self._request_local = local
+        local.active = True
+        local.runtime = runtime
+        local.task_mem = TaskMemBuffer(max_items=20)
+        local.tool_tracker = ToolStateTracker(max_items=10)
+        local.cancel_event = threading.Event()
+        if not hasattr(self, "_active_cancel_events"):
+            self._active_cancel_events = {}
+        if not hasattr(self, "_active_task_users"):
+            self._active_task_users = {}
+        if not hasattr(self, "_cancel_lock"):
+            self._cancel_lock = threading.RLock()
+        with self._cancel_lock:
+            self._active_cancel_events[runtime.task_id] = local.cancel_event
+            self._active_task_users[runtime.task_id] = getattr(local, "user_id", "default_user")
         return runtime
+
+    def _current_runtime(self) -> Optional[RuntimeState]:
+        local = getattr(self, "_request_local", None)
+        runtime = getattr(local, "runtime", None) if local is not None else None
+        return runtime or getattr(self, "_runtime_state", None)
+
+    def _current_task_mem(self) -> TaskMemBuffer:
+        local = getattr(self, "_request_local", None)
+        task_mem = getattr(local, "task_mem", None) if local is not None else None
+        return task_mem or self._task_mem
+
+    def _current_tool_tracker(self) -> ToolStateTracker:
+        local = getattr(self, "_request_local", None)
+        tracker = getattr(local, "tool_tracker", None) if local is not None else None
+        return tracker or self._tool_tracker
+
+    def _release_request_runtime(self):
+        local = getattr(self, "_request_local", None)
+        runtime = getattr(local, "runtime", None) if local is not None else None
+        if runtime and hasattr(self, "_cancel_lock"):
+            with self._cancel_lock:
+                self._active_cancel_events.pop(runtime.task_id, None)
+                self._active_task_users.pop(runtime.task_id, None)
+        if local is not None:
+            for name in ("runtime", "task_mem", "tool_tracker", "cancel_event"):
+                if hasattr(local, name):
+                    delattr(local, name)
 
     def _activate_runtime(self, runtime: RuntimeState, mode: str):
         if runtime.status.value == "created":
@@ -696,8 +1161,7 @@ class UnifiedAgent:
             runtime.mode = mode
 
     def _planner_snapshot(self) -> Optional[PlannerSnapshot]:
-        with self._runtime_lock:
-            runtime = self._runtime_state
+        runtime = self._current_runtime()
         if not runtime:
             return None
         return PlannerSnapshot(
@@ -720,6 +1184,15 @@ class UnifiedAgent:
         system_prompt = self._identity_system_prompt() + "\n\n你是一个简洁的AI助手。结合你掌握的用户信息，使回答更个性化。"
         if mem_prefix:
             system_prompt = mem_prefix + "\n\n" + system_prompt
+        callback = self._current_token_callback()
+        if callback:
+            chunks = []
+            for chunk in self.llm.stream_chat(hist_msgs, system_prompt=system_prompt):
+                if self._is_cancelled():
+                    break
+                chunks.append(chunk)
+                callback(chunk)
+            return "".join(chunks) or "[已中断]"
         return self.llm.chat(hist_msgs, system_prompt=system_prompt)
 
     def _identity_system_prompt(self) -> str:
@@ -741,8 +1214,9 @@ class UnifiedAgent:
     # ── 路由判断 ────────────────────────────────────────────────────────────
 
     def _need_tool(self, query: str) -> bool:
-        q = query.lower()
-        return any(trigger in q for trigger, _ in _TOOL_TRIGGERS)
+        tool_executor = getattr(self, "tool_executor", None)
+        tools_map = getattr(tool_executor, "_tool_map", {}) if tool_executor else {}
+        return bool(self._detect_tool(query, tools_map))
 
     def _need_direct_tool(self, query: str) -> bool:
         tool_name = self._detect_tool(query, self.tool_executor._tool_map)
@@ -821,6 +1295,14 @@ class UnifiedAgent:
 
     # ── 工具调用 ────────────────────────────────────────────────────────────
 
+    def _run_fast_tool(self, query: str, tools_map: Dict[str, Tool]):
+        tool_name = self._detect_tool(query, tools_map)
+        if not tool_name and len(tools_map) == 1:
+            tool_name = next(iter(tools_map))
+        if not tool_name:
+            return "没有匹配到可执行工具。", None
+        return self._execute_tool(tool_name, query)
+
     def _parse_tool_params(self, tool_name: str, user_input: str) -> Dict[str, str]:
         params: Dict[str, str] = {}
         if tool_name == "get_weather":
@@ -843,8 +1325,17 @@ class UnifiedAgent:
             else:
                 params["query"] = user_input
         elif tool_name == "exec_command":
-            match = re.search(r"(?:执行命令|运行命令|终端命令|exec)\s*[:：]?\s*(.+)", user_input, re.I | re.S)
-            params["command"] = (match.group(1).strip() if match else user_input.strip())
+            patterns = (
+                r"(?:执行命令|运行命令|终端命令|exec)\s*[:：]?\s*(.+)",
+                r"(?:执行|运行|跑一下|帮我跑|在终端里运行)\s+(.+)",
+            )
+            command = ""
+            for pattern in patterns:
+                match = re.search(pattern, user_input, re.I | re.S)
+                if match and match.group(1).strip():
+                    command = match.group(1).strip()
+                    break
+            params["command"] = command or user_input.strip()
         elif tool_name == "list_documents":
             match = re.search(r"(?:limit|数量|最多)\s*[:：]?\s*(\d+)", user_input, re.I)
             if match:
@@ -867,18 +1358,20 @@ class UnifiedAgent:
                 params["document_id"] = doc_match.group(1)
         return params
 
-    def _run_tool_from_set(self, query: str, tools_map: Dict[str, Tool], mem_prefix: str, hist_msgs: List[Message]):
-        tool_name = self._detect_tool(query, tools_map)
-        if not tool_name:
-            return self._chat_response(mem_prefix, hist_msgs), None
+    def _execute_tool(self, tool_name: str, query: str):
         params = self._parse_tool_params(tool_name, query)
         structured = self.tool_executor.call_structured(tool_name, params)
         result = structured.to_call_result()
         self._record_tool_trace(tool_name, result)
-        runtime = getattr(self, "_runtime_state", None)
+        runtime = self._current_runtime()
         if runtime:
             runtime.step(name=f"调用工具 {tool_name}", tool=tool_name)
-        answer = result.content if result.success else f"工具调用失败: {result.error}"
+        if result.success:
+            answer = result.content
+        elif result.error_code in {"policy_blocked", "confirmation_required"} and result.content:
+            answer = result.content
+        else:
+            answer = "工具调用失败：" + str(result.error or "未知错误")
         tool_call = {
             "tool_name": tool_name,
             "params": params,
@@ -893,26 +1386,69 @@ class UnifiedAgent:
         }
         return answer, tool_call
 
+    def _run_tool_from_set(self, query: str, tools_map: Dict[str, Tool], mem_prefix: str, hist_msgs: List[Message]):
+        tool_name = self._detect_tool(query, tools_map)
+        if not tool_name:
+            return self._chat_response(mem_prefix, hist_msgs), None
+        return self._execute_tool(tool_name, query)
+
     def _detect_tool(self, query: str, tools_map: Dict[str, Tool]) -> Optional[str]:
         q = query.lower()
+        if "get_time" in tools_map and self._is_direct_time_question(query):
+            return "get_time"
         for trigger, tool_name in _TOOL_TRIGGERS:
+            if tool_name == "get_time":
+                continue
             if trigger in q and tool_name in tools_map:
                 return tool_name
         return None
+
+    def _is_direct_time_question(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", (query or "").strip().lower())
+        if not compact:
+            return False
+        knowledge_time_markers = (
+            "时间戳",
+            "消息时间",
+            "事件时间",
+            "处理时间",
+            "配置",
+            "升级",
+            "变化",
+            "参数",
+            "字段",
+            "timestamp",
+            "eventtime",
+            "messagetime",
+        )
+        if any(marker in compact for marker in knowledge_time_markers):
+            return False
+        return any(
+            marker in compact
+            for marker in (
+                "现在几点",
+                "当前时间",
+                "现在时间",
+                "几点了",
+                "今天几号",
+                "今天日期",
+                "当前日期",
+            )
+        )
 
     # ── Subagents ──────────────────────────────────────────────────────────
 
     def _run_subagents(self, query: str, task_id: str) -> tuple[str, List[ReActStep]]:
         if not hasattr(self, "subagents"):
             self.subagents = default_subagents(self)
-        runtime = getattr(self, "_runtime_state", None)
+        runtime = self._current_runtime()
         steps: List[ReActStep] = []
         upstream: Dict[str, str] = {}
         for name in ("research_agent", "writer_agent", "review_agent"):
             subagent = self.subagents.get(name)
             if not subagent:
                 continue
-            if self._cancel_event.is_set():
+            if self._is_cancelled():
                 steps.append(ReActStep(type=StepType.OBSERVATION, content="[已中断]", tool=name))
                 break
             task = SubAgentTask(
@@ -951,11 +1487,11 @@ class UnifiedAgent:
 
     def _run_react_with_tools(self, query: str, tools_map: Dict[str, Tool], mem_prefix: str, hist_msgs: List[Message]):
         steps: List[ReActStep] = []
-        runtime = getattr(self, "_runtime_state", None)
-        task_id = runtime.task_id if runtime else f"task_{int(time.time())}"
+        runtime = self._current_runtime()
+        task_id = runtime.task_id if runtime else f"task_{uuid.uuid4().hex}"
         task = {"task_id": task_id, "query": query, "status": "running", "steps": []}
         for _ in range(self.max_iterations):
-            if self._cancel_event.is_set():
+            if self._is_cancelled():
                 task["status"] = "interrupted"
                 if runtime:
                     runtime.interrupt()
@@ -982,7 +1518,7 @@ class UnifiedAgent:
                 runtime.step(name=action, tool=tool_name)
             steps.append(ReActStep(type=StepType.ACTION, content=action, tool=tool_name, params=params))
             steps.append(ReActStep(type=StepType.OBSERVATION, content=result.content if result.success else f"失败: {result.error}"))
-            self._task_mem.push(
+            self._current_task_mem().push(
                 StepObservation(
                     step_id=len([s for s in steps if s.type == StepType.ACTION]),
                     tool_name=tool_name,
@@ -1021,7 +1557,7 @@ class UnifiedAgent:
         if not hasattr(self, "_tool_tracker"):
             self._tool_tracker = ToolStateTracker(max_items=10)
         summary = result.content if result.success else (result.error or "")
-        self._tool_tracker.record(
+        self._current_tool_tracker().record(
             ToolCallTrace(
                 tool_name=tool_name,
                 success=result.success,
@@ -1144,10 +1680,12 @@ class UnifiedAgent:
 
         # 同步规则提取（用于即时反馈）
         from internal.llm.llm import _extract_rule_based
+        preference = self.preference
+        ltm = self.ltm
         with self._memory_lock:
             quick = filter_memory_kvs(_extract_rule_based(user_input))
             if quick:
-                self.preference.save_batch(quick)
+                preference.save_batch(quick)
                 resp.extracted_info = "已记住：" + ", ".join(f"{k}={v}" for k, v in quick.items())
 
         def update():
@@ -1155,8 +1693,8 @@ class UnifiedAgent:
                 with self._memory_lock:
                     extracted = filter_memory_kvs(self.llm.extract_preferences(user_input))
                     if extracted:
-                        self.preference.save_batch(extracted)
-                self.ltm.add(user_input)
+                        preference.save_batch(extracted)
+                ltm.add(user_input)
             except Exception as e:
                 logger.warning("异步更新记忆失败: %s", e)
 
@@ -1175,10 +1713,17 @@ class UnifiedAgent:
             return True
         return not any(marker in text for marker in _QUESTION_MARKERS)
 
-    def _maybe_consolidate_memory(self):
+    def _consolidate_memory_target(self, target):
+        if not hasattr(self, "_memory_lock"):
+            return
         try:
             with self._memory_lock:
-                if self.ltm.need_consolidation():
-                    self.ltm.consolidate()
+                if target.need_consolidation():
+                    target.consolidate()
+        except AttributeError:
+            return
         except Exception as e:
             logger.warning("记忆合并失败: %s", e)
+
+    def _maybe_consolidate_memory(self):
+        self._consolidate_memory_target(self.ltm)

@@ -278,6 +278,15 @@ def _chunk_text(text: str, size: int = 36) -> Iterator[str]:
 def _extract_rule_based(msg: str) -> Dict[str, str]:
     """规则兜底，与 Go 版 extractRuleBased 一致。"""
     result: Dict[str, str] = {}
+    preference_match = re.search(
+        r"我(?:最喜欢的|的首选|偏好的)([^，。！？:：]{1,20})(?:是|为|：|:)([^，。！？]{1,80})",
+        msg,
+    )
+    if preference_match:
+        key = preference_match.group(1).strip()
+        value = preference_match.group(2).strip()
+        if key and value:
+            result[key] = value
     if "我喜欢" in msg:
         parts = msg.split("喜欢", 1)
         if len(parts) == 2 and parts[1].strip():

@@ -81,6 +81,22 @@ body {
   color: var(--text3);
   text-transform: uppercase;
 }
+.sec-label.foldable {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+.sec-label.foldable::after {
+  content: "展开";
+  color: var(--text3);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.sec-label.foldable.open::after {
+  content: "收起";
+}
 
 /* ── 个人知识库 ── */
 .blackhole {
@@ -96,6 +112,8 @@ body {
   cursor: pointer;
   transition: border-color .15s, background .15s;
   background: var(--bg);
+  width: 100%;
+  font: inherit;
 }
 .upload-zone:hover { border-color: var(--primary); background: var(--primary-l); }
 .upload-zone.drag  { border-color: var(--primary); background: var(--primary-l); }
@@ -185,6 +203,16 @@ body {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.sidebar-fold {
+  display: none !important;
+}
+.sidebar-fold.open {
+  display: flex !important;
+}
+.recent.sidebar-fold.open {
+  max-height: 180px;
+  flex: 0 0 auto;
 }
 .session-item {
   padding: 8px 10px;
@@ -322,7 +350,7 @@ body {
   color: var(--text2);
   font-size: 12px;
   font-weight: 700;
-  padding: 6px 12px;
+  padding: 6px 10px;
   cursor: pointer;
 }
 .account-btn:hover { border-color: var(--primary); color: var(--primary); }
@@ -386,6 +414,7 @@ body {
   cursor: pointer;
   user-select: none;
   transition: border-color .15s, background .15s;
+  font: inherit;
 }
 .rag-toggle-wrap:hover { border-color: var(--green); }
 .rag-toggle-wrap.on    { border-color: var(--green); background: var(--green-l); }
@@ -451,6 +480,9 @@ body {
   box-shadow: 0 8px 24px rgba(0,0,0,.10);
   padding: 8px;
   min-width: 240px;
+  max-height: calc(100vh - 76px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 100;
   display: none;
 }
@@ -464,11 +496,17 @@ body {
   transition: background .12s;
 }
 .picker-item:hover { background: var(--bg); }
+.picker-item.is-disabled { cursor: not-allowed; opacity: .62; }
+.picker-item.is-disabled:hover { background: transparent; }
 .picker-item input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--amber); cursor: pointer; flex-shrink: 0; }
+.picker-item input[type=checkbox]:disabled { cursor: not-allowed; }
 .picker-item-icon { font-size: 16px; }
+.picker-item-info { flex: 1; min-width: 0; }
 .picker-item-info .p-name { font-size: 12px; font-weight: 600; color: var(--text); }
 .picker-item-info .p-desc { font-size: 11px; color: var(--text3); margin-top: 1px; }
+.picker-item-info .p-reason { font-size: 10px; color: var(--red); margin-top: 2px; line-height: 1.35; }
 .picker-item-mcp { font-size: 9px; font-weight: 700; background: var(--amber-l); color: var(--amber); border-radius: 4px; padding: 1px 4px; margin-left: 4px; }
+.picker-item-state { font-size: 9px; font-weight: 700; color: var(--red); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; margin-left: 4px; }
 
 /* MCP add form */
 .picker-divider { height: 1px; background: var(--border); margin: 6px 0; }
@@ -483,6 +521,8 @@ body {
 .mcp-add-btn:hover { background: var(--primary-l); }
 .mcp-form { display: none; padding: 6px 4px 4px; flex-direction: column; gap: 6px; }
 .mcp-form.open { display: flex; }
+.mcp-note { font-size: 10px; line-height: 1.45; color: var(--text3); padding: 1px 2px 3px; }
+.mcp-field-label { font-size: 10px; font-weight: 600; color: var(--text2); margin: 1px 2px -3px; }
 .mcp-input {
   width: 100%;
   padding: 5px 8px;
@@ -495,15 +535,25 @@ body {
   font-family: inherit;
 }
 .mcp-input:focus { border-color: var(--primary); }
-.mcp-submit {
+.mcp-private-optin { display: flex; align-items: flex-start; gap: 6px; font-size: 10px; line-height: 1.4; color: var(--text3); cursor: pointer; }
+.mcp-private-optin input { margin: 2px 0 0; accent-color: var(--primary); flex-shrink: 0; }
+.mcp-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.mcp-test, .mcp-submit {
   padding: 5px 10px;
+  border-radius: 7px; font-size: 12px; font-weight: 600;
+  cursor: pointer; transition: opacity .15s;
+}
+.mcp-test { border: 1px solid var(--primary); color: var(--primary); background: var(--card); }
+.mcp-submit {
   background: var(--primary);
   color: #fff; border: none;
-  border-radius: 7px; font-size: 12px; font-weight: 600;
-  cursor: pointer; align-self: flex-end;
-  transition: opacity .15s;
 }
-.mcp-submit:hover { opacity: .85; }
+.mcp-test:hover, .mcp-submit:hover { opacity: .85; }
+.mcp-test:disabled, .mcp-submit:disabled { opacity: .55; cursor: wait; }
+.mcp-status { min-height: 15px; padding: 0 2px; font-size: 10px; line-height: 1.4; color: var(--text3); }
+.mcp-status.success { color: var(--green); }
+.mcp-status.error { color: var(--red); }
+.mcp-test:focus-visible, .mcp-submit:focus-visible, .mcp-input:focus-visible, .picker-item input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
 .controls-right { margin-left: auto; font-size: 12px; color: var(--text3); }
 .runtime-status {
@@ -589,16 +639,20 @@ body {
 }
 .stream-events {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 4px;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
 }
 .stream-event {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 11px;
   color: var(--text2);
+  border: 1px solid var(--border);
+  background: #fff;
+  border-radius: 999px;
+  padding: 3px 8px;
 }
 .stream-event b {
   font-size: 10px;
@@ -649,6 +703,8 @@ body {
 .badge-react  { background: #ede9fe; color: #7c3aed; }
 .badge-tool   { background: var(--amber-l); color: var(--amber); }
 .badge-rag    { background: var(--green-l); color: var(--green); }
+.badge-rag-partial { background: var(--amber-l); color: var(--amber); }
+.badge-rag-block { background: var(--red-l); color: var(--red); }
 .badge-memory { background: #dbeafe; color: #3b82f6; }
 
 /* Steps body */
@@ -722,9 +778,9 @@ body {
 }
 
 /* RAG sources */
-.rag-sources { display: flex; flex-direction: column; gap: 5px; }
+.rag-sources { display: flex; flex-direction: column; gap: 6px; }
 .rag-chunk {
-  padding: 6px 10px;
+  padding: 8px 10px;
   background: #fff;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -739,6 +795,10 @@ body {
   margin-left: 8px;
 }
 .rag-chunk-title { font-weight: 700; color: var(--text); margin-right: 8px; }
+.rag-preview {
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
 .rag-chunk-meta {
   display: flex;
   flex-wrap: wrap;
@@ -757,6 +817,8 @@ body {
   color: var(--primary);
   overflow-wrap: anywhere;
 }
+.rag-url a { color: inherit; text-decoration: none; }
+.rag-url a:hover { text-decoration: underline; }
 
 /* Memory note */
 .memory-note {
@@ -918,14 +980,14 @@ body {
     width: 100%;
     min-width: 0;
     height: auto;
-    max-height: 168px;
+    max-height: 116px;
     border-right: 0;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }
 
   .sidebar-logo {
-    padding: 12px 14px;
+    padding: 10px 14px 8px;
   }
 
   .logo-mark {
@@ -935,11 +997,11 @@ body {
   }
 
   .sec-label {
-    padding: 8px 14px 5px;
+    padding: 6px 14px 4px;
   }
 
   .blackhole {
-    padding: 0 12px 8px;
+    padding: 0 12px 6px;
   }
 
   .library-label,
@@ -952,17 +1014,24 @@ body {
   }
 
   .upload-zone {
-    padding: 9px 12px;
-    min-height: 50px;
+    padding: 7px 12px;
+    min-height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
   }
 
   .upload-zone .uz-icon {
     display: none;
   }
 
+  .upload-zone .uz-sub {
+    display: none;
+  }
+
   .doc-list {
-    max-height: 30px;
-    overflow-y: auto;
+    display: none;
   }
 
   .new-chat-btn {
@@ -1028,6 +1097,7 @@ body {
     top: 210px;
     min-width: 0;
     max-width: none;
+    max-height: calc(100vh - 220px);
   }
 
   .messages {
@@ -1095,19 +1165,19 @@ body {
   </div>
 
   <!-- 个人知识库 -->
-  <div class="sec-label kb-label">个人知识库</div>
+  <div class="sec-label kb-label">补充资料</div>
   <div class="blackhole kb-section">
-    <div class="upload-zone" id="uploadZone" onclick="document.getElementById('fileInput').click()">
+    <button class="upload-zone" id="uploadZone" type="button" onclick="document.getElementById('fileInput').click()">
       <div class="uz-icon">📄</div>
-      <div class="uz-text">上传个人文件</div>
-      <div class="uz-sub">点击或拖拽到此处</div>
-    </div>
+      <div class="uz-text">上传学习资料</div>
+      <div class="uz-sub">并入技术知识库检索</div>
+    </button>
     <input type="file" id="fileInput" accept=".txt,.md,.pdf" multiple>
     <div id="appWarning"></div>
     <div class="doc-list" id="docList"></div>
   </div>
 
-  <div class="sec-label library-label">文档库</div>
+  <div class="sec-label library-label">技术文档库</div>
   <div class="blackhole library-section">
     <div class="doc-list" id="libraryDocList">
       <div class="doc-empty">暂无文档库记录</div>
@@ -1115,13 +1185,13 @@ body {
   </div>
 
   <!-- 近期对话 -->
-  <div class="sec-label recent-label">近期对话</div>
-  <div class="recent" id="sessionList">
+  <div class="sec-label recent-label foldable" id="recentToggle" onclick="toggleSidebarFold('sessionList', 'recentToggle')">近期对话</div>
+  <div class="recent sidebar-fold" id="sessionList" aria-hidden="true" inert>
     <div class="sess-empty">暂无对话记录</div>
   </div>
 
-  <div class="sec-label snapshot-label">任务快照</div>
-  <div class="snapshot-list" id="snapshotList">
+  <div class="sec-label snapshot-label foldable" id="snapshotToggle" onclick="toggleSidebarFold('snapshotList', 'snapshotToggle')">任务快照</div>
+  <div class="snapshot-list sidebar-fold" id="snapshotList" aria-hidden="true" inert>
     <div class="snapshot-empty">暂无任务快照</div>
   </div>
 
@@ -1133,27 +1203,39 @@ body {
 
   <!-- Controls -->
   <div class="controls-bar">
-    <div class="rag-toggle-wrap" id="ragToggle" onclick="toggleRAG()">
+    <button class="rag-toggle-wrap" id="ragToggle" type="button" onclick="toggleRAG()" aria-pressed="false">
       <div class="toggle-pill"></div>
-      <span class="toggle-label">知识库</span>
-    </div>
+      <span class="toggle-label">技术知识库</span>
+    </button>
 
     <div class="tools-btn-wrap" id="toolsBtnWrap">
-      <div class="tools-btn" id="toolsBtn" onclick="toggleToolPicker()" aria-label="工具，未选择">
+      <button class="tools-btn" id="toolsBtn" type="button" onclick="toggleToolPicker()" aria-label="工具，未选择" aria-expanded="false">
         <span>🔧</span>
         <span>工具</span>
         <span class="tool-count" id="toolCount" style="display:none">0</span>
-      </div>
+      </button>
       <div class="tool-picker" id="toolPicker" aria-hidden="true" inert>
         <div class="picker-title">选择工具（支持多选）</div>
         <div id="pickerItems"></div>
         <div class="picker-divider"></div>
-        <button class="mcp-add-btn" onclick="toggleMCPForm()">＋ 接入 MCP 工具</button>
+        <button class="mcp-add-btn" type="button" onclick="toggleMCPForm()">＋ 接入 MCP 工具</button>
         <div class="mcp-form" id="mcpForm" aria-hidden="true" inert>
-          <input class="mcp-input" id="mcpName"     placeholder="工具名称（英文，如 my_tool）">
-          <input class="mcp-input" id="mcpDesc"     placeholder="工具描述">
-          <input class="mcp-input" id="mcpEndpoint" placeholder="HTTP 端点（如 http://host/tool）">
-          <button class="mcp-submit" onclick="submitMCPTool()">注册</button>
+          <div class="mcp-note">仅支持 HTTP(S) 公网端点。本机、内网和保留地址默认禁用。</div>
+          <label class="mcp-field-label" for="mcpName">工具名称</label>
+          <input class="mcp-input" id="mcpName" placeholder="英文，如 my_tool" autocomplete="off">
+          <label class="mcp-field-label" for="mcpDesc">工具描述</label>
+          <input class="mcp-input" id="mcpDesc" placeholder="简要说明工具用途" autocomplete="off">
+          <label class="mcp-field-label" for="mcpEndpoint">HTTP 端点</label>
+          <input class="mcp-input" id="mcpEndpoint" type="url" inputmode="url" placeholder="https://example.com/tool" autocomplete="url" oninput="clearMCPStatus()">
+          <label class="mcp-private-optin">
+            <input id="mcpAllowPrivate" type="checkbox" onchange="clearMCPStatus()">
+            <span>服务端已显式开启私网访问（AGI_MCP_ALLOW_PRIVATE_ENDPOINTS）</span>
+          </label>
+          <div class="mcp-status" id="mcpStatus" role="status" aria-live="polite"></div>
+          <div class="mcp-actions">
+            <button class="mcp-test" id="mcpTestBtn" type="button" onclick="testMCPConnection()">测试连接</button>
+            <button class="mcp-submit" id="mcpSubmitBtn" type="button" onclick="submitMCPTool()">注册</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1161,7 +1243,7 @@ body {
     <div class="controls-right" id="modeHint">直接对话模式</div>
     <div class="runtime-status" id="runtimeStatus">状态加载中</div>
     <div class="account-wrap">
-      <button class="account-btn" id="accountBtn" onclick="toggleAccountPanel()">账户</button>
+      <button class="account-btn" id="accountBtn" onclick="toggleAccountPanel()">免登录</button>
       <div class="account-panel" id="accountPanel" aria-hidden="true" inert>
         <div class="account-label">可选登录</div>
         <div class="account-note">不注册也能直接使用；注册/登录仅用于多用户记忆隔离。</div>
@@ -1186,7 +1268,7 @@ body {
     <div class="welcome" id="welcome">
       <div class="welcome-emoji">✦</div>
       <div class="welcome-title">你好，有什么我能帮你的？</div>
-      <div class="welcome-desc">开启知识库可检索你上传的文件；选择工具后，我会自动推理并调用它们完成任务。</div>
+      <div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div>
     </div>
   </div>
 
@@ -1249,6 +1331,8 @@ function renderAuthStatus(message = '') {
   const el = document.getElementById('authStatus');
   if (!el) return;
   el.textContent = message || (authToken ? `已登录：${authUsername || currentUserId}` : `免登录：${currentUserId}`);
+  const btn = document.getElementById('accountBtn');
+  if (btn) btn.textContent = authToken ? (authUsername || '已登录') : '免登录';
 }
 
 function clearAuthState(message = '') {
@@ -1268,6 +1352,21 @@ function toggleAccountPanel() {
 function setPanelOpen(panel, open) {
   if (!panel) return;
   panel.classList.toggle('open', open);
+  panel.setAttribute('aria-hidden', open ? 'false' : 'true');
+  if (open) {
+    panel.removeAttribute('inert');
+  } else {
+    panel.setAttribute('inert', '');
+  }
+}
+
+function toggleSidebarFold(panelId, toggleId) {
+  const panel = document.getElementById(panelId);
+  const toggle = document.getElementById(toggleId);
+  if (!panel || !toggle) return;
+  const open = !panel.classList.contains('open');
+  panel.classList.toggle('open', open);
+  toggle.classList.toggle('open', open);
   panel.setAttribute('aria-hidden', open ? 'false' : 'true');
   if (open) {
     panel.removeAttribute('inert');
@@ -1506,7 +1605,7 @@ function renderDocs(errorText = '') {
     return;
   }
   if (!uploadedDocs.length) {
-    el.innerHTML = '<div class="doc-empty">暂无上传文档</div>';
+    el.innerHTML = '<div class="doc-empty">暂无上传文件；内置技术文档仍可检索</div>';
     return;
   }
   el.innerHTML = uploadedDocs.slice(0, 6).map(d => `
@@ -1528,7 +1627,8 @@ async function loadLibraryDocuments() {
     const data = await fetch(apiUrl('/api/documents?limit=6'), {
       headers: authHeaders()
     }).then(r => r.json());
-    libraryDocs = Array.isArray(data) ? data : (data.documents || []);
+    const rawDocs = Array.isArray(data) ? data : (data.documents || []);
+    libraryDocs = rawDocs.filter(d => !/^(REST Smoke|UX Smoke Report)$/i.test(String(d.title || '').trim()));
     renderLibraryDocs();
   } catch(e) {
     libraryDocs = [];
@@ -1544,16 +1644,16 @@ function renderLibraryDocs(errorText = '') {
     return;
   }
   if (!libraryDocs.length) {
-    el.innerHTML = '<div class="doc-empty">暂无版本文档；上传文件会显示在个人知识库</div>';
+    el.innerHTML = '<div class="doc-empty">暂无文档记录；内置技术文档仍在知识库中</div>';
     return;
   }
   el.innerHTML = libraryDocs.slice(0, 6).map(d => {
     const docId = d.id || d.doc_id || '';
-    const version = d.latest_version ? `v${d.latest_version}` : 'v-';
+    const version = d.latest_version ? `v${d.latest_version}` : '';
     return `<div class="doc-item library" onclick="viewLibraryDocument('${escAttr(escJs(docId))}')">
       <span class="doc-icon">§</span>
       <span class="doc-name" title="${escAttr(d.title || docId || 'Document')}">${escHtml(d.title || docId || 'Document')}</span>
-      <span class="doc-chunks">${escHtml(version)}</span>
+      ${version ? `<span class="doc-chunks">${escHtml(version)}</span>` : ''}
       <span class="doc-actions">
         <button class="doc-action" title="查看" onclick="viewLibraryDocumentAction(event, '${escAttr(escJs(docId))}')">查看</button>
         <button class="doc-action" title="入库" onclick="ingestLibraryDocument(event, '${escAttr(escJs(docId))}', '${escAttr(escJs(d.latest_version_id || ''))}')">入库</button>
@@ -1727,7 +1827,9 @@ function toggleRAG() {
     document.querySelectorAll('#pickerItems input:checked').forEach(input => { input.checked = false; });
     syncToolButton();
   }
-  document.getElementById('ragToggle').classList.toggle('on', ragOn);
+  const toggle = document.getElementById('ragToggle');
+  toggle.classList.toggle('on', ragOn);
+  toggle.setAttribute('aria-pressed', ragOn ? 'true' : 'false');
   updateModeHint();
 }
 
@@ -1743,6 +1845,8 @@ async function loadTools() {
   try {
     const data = await fetch(apiUrl('/api/tools')).then(r => r.json());
     availableTools = Array.isArray(data) ? data : (data.tools || []);
+    const usableNames = new Set(availableTools.filter(isToolUsable).map(t => String(t.name || '')));
+    selectedTools = selectedTools.filter(name => usableNames.has(name));
     renderPicker();
   } catch(e) {
     availableTools = [];
@@ -1761,8 +1865,9 @@ async function loadStatus() {
     const retrieval = s.postgresql === 'connected' && s.elasticsearch === 'connected' ? '知识库可用' : '知识库受限';
     const graph = s.neo4j === 'connected' && s.neo4j_enabled ? '图谱可用' : '图谱关闭';
     const upload = s.rag_upload_boost_enabled ? '上传文件优先' : '上传文件普通';
+    const audit = s.kafka === 'connected' ? '审计 Kafka' : '审计 日志';
     document.getElementById('runtimeStatus').innerHTML =
-      `<strong>${escHtml(model)}</strong> · ${shortStatusLabel(retrieval)}<span class="mobile-hide">可用</span> · ${shortStatusLabel(graph)} · ${shortStatusLabel(upload)}`;
+      `<strong>${escHtml(model)}</strong> · ${shortStatusLabel(retrieval)}<span class="mobile-hide">可用</span> · ${shortStatusLabel(graph)} · ${shortStatusLabel(upload)} · ${shortStatusLabel(audit)}`;
   } catch(e) {
     document.getElementById('runtimeStatus').textContent = '状态不可用';
   }
@@ -1779,16 +1884,58 @@ function shortStatusLabel(text) {
 
 function renderPicker() {
   const toolIcons = { get_time: '🕐', get_weather: '🌤️', search_web: '🔍', rag_search: '📚', exec_command: '⌘' };
-  document.getElementById('pickerItems').innerHTML = availableTools.map(t => `
-    <label class="picker-item">
-      <input type="checkbox" value="${t.name}" onchange="onToolCheck()" ${selectedTools.includes(t.name)?'checked':''}>
-      <span class="picker-item-icon">${toolIcons[t.name] || '🔧'}</span>
-      <div class="picker-item-info">
-        <div class="p-name">${t.name}${t.is_mcp ? '<span class="picker-item-mcp">MCP</span>' : ''}</div>
-        <div class="p-desc">${t.description || t.desc || ''}</div>
-      </div>
-    </label>`).join('');
+  document.getElementById('pickerItems').innerHTML = availableTools.map(t => {
+    const usable = isToolUsable(t);
+    const reason = usable ? '' : toolUnavailableReason(t);
+    const name = String(t.name || '');
+    return `
+      <label class="picker-item${usable ? '' : ' is-disabled'}"${reason ? ` title="${escAttr(reason)}"` : ''}>
+        <input type="checkbox" value="${escAttr(name)}" onchange="onToolCheck()" ${selectedTools.includes(name)?'checked':''} ${usable?'':'disabled'} aria-label="${escAttr(name)}${usable ? '' : `，不可用：${reason}`}">
+        <span class="picker-item-icon" aria-hidden="true">${toolIcons[name] || '🔧'}</span>
+        <div class="picker-item-info">
+          <div class="p-name">${escHtml(name)}${t.is_mcp ? '<span class="picker-item-mcp">MCP</span>' : ''}${usable ? '' : '<span class="picker-item-state">不可用</span>'}</div>
+          <div class="p-desc">${escHtml(toolDisplayDescription(t))}</div>
+          ${reason ? `<div class="p-reason">${escHtml(reason)}</div>` : ''}
+        </div>
+      </label>`;
+  }).join('');
   syncToolButton();
+}
+
+function isDisabledToolFlag(value) {
+  return value === false || value === 0 || ['false', 'disabled', 'unavailable'].includes(String(value).toLowerCase());
+}
+
+function isToolUsable(tool) {
+  return !isDisabledToolFlag(tool?.available) && !isDisabledToolFlag(tool?.configured);
+}
+
+function toolUnavailableReason(tool) {
+  const reasonValue = tool?.unavailable_reason || tool?.reason || '';
+  const raw = Array.isArray(reasonValue) ? reasonValue.join('、') : String(reasonValue).trim();
+  const readable = raw
+    .replace(/api[_ -]?key[:：]?missing/ig, '缺少 API Key')
+    .replace(/not[_ -]?configured/ig, '尚未配置')
+    .replace(/unavailable/ig, '当前不可用')
+    .replace(/_/g, ' ');
+  const prefix = isDisabledToolFlag(tool?.configured) ? '未配置' : '暂不可用';
+  if (!readable || readable === prefix) return prefix;
+  return `${prefix}：${readable.slice(0, 72)}`;
+}
+
+function toolDisplayDescription(tool) {
+  const short = {
+    get_time: '获取当前时间',
+    get_weather: '查询城市天气',
+    search_web: '联网搜索信息',
+    rag_search: '检索知识库内容',
+    exec_command: '在沙箱里执行安全命令',
+    write_document: '保存一篇 Markdown 文档',
+    list_documents: '查看文档库',
+    read_document: '读取指定文档',
+    ingest_document: '把文档加入知识库索引',
+  };
+  return short[tool.name] || tool.description || tool.desc || '';
 }
 
 function toggleMCPForm() {
@@ -1796,32 +1943,117 @@ function toggleMCPForm() {
   setPanelOpen(form, !form.classList.contains('open'));
 }
 
+function setMCPStatus(message = '', type = '') {
+  const status = document.getElementById('mcpStatus');
+  status.textContent = message;
+  status.className = `mcp-status${type ? ` ${type}` : ''}`;
+}
+
+function clearMCPStatus() {
+  setMCPStatus();
+}
+
+function isPrivateMCPHostname(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+  if (host === '::' || host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')) return true;
+  const match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  if (octets.some(n => n > 255)) return true;
+  const [a, b] = octets;
+  return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || a >= 224;
+}
+
+function validatedMCPEndpoint() {
+  const value = document.getElementById('mcpEndpoint').value.trim();
+  let endpoint;
+  try {
+    endpoint = new URL(value);
+  } catch (_) {
+    throw new Error('请输入有效的 HTTP(S) 端点');
+  }
+  if (!['http:', 'https:'].includes(endpoint.protocol)) throw new Error('端点仅支持 HTTP(S)');
+  if (endpoint.username || endpoint.password) throw new Error('请勿在地址中携带账号密码');
+  if (isPrivateMCPHostname(endpoint.hostname) && !document.getElementById('mcpAllowPrivate').checked) {
+    throw new Error('本机或内网地址默认禁用；仅在服务端已显式开启时勾选确认');
+  }
+  return endpoint.href;
+}
+
+async function testMCPConnection() {
+  let endpoint;
+  try {
+    endpoint = validatedMCPEndpoint();
+  } catch (e) {
+    setMCPStatus(e.message, 'error');
+    return;
+  }
+  const button = document.getElementById('mcpTestBtn');
+  button.disabled = true;
+  setMCPStatus('正在通过 Agent 服务测试连接...');
+  try {
+    const response = await fetch(apiUrl('/api/tools/mcp/test'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ endpoint })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) throw new Error(data.message || data.detail || `HTTP ${response.status}`);
+    setMCPStatus(`连接成功（${Number(data.duration_ms || 0)}ms）`, 'success');
+  } catch (e) {
+    setMCPStatus(`连接失败：${e.message || '网络或安全策略拒绝'}`, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function submitMCPTool() {
   const name     = document.getElementById('mcpName').value.trim();
   const desc     = document.getElementById('mcpDesc').value.trim();
-  const endpoint = document.getElementById('mcpEndpoint').value.trim();
-  if (!name || !endpoint) { alert('工具名称和端点不能为空'); return; }
+  let endpoint;
+  if (!name) { setMCPStatus('请输入工具名称', 'error'); return; }
   try {
-    const res = await fetch(apiUrl('/api/tools/mcp'), {
+    endpoint = validatedMCPEndpoint();
+  } catch (e) {
+    setMCPStatus(e.message, 'error');
+    return;
+  }
+  const button = document.getElementById('mcpSubmitBtn');
+  button.disabled = true;
+  setMCPStatus('正在由服务端校验并注册...');
+  try {
+    const response = await fetch(apiUrl('/api/tools/mcp'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ name, description: desc, endpoint, params: [] })
-    }).then(r => r.json());
-    if (res.ok) {
-      document.getElementById('mcpName').value = '';
-      document.getElementById('mcpDesc').value = '';
-      document.getElementById('mcpEndpoint').value = '';
-      setPanelOpen(document.getElementById('mcpForm'), false);
-      await loadTools(); // 刷新工具列表
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !(data.ok || data.success)) {
+      throw new Error(typeof data.detail === 'string' ? data.detail : (data.detail?.error || `HTTP ${response.status}`));
     }
-  } catch(e) { alert('注册失败：' + e.message); }
+    document.getElementById('mcpName').value = '';
+    document.getElementById('mcpDesc').value = '';
+    document.getElementById('mcpEndpoint').value = '';
+    document.getElementById('mcpAllowPrivate').checked = false;
+    setMCPStatus('注册成功，工具已加入列表', 'success');
+    await loadTools();
+  } catch(e) {
+    setMCPStatus(`注册失败：${e.message}`, 'error');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function onToolCheck() {
-  selectedTools = Array.from(document.querySelectorAll('#pickerItems input:checked')).map(c => c.value);
+  selectedTools = Array.from(document.querySelectorAll('#pickerItems input:checked:not(:disabled)')).map(c => c.value);
   if (selectedTools.length > 0 && ragOn) {
     ragOn = false;
-    document.getElementById('ragToggle').classList.remove('on');
+    const ragToggle = document.getElementById('ragToggle');
+    ragToggle.classList.remove('on');
+    ragToggle.setAttribute('aria-pressed', 'false');
   }
   syncToolButton();
   updateModeHint();
@@ -1845,7 +2077,9 @@ function toggleToolPicker() {
   const picker = document.getElementById('toolPicker');
   const open = !picker.classList.contains('open');
   setPanelOpen(picker, open);
-  document.getElementById('toolsBtn').classList.toggle('expanded', open);
+  const btn = document.getElementById('toolsBtn');
+  btn.classList.toggle('expanded', open);
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
 // Close picker on outside click
@@ -1853,7 +2087,9 @@ document.addEventListener('click', e => {
   const wrap = document.getElementById('toolsBtnWrap');
   if (!wrap.contains(e.target)) {
     setPanelOpen(document.getElementById('toolPicker'), false);
-    document.getElementById('toolsBtn').classList.remove('expanded');
+    const btn = document.getElementById('toolsBtn');
+    btn.classList.remove('expanded');
+    btn.setAttribute('aria-expanded', 'false');
   }
 });
 
@@ -1876,7 +2112,7 @@ function updateModeHint() {
 // ══════════════════════════════════════════
 function clearMessages() {
   const el = document.getElementById('messages');
-  el.innerHTML = '<div class="welcome" id="welcome"><div class="welcome-emoji">✦</div><div class="welcome-title">你好，有什么我能帮你的？</div><div class="welcome-desc">开启知识库可检索你上传的文件；选择工具后，我会自动推理并调用它们完成任务。</div></div>';
+  el.innerHTML = '<div class="welcome" id="welcome"><div class="welcome-emoji">✦</div><div class="welcome-title">你好，有什么我能帮你的？</div><div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div></div>';
 }
 
 function hideWelcome() {
@@ -1938,11 +2174,17 @@ function buildReply(data) {
   const hasRAG     = data.search_results && data.search_results.length > 0;
   const mode       = data.mode || 'chat';
   const cleanAnswer = userFacingAnswer(data);
+  const showTrace = hasSteps || hasRAG || (hasTool && !isSimpleToolCall(data));
+  const ragGate = ragEvidenceState(data.rag_diagnostics || data.diagnostics || {});
 
-  if (hasSteps || hasTool || hasRAG) {
-    const badgeClass = { react:'badge-react', tool:'badge-tool', rag:'badge-rag', memory:'badge-memory', subagents:'badge-react' }[mode] || '';
-    const badgeText  = { react:'ReAct 推理', tool:'工具调用', rag:'知识检索', memory:'记忆增强', subagents:'子 Agent' }[mode] || mode;
-    const sectionLabel = mode === 'rag' && !hasSteps && !hasTool ? '检索来源' : '思考过程';
+  if (showTrace) {
+    const badgeClass = mode === 'rag'
+      ? ragGate.badgeClass
+      : ({ react:'badge-react', tool:'badge-tool', memory:'badge-memory', subagents:'badge-react' }[mode] || '');
+    const badgeText  = mode === 'rag'
+      ? ragGate.badgeText
+      : ({ react:'ReAct 推理', tool:'工具调用', memory:'记忆增强', subagents:'子 Agent' }[mode] || mode);
+    const sectionLabel = mode === 'rag' && !hasSteps && !hasTool ? ragGate.sectionLabel : '思考过程';
     const thinkId    = 'think_' + Date.now();
 
     let bodyHtml = '';
@@ -1983,36 +2225,18 @@ function buildReply(data) {
     // RAG sources
     if (hasRAG) {
       bodyHtml += `<div class="rag-sources">`;
-      for (const r of data.search_results.slice(0, 5)) {
-        const rawScore = Number(r.score ?? r.similarity ?? 0);
-        const score = Number.isFinite(rawScore) ? rawScore.toFixed(4) : '0.0000';
-        const preview = (r.content || (r.chunk && r.chunk.content) || '').slice(0, 160);
-        const title = r.title || r.source_path || r.source || 'knowledge-base';
-        const chips = [];
-        if (r.external_chunk_id) chips.push(`chunk ${escHtml(r.external_chunk_id)}`);
-        if (r.source) chips.push(escHtml(r.source));
-        if (r.doc_id) chips.push(`doc ${escHtml(r.doc_id)}`);
-        if (r.domain) chips.push(escHtml(r.domain));
-        const urlHtml = r.source_url ? `<div class="rag-url">${escHtml(r.source_url)}</div>` : '';
-        bodyHtml += `<div class="rag-chunk">
-          <span class="rag-chunk-score">score ${score}</span>
-          <span class="rag-chunk-title">${escHtml(title)}</span>
-          <div class="rag-chunk-meta">${chips.map(c => `<span class="rag-chip">${c}</span>`).join('')}</div>
-          ${urlHtml}
-          <div>${escHtml(preview)}${preview.length >= 160 ? '…' : ''}</div>
-        </div>`;
-      }
+      for (const r of normalizedRagSources(data.search_results, 5)) bodyHtml += ragSourceCardHtml(r);
       bodyHtml += `</div>`;
     }
 
     parts.push(`
       <div class="think-wrap">
-        <div class="think-header" id="${thinkId}_hdr" onclick="toggleThink('${thinkId}')">
-          <span class="think-icon">▶</span>
+        <div class="think-header ${hasRAG ? 'open' : ''}" id="${thinkId}_hdr" onclick="toggleThink('${thinkId}')">
+          <span class="think-icon">${hasRAG ? '▼' : '▶'}</span>
           <span class="think-label">${sectionLabel}</span>
           <span class="think-badge ${badgeClass}">${badgeText}</span>
         </div>
-        <div class="think-body" id="${thinkId}_body">${bodyHtml}</div>
+        <div class="think-body ${hasRAG ? 'open' : ''}" id="${thinkId}_body">${bodyHtml}</div>
       </div>`);
   }
 
@@ -2020,6 +2244,86 @@ function buildReply(data) {
   parts.push(`<div class="answer-text">${escHtml(cleanAnswer)}</div>`);
 
   return parts.join('');
+}
+
+function isSimpleToolCall(data) {
+  const name = data?.tool_call?.tool_name || '';
+  return ['get_time', 'get_weather'].includes(name) && !(data.steps && data.steps.length);
+}
+
+function ragEvidenceState(diagnostics) {
+  const gate = diagnostics?.answer_gate || {};
+  const decision = gate.decision || '';
+  const routes = Array.isArray(diagnostics?.active_routes) ? diagnostics.active_routes : [];
+  const hasKg = routes.includes('kg') || Number(diagnostics?.kg_result_hits || 0) > 0;
+  if (decision === 'block') {
+    return { decision, badgeClass: 'badge-rag-block', badgeText: '证据不足', sectionLabel: '接近资料' };
+  }
+  if (decision === 'partial') {
+    return { decision, badgeClass: 'badge-rag-partial', badgeText: '部分命中', sectionLabel: '部分来源' };
+  }
+  if (hasKg) {
+    return { decision, badgeClass: 'badge-rag', badgeText: 'GraphRAG', sectionLabel: '图谱来源' };
+  }
+  return { decision, badgeClass: 'badge-rag', badgeText: '知识检索', sectionLabel: '检索来源' };
+}
+
+function normalizedRagSources(searchResults, limit = 5) {
+  const rows = Array.isArray(searchResults) ? searchResults : [];
+  const seen = new Set();
+  const out = [];
+  for (const r of rows) {
+    const title = r.title || r.source_path || r.source || 'knowledge-base';
+    const key = [
+      title,
+      r.source_path || '',
+      r.source_url || '',
+      r.doc_id || '',
+      r.domain || '',
+    ].join('|');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function ragSourceCardHtml(r) {
+  const rawScore = Number(r.score ?? r.similarity ?? 0);
+  const score = Number.isFinite(rawScore) ? rawScore.toFixed(4) : '0.0000';
+  const rawPreview = String(r.content || (r.chunk && r.chunk.content) || '');
+  const cleanedPreview = rawPreview
+    .replace(/^\s*(Title|Source|URL):.*$/gmi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const preview = (cleanedPreview || rawPreview).slice(0, 180);
+  const title = r.title || r.source_path || r.source || 'knowledge-base';
+  const metadata = r.metadata && typeof r.metadata === 'object' ? r.metadata : {};
+  const scores = r.scores && typeof r.scores === 'object' ? r.scores : {};
+  const chips = [];
+  if (r.domain) chips.push(escHtml(r.domain));
+  if (metadata.evidence_shape) chips.push(`证据 ${escHtml(metadata.evidence_shape)}`);
+  if (metadata.query_type) chips.push(`问法 ${escHtml(metadata.query_type)}`);
+  if (scores.direct_evidence_restore || scores.meta_tags || r.meta_tag_score) chips.push('直接命中');
+  if (r.source_path) chips.push(escHtml(r.source_path));
+  if (r.source) chips.push(escHtml(r.source));
+  if (r.doc_id) chips.push(`doc ${escHtml(r.doc_id)}`);
+  let sourceUrl = '';
+  try {
+    const parsed = new URL(String(r.source_url || ''));
+    if (['http:', 'https:'].includes(parsed.protocol)) sourceUrl = parsed.href;
+  } catch (_) {}
+  const urlHtml = sourceUrl
+    ? `<div class="rag-url"><a href="${escAttr(sourceUrl)}" target="_blank" rel="noopener noreferrer">查看来源</a></div>`
+    : '';
+  return `<div class="rag-chunk">
+    <span class="rag-chunk-score">score ${score}</span>
+    <span class="rag-chunk-title">${escHtml(title)}</span>
+    <div class="rag-chunk-meta">${chips.slice(0, 3).map(c => `<span class="rag-chip">${c}</span>`).join('')}</div>
+    ${urlHtml}
+    <div class="rag-preview">${escHtml(preview)}${preview.length >= 180 ? '…' : ''}</div>
+  </div>`;
 }
 
 function userFacingAnswer(data) {
@@ -2033,7 +2337,7 @@ function userFacingAnswer(data) {
       return `现在是 ${time}`;
     }
     if (tc.tool_name === 'get_weather') {
-      return firstLine.replace(/^get_weather\s*已执行完成[:：]?\s*/i, '') || '天气查询已完成。';
+      return formatWeatherResult(firstLine.replace(/^get_weather\s*已执行完成[:：]?\s*/i, '')) || '天气查询已完成。';
     }
     if (tc.tool_name === 'search_web') {
       return raw && raw !== result ? raw : `搜索完成。${firstLine}`;
@@ -2052,29 +2356,32 @@ function userFacingAnswer(data) {
   return raw || '已完成。';
 }
 
-function buildRagSourcesHtml(searchResults, summary = '') {
+function formatWeatherResult(value) {
+  let text = String(value || '').trim();
+  const terms = [
+    [/partly cloudy/ig, '局部多云'], [/mostly cloudy/ig, '大部多云'],
+    [/light rain/ig, '小雨'], [/moderate rain/ig, '中雨'], [/heavy rain/ig, '大雨'],
+    [/light snow/ig, '小雪'], [/heavy snow/ig, '大雪'], [/thunderstorm/ig, '雷雨'],
+    [/overcast/ig, '阴'], [/cloudy/ig, '多云'], [/sunny/ig, '晴'], [/clear/ig, '晴'],
+    [/mist/ig, '薄雾'], [/fog/ig, '雾'], [/drizzle/ig, '毛毛雨'], [/snow/ig, '雪'], [/rain/ig, '雨'],
+  ];
+  for (const [pattern, label] of terms) text = text.replace(pattern, label);
+  return text
+    .replace(/real[- ]?time weather|current weather/ig, '实时天气')
+    .replace(/temperature/ig, '气温')
+    .replace(/feels like/ig, '体感')
+    .replace(/humidity/ig, '湿度')
+    .replace(/wind speed/ig, '风速')
+    .replace(/observation time|observed at/ig, '观测时间')
+    .replace(/\bkm\/h\b/ig, '公里/小时');
+}
+
+function buildRagSourcesHtml(searchResults, summary = '', diagnostics = {}) {
   const rows = Array.isArray(searchResults) ? searchResults : [];
   if (!rows.length && !summary) return '';
+  const gate = ragEvidenceState(diagnostics);
   let bodyHtml = `<div class="rag-sources">`;
-  for (const r of rows.slice(0, 5)) {
-    const rawScore = Number(r.score ?? r.similarity ?? 0);
-    const score = Number.isFinite(rawScore) ? rawScore.toFixed(4) : '0.0000';
-    const preview = (r.content || (r.chunk && r.chunk.content) || '').slice(0, 160);
-    const title = r.title || r.source_path || r.source || 'knowledge-base';
-    const chips = [];
-    if (r.external_chunk_id) chips.push(`chunk ${escHtml(r.external_chunk_id)}`);
-    if (r.source) chips.push(escHtml(r.source));
-    if (r.doc_id) chips.push(`doc ${escHtml(r.doc_id)}`);
-    if (r.domain) chips.push(escHtml(r.domain));
-    const urlHtml = r.source_url ? `<div class="rag-url">${escHtml(r.source_url)}</div>` : '';
-    bodyHtml += `<div class="rag-chunk">
-      <span class="rag-chunk-score">score ${score}</span>
-      <span class="rag-chunk-title">${escHtml(title)}</span>
-      <div class="rag-chunk-meta">${chips.map(c => `<span class="rag-chip">${c}</span>`).join('')}</div>
-      ${urlHtml}
-      <div>${escHtml(preview)}${preview.length >= 160 ? '…' : ''}</div>
-    </div>`;
-  }
+  for (const r of normalizedRagSources(rows, 5)) bodyHtml += ragSourceCardHtml(r);
   if (summary && !rows.length) {
     bodyHtml += `<div class="rag-chunk">${escHtml(summary)}</div>`;
   }
@@ -2083,21 +2390,38 @@ function buildRagSourcesHtml(searchResults, summary = '') {
     <div class="think-wrap">
       <div class="think-header open">
         <span class="think-icon">▼</span>
-        <span class="think-label">检索来源</span>
-        <span class="think-badge badge-rag">知识检索</span>
+        <span class="think-label">${gate.sectionLabel}</span>
+        <span class="think-badge ${gate.badgeClass}">${gate.badgeText}</span>
       </div>
       <div class="think-body open">${bodyHtml}</div>
     </div>`;
 }
 
 function buildStreamEventHtml(events) {
-  const rows = Array.isArray(events) ? events.slice(-4) : [];
+  const rows = Array.isArray(events) ? events.slice(-3) : [];
   if (!rows.length) return '';
   return `<div class="stream-events">${rows.map(item => `
     <div class="stream-event">
       <b>${escHtml(item.type)}</b>
       <span>${escHtml(item.label || '')}</span>
     </div>`).join('')}</div>`;
+}
+
+function streamEventTypeLabel(type) {
+  return ({
+    stage: '状态',
+    heartbeat: '状态',
+    route: '模式',
+    tool_call: '工具',
+    rag_result: '检索',
+    rag_diagnostics: '证据',
+    graph_ready: '图谱',
+    node_start: '开始',
+    node_done: '完成',
+    step: '步骤',
+    replan: '调整',
+    memory: '记忆',
+  })[type] || type;
 }
 
 function toggleThink(id) {
@@ -2152,6 +2476,7 @@ async function streamChat(body, typingRow, signal) {
   let streamedAnswer = '';
   let streamedSources = '';
   let streamedEvents = [];
+  let streamedDiagnostics = {};
   const stageEl = typingRow.querySelector('.typing-stage');
   const dotsEl = typingRow.querySelector('.typing');
 
@@ -2164,36 +2489,46 @@ async function streamChat(body, typingRow, signal) {
     stageEl.innerHTML = eventsHtml + sourcesHtml + `<div class="answer-text">${escHtml(answer || '')}</div>`;
   };
 
+  const pushStreamEvent = (type, label, payload = {}) => {
+    const normalized = String(label || '').trim();
+    if (!normalized) return;
+    if (type === 'heartbeat') return;
+    const last = streamedEvents[streamedEvents.length - 1];
+    if (last && last.type === type && last.label === normalized) return;
+    streamedEvents.push({
+      type: streamEventTypeLabel(type),
+      label: payload.elapsed_ms ? `${normalized} · ${Math.round(payload.elapsed_ms / 1000)}s` : normalized,
+    });
+    if (streamedEvents.length > 5) streamedEvents = streamedEvents.slice(-5);
+  };
+
   const handleEvent = (event, payload) => {
     if (event === 'stage' || event === 'heartbeat') {
       if (stageEl && payload.message) {
+        pushStreamEvent(event, payload.message, payload);
         if (stageEl.classList.contains('streaming-answer') && (streamedSources || streamedAnswer || streamedEvents.length)) {
           if (!streamedAnswer) {
             renderStreamingState(payload.message);
           }
         } else {
-          stageEl.textContent = payload.message;
+          renderStreamingState(payload.message);
         }
       }
-    } else if (['route', 'tool_call', 'rag_result', 'rag_diagnostics', 'graph_ready', 'node_start', 'node_done', 'step', 'replan', 'memory'].includes(event)) {
+    } else if (['route', 'tool_call', 'rag_result', 'rag_diagnostics'].includes(event)) {
       if (dotsEl) dotsEl.style.display = 'none';
+      if (event === 'rag_diagnostics') streamedDiagnostics = payload || {};
+      const ragGate = event === 'rag_diagnostics' ? ragEvidenceState(payload || {}) : null;
       const labels = {
-        route: `模式 ${payload.mode || ''}`,
-        tool_call: `工具已完成`,
+        route: payload.mode === 'rag' ? '知识库检索' : `模式 ${payload.mode || ''}`,
+        tool_call: `工具完成`,
         rag_result: `检索 ${(payload.search_results || []).length} 条`,
-        rag_diagnostics: payload.fallback ? `降级 ${payload.fallback}` : '检索正常',
-        graph_ready: `图 ${(payload.nodes || []).length} 节点`,
-        node_start: `开始 ${payload.tool || payload.id || ''}`,
-        node_done: `完成 ${payload.tool || payload.id || ''}`,
-        step: payload.content || payload.type || '步骤',
-        replan: `重规划 ${payload.reason || ''}`,
-        memory: payload.extracted_info || '记忆更新',
+        rag_diagnostics: ragGate && ragGate.decision ? ragGate.badgeText : (payload.fallback ? `降级 ${payload.fallback}` : '检索正常'),
       };
-      streamedEvents.push({ type: event, label: labels[event] || event });
+      pushStreamEvent(event, labels[event] || event, payload);
       renderStreamingState('处理中…');
     } else if (event === 'sources') {
       if (dotsEl) dotsEl.style.display = 'none';
-      streamedSources = buildRagSourcesHtml(payload.search_results || [], payload.summary || '');
+      streamedSources = buildRagSourcesHtml(payload.search_results || [], payload.summary || '', streamedDiagnostics);
       renderStreamingState(streamedAnswer || '正在基于这些来源生成答案…');
     } else if (event === 'delta') {
       if (dotsEl) dotsEl.style.display = 'none';
@@ -2248,7 +2583,8 @@ function stopChat() {
     chatAbortCtrl.abort();
     chatAbortCtrl = null;
   }
-  fetch(apiUrl('/api/chat/cancel'), { method: 'POST' }).catch(() => {});
+  const cancelUrl = apiUrl(`/api/chat/cancel?user_id=${encodeURIComponent(currentUserId)}`);
+  fetch(cancelUrl, { method: 'POST', headers: authHeaders() }).catch(() => {});
   setLoadingState(false);
 }
 
