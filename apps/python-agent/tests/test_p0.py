@@ -5808,6 +5808,36 @@ class P0BaselineTests(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertEqual(result.error.code, "network")
         self.assertTrue(result.error.retryable)
+        self.assertEqual(result.payload, "天气服务暂时不可用，请稍后重试。")
+        self.assertNotIn("HTTPSConnectionPool", result.error.message)
+        self.assertNotIn("offline", result.error.message)
+
+    def test_weather_tool_failure_answer_is_user_facing(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        with patch("internal.tools.tools.requests.get", side_effect=OSError("HTTPSConnectionPool read timed out")):
+            resp = agent.process_with_options("北京天气怎么样？", ChatOptions(explicit=False))
+
+        self.assertEqual(resp.mode, "tool")
+        self.assertEqual(resp.answer, "天气服务暂时不可用，请稍后重试。")
+        self.assertNotIn("工具调用失败", resp.answer)
+        self.assertNotIn("HTTPSConnectionPool", resp.answer)
 
     def test_mcp_endpoint_blocks_private_network_by_default(self):
         from internal.handler.handler import _validate_mcp_endpoint

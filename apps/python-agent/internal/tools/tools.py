@@ -12,6 +12,7 @@ from internal.sandbox import ExecResult, exec_command_sandbox, sandbox_status
 logger = logging.getLogger(__name__)
 _WEATHER_CACHE: Dict[str, tuple[float, str]] = {}
 _WEATHER_CACHE_TTL_S = 300
+_WEATHER_FAILURE_MESSAGE = "天气服务暂时不可用，请稍后重试。"
 _WEATHER_ZH = {
     "sunny": "晴",
     "clear": "晴",
@@ -27,6 +28,29 @@ _WEATHER_ZH = {
     "moderate snow": "中雪",
     "heavy snow": "大雪",
     "thunderstorm": "雷暴",
+}
+_OPEN_METEO_WEATHER_CODES = {
+    0: "晴",
+    1: "大部晴朗",
+    2: "局部多云",
+    3: "阴",
+    45: "雾",
+    48: "雾凇",
+    51: "小毛毛雨",
+    53: "毛毛雨",
+    55: "大毛毛雨",
+    61: "小雨",
+    63: "中雨",
+    65: "大雨",
+    71: "小雪",
+    73: "中雪",
+    75: "大雪",
+    80: "阵雨",
+    81: "中等阵雨",
+    82: "强阵雨",
+    95: "雷雨",
+    96: "雷雨伴小冰雹",
+    99: "雷雨伴大冰雹",
 }
 
 
@@ -93,11 +117,70 @@ def get_weather(args: Dict[str, str], _cfg: Optional[Any] = None) -> str:
     now = time.monotonic()
     if cached and now - cached[0] <= _WEATHER_CACHE_TTL_S:
         return cached[1]
+    errors = []
+    for backend in (_get_weather_open_meteo, _get_weather_wttr):
+        try:
+            result = backend(city)
+            _WEATHER_CACHE[cache_key] = (now, result)
+            return result
+        except Exception as e:
+            errors.append(f"{backend.__name__}: {e}")
+            logger.warning("实时天气查询失败: %s", e)
+    logger.warning("所有天气源均不可用: %s", " | ".join(errors))
+    return _WEATHER_FAILURE_MESSAGE
+
+
+def _get_weather_open_meteo(city: str) -> str:
+    geo_resp = requests.get(
+        "https://geocoding-api.open-meteo.com/v1/search",
+        params={"name": city, "count": 1, "language": "zh", "format": "json"},
+        timeout=5,
+    )
+    geo_resp.raise_for_status()
+    geo_data = geo_resp.json()
+    results = geo_data.get("results") or []
+    if not results:
+        raise ValueError("未找到城市")
+    place = results[0]
+    latitude = place.get("latitude")
+    longitude = place.get("longitude")
+    if latitude is None or longitude is None:
+        raise ValueError("城市坐标缺失")
+    weather_resp = requests.get(
+        "https://api.open-meteo.com/v1/forecast",
+        params={
+            "latitude": latitude,
+            "longitude": longitude,
+            "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
+            "timezone": "auto",
+        },
+        timeout=5,
+    )
+    weather_resp.raise_for_status()
+    weather_data = weather_resp.json()
+    current = weather_data.get("current") or {}
+    weather = _OPEN_METEO_WEATHER_CODES.get(int(current.get("weather_code", -1)), "未知")
+    temp = current.get("temperature_2m", "")
+    feels_like = current.get("apparent_temperature", "")
+    humidity = current.get("relative_humidity_2m", "")
+    wind = current.get("wind_speed_10m", "")
+    observed_at = current.get("time", "")
+    display_city = place.get("name") or city
+    result = (
+        f"{display_city} 实时天气：{weather}，气温 {temp}°C，体感 {feels_like}°C，"
+        f"湿度 {humidity}%，风速 {wind} km/h。"
+    )
+    if observed_at:
+        result += f"观测时间：{observed_at}。"
+    return result
+
+
+def _get_weather_wttr(city: str) -> str:
     try:
         resp = requests.get(
             f"https://wttr.in/{city}",
             params={"format": "j1", "lang": "zh"},
-            timeout=3,
+            timeout=6,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -115,28 +198,27 @@ def get_weather(args: Dict[str, str], _cfg: Optional[Any] = None) -> str:
         )
         if observed_at:
             result += f"观测时间：{observed_at}。"
-        _WEATHER_CACHE[cache_key] = (now, result)
         return result
-    except Exception as e:
-        logger.warning("实时天气查询失败: %s", e)
-        return f"实时天气查询失败：{e}"
+    except Exception:
+        raise
 
 
 def get_weather_tool(args: Dict[str, str], cfg: Optional[Any] = None) -> ToolResult:
     started = time.monotonic()
     payload = get_weather(args, cfg)
-    if payload.startswith("实时天气查询失败："):
+    if payload == _WEATHER_FAILURE_MESSAGE:
         return ToolResult(
             success=False,
+            payload=payload,
             error=ToolError(code="network", message=payload, retryable=True),
             duration_ms=int((time.monotonic() - started) * 1000),
-            metadata={"backend": "wttr.in"},
+            metadata={"backend": "open-meteo,wttr.in"},
         )
     return ToolResult(
         success=True,
         payload=payload,
         duration_ms=int((time.monotonic() - started) * 1000),
-        metadata={"backend": "wttr.in"},
+        metadata={"backend": "open-meteo,wttr.in"},
     )
 
 

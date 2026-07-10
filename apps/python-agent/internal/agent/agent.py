@@ -1595,6 +1595,8 @@ class UnifiedAgent:
             answer = self._format_tool_answer(tool_name, result.content)
         elif result.error_code in {"policy_blocked", "confirmation_required"} and result.content:
             answer = result.content
+        elif tool_name == "get_weather":
+            answer = result.content or "天气服务暂时不可用，请稍后重试。"
         else:
             answer = "工具调用失败：" + str(result.error or "未知错误")
         tool_call = {
