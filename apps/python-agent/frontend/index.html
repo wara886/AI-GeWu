@@ -901,8 +901,87 @@ body {
 
 .answer-text {
   line-height: 1.65;
-  white-space: pre-wrap;
+  white-space: normal;
+  color: var(--text);
 }
+.answer-text p {
+  margin: 0 0 10px;
+}
+.answer-text p:last-child {
+  margin-bottom: 0;
+}
+.answer-text strong {
+  font-weight: 700;
+}
+.inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: .92em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #eef2f7;
+  color: #0f172a;
+}
+.code-card {
+  margin: 10px 0 12px;
+  border: 1px solid #263244;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0f172a;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, .12);
+}
+.code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  background: #111827;
+  border-bottom: 1px solid #263244;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 700;
+}
+.code-copy {
+  border: 1px solid #334155;
+  background: #1f2937;
+  color: #e5e7eb;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.code-copy:hover {
+  border-color: #64748b;
+}
+.code-body {
+  margin: 0;
+  padding: 10px 0;
+  overflow-x: auto;
+  color: #e5e7eb;
+  font-size: 13px;
+  line-height: 1.55;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.code-line {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  min-height: 20px;
+}
+.line-number {
+  user-select: none;
+  text-align: right;
+  padding: 0 10px 0 8px;
+  color: #64748b;
+  border-right: 1px solid #263244;
+}
+.line-code {
+  padding: 0 12px;
+  white-space: pre;
+}
+.syntax-keyword { color: #93c5fd; }
+.syntax-string { color: #86efac; }
+.syntax-comment { color: #94a3b8; font-style: italic; }
+.syntax-number { color: #fbbf24; }
 .clarify-card {
   display: flex;
   flex-direction: column;
@@ -1377,6 +1456,7 @@ let currentUserId = localStorage.getItem('agi_user_id') || 'default_user';
 let authToken = localStorage.getItem('agi_auth_token') || '';
 let authUsername = localStorage.getItem('agi_auth_username') || '';
 const intentChoiceStore = {};
+const codeBlockStore = {};
 const isFileMode = window.location.protocol === 'file:';
 const appOrigin = isFileMode ? 'http://127.0.0.1:8080' : '';
 
@@ -2212,6 +2292,10 @@ function escHtml(s) {
   return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>');
 }
 
+function escRawHtml(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
 function escAttr(s) {
   return String(s ?? '')
     .replace(/&/g,'&amp;')
@@ -2226,6 +2310,112 @@ function escJs(s) {
     .replace(/'/g, "\\'")
     .replace(/\n/g, '\\n')
     .replace(/\r/g, '\\r');
+}
+
+function renderAnswerHtml(text) {
+  const source = String(text ?? '').trim();
+  if (!source) return '';
+  if (!source.includes('```') && looksStructuredAnswer(source)) {
+    return renderCodeBlock(source, inferCodeLanguage(source));
+  }
+  const parts = [];
+  const fenceRe = /```([a-zA-Z0-9_+#.-]*)\s*\n?([\s\S]*?)```/g;
+  let last = 0;
+  let match;
+  while ((match = fenceRe.exec(source)) !== null) {
+    if (match.index > last) parts.push(renderTextSegment(source.slice(last, match.index)));
+    parts.push(renderCodeBlock(match[2] || '', match[1] || 'code'));
+    last = fenceRe.lastIndex;
+  }
+  if (last < source.length) parts.push(renderTextSegment(source.slice(last)));
+  return parts.join('');
+}
+
+function looksStructuredAnswer(text) {
+  const source = String(text || '').trim();
+  if (!source) return false;
+  if ((source.startsWith('{') && source.endsWith('}')) || (source.startsWith('[') && source.endsWith(']'))) {
+    return true;
+  }
+  return /(^|\n)\s*(def|class|import|from|return|for|while|if|function|const|let|var|func|package)\b/.test(source);
+}
+
+function inferCodeLanguage(text) {
+  const source = String(text || '').trim();
+  if ((source.startsWith('{') && source.endsWith('}')) || (source.startsWith('[') && source.endsWith(']'))) return 'json';
+  if (/\bdef\s+\w+\(|\bimport\s+\w+|\bfrom\s+\w+\s+import\b/.test(source)) return 'python';
+  if (/\bfunction\b|\bconst\b|\blet\b/.test(source)) return 'javascript';
+  if (/\bfunc\s+\w+\(|\bpackage\s+main\b/.test(source)) return 'go';
+  return 'code';
+}
+
+function renderTextSegment(text) {
+  const blocks = String(text || '').trim().split(/\n{2,}/).filter(Boolean);
+  return blocks.map(block => `<p>${renderInlineMarkdown(block)}</p>`).join('');
+}
+
+function renderInlineMarkdown(text) {
+  let html = escRawHtml(text).replace(/\n/g, '<br>');
+  html = html.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  return html;
+}
+
+function renderCodeBlock(code, lang = 'code') {
+  const id = 'code_' + Date.now() + '_' + Math.random().toString(16).slice(2);
+  const normalized = String(code || '').replace(/\n$/, '');
+  codeBlockStore[id] = normalized;
+  const language = String(lang || 'code').trim() || 'code';
+  const lines = normalized.split('\n');
+  const body = lines.map((line, idx) => `
+    <div class="code-line">
+      <span class="line-number">${idx + 1}</span>
+      <span class="line-code">${highlightCodeLine(line, language) || '&nbsp;'}</span>
+    </div>
+  `).join('');
+  return `<div class="code-card">
+    <div class="code-header">
+      <span>${escHtml(language)}</span>
+      <button class="code-copy" onclick="copyCodeBlock('${id}', this)">复制</button>
+    </div>
+    <div class="code-body">${body}</div>
+  </div>`;
+}
+
+function highlightCodeLine(line, lang = '') {
+  const placeholders = [];
+  const hold = (html) => {
+    const key = `@@CODE_TOKEN_${placeholders.length}@@`;
+    placeholders.push([key, html]);
+    return key;
+  };
+  let raw = String(line ?? '');
+  raw = raw.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g, (value) => (
+    hold(`<span class="syntax-string">${escRawHtml(value)}</span>`)
+  ));
+  raw = raw.replace(/(#.*|\/\/.*)$/g, (value) => (
+    hold(`<span class="syntax-comment">${escRawHtml(value)}</span>`)
+  ));
+  let html = escRawHtml(raw);
+  html = html.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="syntax-number">$1</span>');
+  html = html.replace(/\b(def|class|return|if|else|elif|for|while|try|except|finally|import|from|as|with|lambda|async|await|function|const|let|var|public|private|static|void|int|string|func|package|type|struct|interface|map|range)\b/g, '<span class="syntax-keyword">$1</span>');
+  for (const [key, value] of placeholders) html = html.replace(key, value);
+  return html;
+}
+
+async function copyCodeBlock(id, button) {
+  const code = codeBlockStore[id] || '';
+  if (!code) return;
+  try {
+    await navigator.clipboard.writeText(code);
+    if (button) {
+      const old = button.textContent;
+      button.textContent = '已复制';
+      setTimeout(() => { button.textContent = old || '复制'; }, 1200);
+    }
+  } catch(e) {
+    if (button) button.textContent = '复制失败';
+  }
 }
 
 // ══════════════════════════════════════════
@@ -2316,7 +2506,7 @@ function buildReply(data) {
   }
 
   // ── 最终回答 ──
-  parts.push(`<div class="answer-text">${escHtml(cleanAnswer)}</div>`);
+  parts.push(`<div class="answer-text">${renderAnswerHtml(cleanAnswer)}</div>`);
 
   return parts.join('');
 }

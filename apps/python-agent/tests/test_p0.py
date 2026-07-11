@@ -1610,6 +1610,20 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("explicit: ragOn || selectedTools.length > 0", html)
         self.assertIn("class=\"clarify-option\"", html)
 
+    def test_frontend_renders_markdown_code_blocks_with_line_numbers(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("function renderAnswerHtml", html)
+        self.assertIn("function renderCodeBlock", html)
+        self.assertIn("function looksStructuredAnswer", html)
+        self.assertIn("function inferCodeLanguage", html)
+        self.assertIn("function copyCodeBlock", html)
+        self.assertIn("codeBlockStore", html)
+        self.assertIn("class=\"code-card\"", html)
+        self.assertIn("class=\"line-number\"", html)
+        self.assertIn("renderAnswerHtml(cleanAnswer)", html)
+
     def test_intent_router_clarifies_only_ambiguous_learning_requests(self):
         result = classify_intent("Docker 和 K8s 怎么学？", rag_loaded=True)
 
@@ -1695,6 +1709,92 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(resp.mode, "learning_plan")
         self.assertIn("Docker", resp.answer)
+
+    def test_followup_learning_plan_inherits_previous_topic(self):
+        from internal.memory.memory import ShortTerm
+
+        prompts = []
+
+        class FakeLLM:
+            def embed(self, text, purpose=None):
+                return [0.0]
+
+            def chat(self, messages, system_prompt=""):
+                prompts.append(messages[-1].content)
+                return "目标：按 Docker 到 K8s 的顺序学习。\n阶段 1：Docker 镜像和容器。"
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(short_term_max_turns=5)
+        agent.llm = FakeLLM()
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.stm.add("user", "Docker 和 K8s 怎么学？")
+        agent.stm.add("assistant", "可以按 Docker 到 K8s 学。")
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=False)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [], load_from_storage=lambda: None, set_embed_fn=lambda fn: None, set_query_embed_fn=lambda fn: None)
+        agent.tool_executor = ToolExecutor({})
+        agent._async_update_memory = lambda query, resp: None
+        agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
+
+        resp = agent.process_with_options("那帮我制定一个学习计划", ChatOptions(explicit=False))
+
+        self.assertEqual(resp.mode, "learning_plan")
+        self.assertIn("Docker", prompts[-1])
+        self.assertIn("K8s", prompts[-1])
+        self.assertIn("Docker", resp.answer)
+
+    def test_rag_learning_query_falls_back_to_learning_plan_when_context_is_insufficient(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeLLM:
+            def embed(self, text, purpose=None):
+                return [0.0]
+
+            def chat(self, messages, system_prompt=""):
+                return "目标：先 Docker 后 K8s。\n阶段 1：容器基础。练习：写 Dockerfile。"
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(short_term_max_turns=5)
+        agent.llm = FakeLLM()
+        agent.stm = ShortTerm(5)
+        agent.rag = SimpleNamespace(loaded=True)
+        agent.rag_retrieve = lambda query, top_k=5: ([], "")
+
+        answer = agent._learning_rag_fallback_if_needed(
+            "上下文未提供学习 Docker 和 Kubernetes 的具体方法或资源。",
+            "Docker 和 K8s 怎么学？",
+            [SimpleNamespace(role="user", content="Docker 和 K8s 怎么学？")],
+        )
+
+        self.assertIn("知识库没有命中足够完整", answer)
+        self.assertIn("先 Docker 后 K8s", answer)
+
+    def test_chat_compaction_preserves_code_and_json_answers(self):
+        class FakeLLM:
+            def __init__(self):
+                self.calls = 0
+
+            def chat(self, messages, system_prompt=""):
+                self.calls += 1
+                return "压缩后"
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = FakeLLM()
+        code_answer = "```python\ndef twoSum(nums, target):\n    return []\n```"
+        hist = [SimpleNamespace(role="user", content="两数之和 解答一下，用 Python")]
+
+        self.assertEqual(agent._compact_chat_answer(code_answer, hist), code_answer)
+        self.assertEqual(agent.llm.calls, 0)
+
+        json_answer = '{"answer": "ok", "items": [1, 2]}'
+        self.assertEqual(agent._compact_chat_answer(json_answer, hist), f"```json\n{json_answer}\n```")
+        self.assertEqual(agent.llm.calls, 0)
 
     def test_frontend_exposes_stop_button_and_cancel_endpoint(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:

@@ -525,6 +525,7 @@ class UnifiedAgent:
             self._async_update_memory(query, resp)
 
         hist_msgs = self._build_history_messages(query)
+        query_for_response = self._resolve_contextual_learning_query(query_for_response, query)
         hist_msgs = self._history_with_intent_note(hist_msgs, query_for_response)
         intent_result = self._maybe_clarify_intent(query, opts)
         if intent_result:
@@ -570,10 +571,15 @@ class UnifiedAgent:
                     resp.mode = "learning_plan"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer = self._learning_plan_response(query_for_response, hist_msgs, use_rag=bool(getattr(opts, "use_rag", False)))
+                elif self._is_learning_plan_request(query_for_response) and self._has_resolved_learning_topic(query_for_response):
+                    resp.mode = "learning_plan"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer = self._learning_plan_response(query_for_response, hist_msgs, use_rag=bool(getattr(opts, "use_rag", False)))
                 elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query_for_response)
+                    resp.answer = self._learning_rag_fallback_if_needed(resp.answer, query_for_response, hist_msgs)
                 elif self._need_subagents(query):
                     resp.mode = "subagents"
                     self._activate_runtime(runtime, resp.mode)
@@ -597,10 +603,15 @@ class UnifiedAgent:
                     resp.mode = "learning_plan"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer = self._learning_plan_response(query_for_response, hist_msgs, use_rag=bool(getattr(opts, "use_rag", False)))
+                elif self._is_learning_plan_request(query_for_response) and self._has_resolved_learning_topic(query_for_response):
+                    resp.mode = "learning_plan"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer = self._learning_plan_response(query_for_response, hist_msgs, use_rag=bool(getattr(opts, "use_rag", False)))
                 elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query_for_response)
+                    resp.answer = self._learning_rag_fallback_if_needed(resp.answer, query_for_response, hist_msgs)
                 elif self._need_subagents(query):
                     resp.mode = "subagents"
                     self._activate_runtime(runtime, resp.mode)
@@ -665,6 +676,8 @@ class UnifiedAgent:
     def _maybe_clarify_intent(self, query: str, opts: ChatOptions) -> Dict[str, Any]:
         if getattr(opts, "intent_override", "") or bool(getattr(opts, "explicit", False)):
             return {}
+        if self._is_learning_plan_request(query) and self._infer_recent_learning_topic(query):
+            return {}
         result = classify_intent(
             query,
             use_rag=bool(getattr(opts, "use_rag", False)),
@@ -675,6 +688,42 @@ class UnifiedAgent:
 
     def _is_learning_plan_override(self, opts: ChatOptions) -> bool:
         return str(getattr(opts, "intent_override", "") or "").strip() == "learning_plan"
+
+    def _is_learning_plan_request(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        return any(marker in compact for marker in ("学习计划", "制定计划", "制定一个计划", "学习路线", "路线图", "学习路径"))
+
+    def _has_resolved_learning_topic(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        if self._learning_topics(query):
+            return True
+        generic = ("学习计划", "制定计划", "学习路线", "路线图", "学习路径", "帮我制定")
+        return not all(marker in compact for marker in generic if marker in compact)
+
+    def _resolve_contextual_learning_query(self, query_for_response: str, original_query: str) -> str:
+        if not self._is_learning_plan_request(query_for_response):
+            return query_for_response
+        if self._learning_topics(query_for_response):
+            return query_for_response
+        topic = self._infer_recent_learning_topic(original_query)
+        if not topic:
+            return query_for_response
+        return f"{topic}\n\n用户后续要求：{query_for_response}"
+
+    def _infer_recent_learning_topic(self, current_query: str = "") -> str:
+        current = str(current_query or "").strip()
+        for item in reversed(self.stm.get()[:-1]):
+            if item.get("role") != "user":
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content or content == current:
+                continue
+            if self._learning_topics(content) or self._is_multi_topic_learning_query(content):
+                return content
+            compact = re.sub(r"\s+", "", content.lower())
+            if any(marker in compact for marker in ("怎么学", "入门", "学习", "路线")) and len(content) <= 120:
+                return content
+        return ""
 
     def _query_with_intent_note(self, query: str, opts: ChatOptions) -> str:
         note = str(getattr(opts, "intent_override_note", "") or "").strip()
@@ -763,6 +812,40 @@ class UnifiedAgent:
             return run_query()
         with lock:
             return run_query()
+
+    def _learning_rag_fallback_if_needed(self, answer: str, query: str, hist_msgs: List[Message]) -> str:
+        if not self._is_learning_query(query) or not self._is_insufficient_rag_answer(answer):
+            return answer
+        fallback = self._learning_plan_response(query, hist_msgs, use_rag=True).strip()
+        if not fallback:
+            return answer
+        return (
+            "知识库没有命中足够完整的学习路线资料；下面先基于已检索到的片段和通用工程经验给你一版可执行计划。\n\n"
+            + fallback
+        )
+
+    def _is_learning_query(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        return bool(self._learning_topics(query)) and any(
+            marker in compact for marker in ("怎么学", "入门", "学习", "计划", "路线", "资料")
+        )
+
+    def _is_insufficient_rag_answer(self, answer: str) -> bool:
+        compact = re.sub(r"\s+", "", str(answer or "").lower())
+        markers = (
+            "上下文未提供",
+            "没有提供",
+            "未提供",
+            "没有找到足够",
+            "未找到相关",
+            "无法回答",
+            "没有检索到",
+            "知识库中没有",
+            "contextdoesnotprovide",
+            "notprovidedinthecontext",
+            "insufficientevidence",
+        )
+        return any(marker in compact for marker in markers)
 
     def _stream_rag_generation(self, system_prompt: str, user_msg: str, callback, cancel_event: threading.Event) -> str:
         chunks = []
@@ -870,7 +953,7 @@ class UnifiedAgent:
 
     def _is_multi_topic_learning_query(self, question: str) -> bool:
         compact = re.sub(r"\s+", "", (question or "").lower())
-        if not any(marker in compact for marker in ("学习", "学习路线", "学习顺序", "资料", "知识库里有什么", "系统学习")):
+        if not any(marker in compact for marker in ("怎么学", "入门", "学习", "学习路线", "学习顺序", "资料", "知识库里有什么", "系统学习")):
             return False
         return len(self._learning_topics(question)) >= 2
 
@@ -1308,6 +1391,7 @@ class UnifiedAgent:
             "不要因为没有知识库上下文就拒答。默认用 2-5 句或 3-5 个要点回答，"
             "普通技术概念题控制在 150 字以内；不要写长标题、目录式分节、冗长铺垫或不必要的代码块；"
             "只有用户明确要求详细解释、教程、方案或代码时才展开。"
+            "代码题、算法题、JSON 或命令输出必须保留 Markdown 代码块和原始结构，不要改成一段纯文本。"
             "当用户只是让你记住、确认、铺垫上下文或发送测试消息时，只做简短确认，不要主动扩展分析。"
             "结合你掌握的用户信息，使回答更个性化。"
         )
@@ -1329,9 +1413,9 @@ class UnifiedAgent:
         if not text:
             return text
         if self._should_keep_full_answer(hist_msgs, text):
-            return text
+            return self._format_structured_answer_if_needed(text, hist_msgs)
         if len(text) <= 260 and text.count("\n") <= 6:
-            return text
+            return self._format_structured_answer_if_needed(text, hist_msgs)
         query = hist_msgs[-1].content if hist_msgs else ""
         prompt = f"""请把下面回答压缩成简洁自然的最终答复。
 
@@ -1357,9 +1441,68 @@ class UnifiedAgent:
             logger.warning("普通回答压缩失败: %s", e)
         return self._hard_trim_answer(text)
 
+    def _format_structured_answer_if_needed(self, answer: str, hist_msgs: List[Message]) -> str:
+        text = str(answer or "").strip()
+        if not text or "```" in text:
+            return text
+        query = hist_msgs[-1].content if hist_msgs else ""
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        wants_structured = any(marker in compact for marker in ("json", "代码", "算法", "两数之和", "leetcode", "python"))
+        if not wants_structured:
+            return text
+        if re.match(r"^\s*[\[{]", text) and re.search(r"[\]}]\s*$", text):
+            return f"```json\n{text}\n```"
+        if self._looks_like_code_answer(text):
+            lang = "python" if "python" in compact or re.search(r"\bdef\s+\w+\(", text) else "text"
+            return f"```{lang}\n{text}\n```"
+        return text
+
+    def _looks_like_code_answer(self, text: str) -> bool:
+        return bool(
+            re.search(r"^\s*(def|class|import|from|return|for|while|if|function|const|let|var|func|package)\b", text, re.M)
+            or re.search(r"[{};]\s*$", text, re.M)
+        )
+
     def _should_keep_full_answer(self, hist_msgs: List[Message], answer: str) -> bool:
         query = hist_msgs[-1].content if hist_msgs else ""
         compact = re.sub(r"\s+", "", str(query or "").lower())
+        answer_text = str(answer or "").strip()
+        answer_compact = re.sub(r"\s+", "", answer_text.lower())
+        if "```" in answer_text:
+            return True
+        if re.match(r"^\s*[\[{]", answer_text) and re.search(r"[\]}]\s*$", answer_text):
+            return True
+        code_query_markers = (
+            "两数之和",
+            "leetcode",
+            "算法",
+            "代码",
+            "python",
+            "java",
+            "javascript",
+            "typescript",
+            "go语言",
+            "golang",
+            "json",
+            "返回json",
+            "格式",
+        )
+        if any(marker in compact for marker in code_query_markers):
+            return True
+        code_answer_markers = (
+            "def ",
+            "class ",
+            "return ",
+            "function ",
+            "const ",
+            "let ",
+            "public static",
+            "func ",
+            "package main",
+            "import ",
+        )
+        if any(marker.replace(" ", "") in answer_compact for marker in code_answer_markers):
+            return True
         detail_markers = (
             "详细",
             "展开",
