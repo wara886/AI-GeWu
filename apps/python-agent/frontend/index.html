@@ -1086,8 +1086,8 @@ body {
 .think-body {
   display: none;
   flex-direction: column;
-  gap: 6px;
-  padding: 7px;
+  gap: 5px;
+  padding: 6px;
   background: var(--surface2);
   font-size: 12px;
 }
@@ -1098,7 +1098,7 @@ body {
   display: flex;
   gap: 7px;
   align-items: flex-start;
-  padding: 6px 7px;
+  padding: 5px 7px;
   border: 1px solid var(--border2);
   border-radius: 8px;
   background: var(--surface);
@@ -1283,6 +1283,11 @@ body {
   background: var(--bg);
   font-size: 10px;
 }
+.rag-chip.upload {
+  color: var(--primary);
+  background: var(--primary-l);
+  border-color: color-mix(in srgb, var(--primary) 26%, var(--border));
+}
 .rag-url {
   color: var(--primary);
   overflow-wrap: anywhere;
@@ -1300,6 +1305,28 @@ body {
   background: #dbeafe;
   border-radius: 8px;
   padding: 5px 10px;
+}
+
+.answer-source-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary-l) 64%, var(--surface));
+  color: var(--text2);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.answer-source-note strong {
+  color: var(--text);
+  font-weight: 750;
+}
+.answer-source-note.fallback {
+  border-color: color-mix(in srgb, var(--amber) 30%, var(--border));
+  background: color-mix(in srgb, var(--amber-l) 68%, var(--surface));
 }
 
 .task-note {
@@ -3434,7 +3461,8 @@ function renderCodeBlock(code, lang = 'code') {
   const id = 'code_' + Date.now() + '_' + Math.random().toString(16).slice(2);
   const normalized = String(code || '').replace(/\n$/, '');
   codeBlockStore[id] = normalized;
-  const language = String(lang || 'code').trim() || 'code';
+  const language = normalizeCodeLanguage(lang, normalized);
+  if (language === 'mermaid') return renderMermaidBlock(normalized, id);
   const lines = normalized.split('\n');
   const body = lines.map((line, idx) => `
     <div class="code-line">
@@ -3445,6 +3473,32 @@ function renderCodeBlock(code, lang = 'code') {
   return `<div class="code-card">
     <div class="code-header">
       <span>${escHtml(language)}</span>
+      <button class="code-copy" onclick="copyCodeBlock('${id}', this)">复制</button>
+    </div>
+    <div class="code-body">${body}</div>
+  </div>`;
+}
+
+function normalizeCodeLanguage(lang = '', code = '') {
+  const raw = String(lang || '').trim().toLowerCase();
+  if (raw === 'mermaid' || /^\s*(graph|flowchart|sequenceDiagram|classDiagram|stateDiagram|erDiagram|journey|gantt)\b/i.test(String(code || ''))) {
+    return 'mermaid';
+  }
+  if (raw) return raw;
+  return inferCodeLanguage(code);
+}
+
+function renderMermaidBlock(code, id) {
+  const lines = String(code || '').replace(/\n$/, '').split('\n');
+  const body = lines.map((line, idx) => `
+    <div class="code-line">
+      <span class="line-number">${idx + 1}</span>
+      <span class="line-code">${highlightCodeLine(line, 'mermaid') || '&nbsp;'}</span>
+    </div>
+  `).join('');
+  return `<div class="code-card mermaid-card">
+    <div class="code-header">
+      <span>架构图 · Mermaid</span>
       <button class="code-copy" onclick="copyCodeBlock('${id}', this)">复制</button>
     </div>
     <div class="code-body">${body}</div>
@@ -3523,6 +3577,7 @@ function processRowsFromData(data) {
   const sources = Array.isArray(data?.search_results) ? data.search_results : [];
   const diagnostics = data?.rag_diagnostics || data?.diagnostics || {};
   const routes = Array.isArray(diagnostics?.active_routes) ? diagnostics.active_routes : [];
+  const fallbackToChat = Boolean(diagnostics?.fallback_to_chat);
 
   if (mode && mode !== 'chat') {
     const modeText = {
@@ -3533,7 +3588,7 @@ function processRowsFromData(data) {
       subagents: '多智能体',
       memory: '记忆增强',
     }[mode] || mode;
-    rows.push(processStepHtml('route', modeText, routeDetailText(diagnostics)));
+    rows.push(processStepHtml('thought', modeText, routeDetailText(diagnostics) || '已判断本次任务的处理路径'));
   }
 
   for (const s of steps) {
@@ -3564,8 +3619,9 @@ function processRowsFromData(data) {
     }
   }
 
-  if (sources.length) {
-    const sourceHtml = `<div class="rag-sources">${normalizedRagSources(sources, 5).map(ragSourceCardHtml).join('')}</div>`;
+  if (sources.length && !fallbackToChat) {
+    const normalizedSources = normalizedRagSources(sources, 5);
+    const sourceHtml = `<div class="rag-sources">${normalizedSources.map(ragSourceCardHtml).join('')}</div>`;
     rows.push(`<div class="step-row">
       <span class="step-type step-retrieval">检索</span>
       <div class="step-content">
@@ -3573,8 +3629,10 @@ function processRowsFromData(data) {
         ${sourceHtml}
       </div>
     </div>`);
-  } else if (diagnostics?.fallback_to_chat) {
+    rows.push(processStepHtml('observation', '形成回答', '已基于检索来源整理最终答案。'));
+  } else if (fallbackToChat) {
     rows.push(processStepHtml('retrieval', '知识库未命中', '已切换为通用模型回答。'));
+    rows.push(processStepHtml('observation', '形成回答', '以下内容由通用模型生成，不是知识库证据。'));
   }
 
   if (routes.length && !rows.some(row => row.includes('知识库检索'))) {
@@ -3589,7 +3647,7 @@ function routeDetailText(diagnostics = {}) {
   const parts = [];
   if (routes.length) parts.push(`召回：${routes.join(' + ')}`);
   if (Number(diagnostics?.result_count || 0)) parts.push(`候选：${Number(diagnostics.result_count)}`);
-  if (diagnostics?.fallback_to_chat) parts.push('知识库证据不足，使用通用模型补答');
+  if (diagnostics?.fallback_to_chat) parts.push('知识库未命中，以下为通用模型生成');
   return parts.join(' · ');
 }
 
@@ -3614,13 +3672,13 @@ function processPanelMeta(data) {
   const mode = data?.mode || 'chat';
   if (mode === 'rag') {
     const gate = ragEvidenceState(data?.rag_diagnostics || data?.diagnostics || {});
-    return { label: gate.sectionLabel === '知识库未命中' ? '检索与判断' : '知识库检索', badgeText: gate.badgeText, badgeClass: gate.badgeClass };
+    return { label: 'AI-Saber 助手', badgeText: gate.badgeText, badgeClass: gate.badgeClass };
   }
-  if (mode === 'web') return { label: '联网检索', badgeText: '联网增强', badgeClass: 'badge-tool' };
-  if (mode === 'tool') return { label: '工具执行', badgeText: '工具调用', badgeClass: 'badge-tool' };
-  if (mode === 'react') return { label: '任务过程', badgeText: 'ReAct', badgeClass: 'badge-react' };
-  if (mode === 'subagents') return { label: '协作过程', badgeText: '多智能体', badgeClass: 'badge-react' };
-  if (mode === 'memory') return { label: '记忆处理', badgeText: '记忆', badgeClass: 'badge-memory' };
+  if (mode === 'web') return { label: 'AI-Saber 助手', badgeText: '联网增强', badgeClass: 'badge-tool' };
+  if (mode === 'tool') return { label: 'AI-Saber 助手', badgeText: '工具调用', badgeClass: 'badge-tool' };
+  if (mode === 'react') return { label: 'AI-Saber 助手', badgeText: 'ReAct', badgeClass: 'badge-react' };
+  if (mode === 'subagents') return { label: 'AI-Saber 助手', badgeText: '多智能体', badgeClass: 'badge-react' };
+  if (mode === 'memory') return { label: 'AI-Saber 助手', badgeText: '记忆', badgeClass: 'badge-memory' };
   return { label: 'AI-Saber 助手', badgeText: '处理过程', badgeClass: 'badge-react' };
 }
 
@@ -3723,10 +3781,11 @@ function buildReply(data) {
   const showTrace = processRows.length > 0 && !(data.tool_call && isSimpleToolCall(data) && !data.steps?.length);
   if (showTrace) {
     const meta = processPanelMeta(data);
-    parts.push(buildProcessPanelHtml({ ...meta, rows: processRows, open: mode === 'react' || mode === 'subagents' }));
+    parts.push(buildProcessPanelHtml({ ...meta, rows: processRows, open: mode !== 'chat' }));
   }
 
   // ── 最终回答 ──
+  parts.push(sourceNoteHtml(data));
   parts.push(`<div class="answer-text">${renderAnswerHtml(cleanAnswer)}</div>`);
 
   return parts.join('');
@@ -3861,13 +3920,16 @@ function ragSourceCardHtml(r) {
   const metadata = r.metadata && typeof r.metadata === 'object' ? r.metadata : {};
   const scores = r.scores && typeof r.scores === 'object' ? r.scores : {};
   const chips = [];
-  if (r.domain) chips.push(escHtml(r.domain));
-  if (metadata.evidence_shape) chips.push(`证据 ${escHtml(metadata.evidence_shape)}`);
-  if (metadata.query_type) chips.push(`问法 ${escHtml(metadata.query_type)}`);
-  if (scores.direct_evidence_restore || scores.meta_tags || r.meta_tag_score) chips.push('直接命中');
-  if (r.source_path) chips.push(escHtml(r.source_path));
-  if (r.source) chips.push(escHtml(r.source));
-  if (r.doc_id) chips.push(`doc ${escHtml(r.doc_id)}`);
+  const sourcePath = String(r.source_path || r.source || '').trim();
+  const isUpload = sourcePath === 'upload' || sourcePath.includes('upload') || metadata.source_path === 'upload';
+  if (isUpload) chips.push({ text: '上传文档', cls: ' upload' });
+  if (r.domain) chips.push({ text: r.domain });
+  if (metadata.evidence_shape) chips.push({ text: `证据 ${metadata.evidence_shape}` });
+  if (metadata.query_type) chips.push({ text: `问法 ${metadata.query_type}` });
+  if (scores.direct_evidence_restore || scores.meta_tags || r.meta_tag_score) chips.push({ text: '直接命中' });
+  if (r.source_path) chips.push({ text: r.source_path });
+  if (r.source) chips.push({ text: r.source });
+  if (r.doc_id) chips.push({ text: `doc ${r.doc_id}` });
   let sourceUrl = '';
   try {
     const parsed = new URL(String(r.source_url || ''));
@@ -3878,7 +3940,7 @@ function ragSourceCardHtml(r) {
     : '';
   return `<div class="rag-chunk">
     <span class="rag-chunk-title">${escHtml(title)}</span>
-    <div class="rag-chunk-meta">${chips.slice(0, 3).map(c => `<span class="rag-chip">${c}</span>`).join('')}</div>
+    <div class="rag-chunk-meta">${chips.slice(0, 4).map(c => `<span class="rag-chip${escAttr(c.cls || '')}">${escHtml(c.text)}</span>`).join('')}</div>
     ${urlHtml}
     <div class="rag-preview">${escHtml(preview)}${preview.length >= 180 ? '…' : ''}</div>
   </div>`;
@@ -3912,6 +3974,28 @@ function userFacingAnswer(data) {
     return `已完成检索。当前为 mock 模型，未生成自然语言总结；请接入真实模型查看完整回答。${questionMatch ? `\n问题：${questionMatch[1].trim()}` : ''}`;
   }
   return raw || '已完成。';
+}
+
+function uploadedSourceTitle(data) {
+  const rows = Array.isArray(data?.search_results) ? data.search_results : [];
+  for (const row of rows) {
+    const metadata = row?.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+    const sourcePath = String(row?.source_path || row?.source || metadata.source_path || '').trim();
+    if (sourcePath === 'upload' || sourcePath.includes('upload')) {
+      return row?.title || row?.filename || '上传文档';
+    }
+  }
+  return '';
+}
+
+function sourceNoteHtml(data) {
+  const diagnostics = data?.rag_diagnostics || data?.diagnostics || {};
+  if (diagnostics?.fallback_to_chat) {
+    return '<div class="answer-source-note fallback"><strong>知识库未命中</strong>，以下内容由通用模型生成，不代表知识库证据。</div>';
+  }
+  const title = uploadedSourceTitle(data);
+  if (!title) return '';
+  return `<div class="answer-source-note">已优先参考你上传的 <strong>${escHtml(title)}</strong></div>`;
 }
 
 function formatWeatherResult(value) {

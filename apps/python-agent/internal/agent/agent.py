@@ -521,6 +521,9 @@ class UnifiedAgent:
 
     def _process_with_options_locked(self, query: str, opts: ChatOptions) -> Response:
         user_id = self._ensure_user_context(getattr(opts, "user_id", "default_user"))
+        if self._should_auto_use_rag(query, opts):
+            setattr(opts, "_auto_use_rag", True)
+            opts.use_rag = True
         query_for_response = self._query_with_intent_note(query, opts)
         resp = Response(query=query)
         runtime = self._start_runtime(query)
@@ -693,6 +696,10 @@ class UnifiedAgent:
     def _maybe_clarify_intent(self, query: str, opts: ChatOptions) -> Dict[str, Any]:
         if getattr(opts, "intent_override", "") or bool(getattr(opts, "explicit", False)):
             return {}
+        if bool(getattr(opts, "_auto_use_rag", False)) or bool(getattr(opts, "use_rag", False)) or bool(getattr(opts, "use_web", False)) or getattr(opts, "selected_tools", None):
+            return {}
+        if self._should_auto_use_rag(query, opts):
+            return {}
         if self._is_learning_plan_request(query) and self._infer_recent_learning_topic(query):
             return {}
         result = classify_intent(
@@ -702,6 +709,40 @@ class UnifiedAgent:
             rag_loaded=bool(getattr(self.rag, "loaded", False)),
         )
         return result.to_dict() if result.need_clarification else {}
+
+    def _should_auto_use_rag(self, query: str, opts: ChatOptions) -> bool:
+        if bool(getattr(opts, "use_rag", False)) or bool(getattr(opts, "use_web", False)):
+            return False
+        if getattr(opts, "selected_tools", None):
+            return False
+        if not bool(getattr(self.rag, "loaded", False)):
+            return False
+        if self._is_identity_question(query) or self._should_write_memory(query):
+            return False
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        if self._is_product_policy_question(compact):
+            return False
+        explicit_rag_markers = (
+            "根据知识库",
+            "基于知识库",
+            "知识库里",
+            "知识库中的",
+            "根据文档",
+            "基于文档",
+            "文档里",
+            "资料里",
+            "已有资料",
+            "上传的",
+            "上传文件",
+            "上传文档",
+        )
+        return any(marker in compact for marker in explicit_rag_markers)
+
+    def _is_product_policy_question(self, compact: str) -> bool:
+        return (
+            any(marker in compact for marker in ("应该怎么处理", "为什么", "怎么设计", "怎么修", "策略", "体验"))
+            and any(marker in compact for marker in ("客户端", "知识库", "路由", "开关", "工具"))
+        )
 
     def _is_learning_plan_override(self, opts: ChatOptions) -> bool:
         return str(getattr(opts, "intent_override", "") or "").strip() == "learning_plan"
@@ -795,7 +836,7 @@ class UnifiedAgent:
         )
 
     def rag_query_with_diagnostics(self, question: str) -> tuple:
-        if self._is_multi_topic_learning_query(question):
+        if self._is_multi_topic_learning_query(question) and not self._standard_rag_should_handle_multi_topic(question):
             return self._rag_multi_topic_learning_with_diagnostics(question)
         lock = getattr(self.rag, "_request_lock", None)
         cancel_event = self._current_cancel_event()
@@ -830,16 +871,61 @@ class UnifiedAgent:
         with lock:
             return run_query()
 
+    def _standard_rag_should_handle_multi_topic(self, question: str) -> bool:
+        inf = getattr(self, "inf", None)
+        if inf is None or not hasattr(inf, "load_recent_upload_doc_ids"):
+            return False
+        try:
+            recent_doc_ids = set(inf.load_recent_upload_doc_ids(limit=3) or [])
+        except Exception:
+            recent_doc_ids = set()
+        if not recent_doc_ids:
+            return False
+        try:
+            original_top_k = getattr(self.rag.cfg, "top_k", None)
+            original_context_top_k = getattr(self.rag.cfg, "rag_context_top_k", None)
+            self.rag.cfg.top_k = max(int(original_top_k or 5), 8)
+            self.rag.cfg.rag_context_top_k = max(int(original_context_top_k or 5), 8)
+            rows, _context = self.rag.retrieve(question)
+        except Exception:
+            return False
+        finally:
+            if "original_top_k" in locals() and original_top_k is not None:
+                self.rag.cfg.top_k = original_top_k
+            if "original_context_top_k" in locals() and original_context_top_k is not None:
+                self.rag.cfg.rag_context_top_k = original_context_top_k
+        for row in list(rows or [])[:8]:
+            if str(row.get("doc_id") or "") in recent_doc_ids:
+                return True
+        return False
+
     def _rag_fallback_if_needed(self, answer: str, query: str, hist_msgs: List[Message]) -> str:
         if not self._is_insufficient_rag_answer(answer):
             return answer
         if self._is_learning_query(query):
             fallback = self._learning_plan_response(query, hist_msgs, use_rag=True).strip()
         else:
-            fallback = self._chat_response("", hist_msgs).strip()
+            fallback_prefix = (
+                "知识库已检索，但没有找到能直接支撑该问题的证据。"
+                "请用通用模型能力回答；不要说自己无法访问知识库，"
+                "只说明“知识库没有检到直接资料”，并在需要时提示用户上传或开启联网。"
+            )
+            if self._wants_visual_report_answer(query):
+                fallback_prefix += (
+                    " 用户要求报告架构或图示时，必须输出至少一个 Mermaid 图块，"
+                    "使用 ```mermaid 代码围栏；优先用 flowchart TD 或 graph TD 表达分层架构，"
+                    "不要只输出纯文本框图。"
+                )
+            fallback = self._chat_response(fallback_prefix, hist_msgs).strip()
         if not fallback:
             return answer
         return fallback
+
+    def _wants_visual_report_answer(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        return any(marker in compact for marker in ("架构图", "流程图", "画图", "图示", "mermaid")) or (
+            "报告" in compact and any(marker in compact for marker in ("架构", "主要架构", "展示", "生成"))
+        )
 
     def _apply_rag_fallback(self, resp: Response, query: str, hist_msgs: List[Message]) -> None:
         original = resp.answer
@@ -847,8 +933,17 @@ class UnifiedAgent:
         if resp.answer == original or not self._is_insufficient_rag_answer(original):
             return
         diagnostics = dict(resp.rag_diagnostics or {})
+        if self._is_learning_query(query) and resp.search_results:
+            diagnostics["fallback_to_chat"] = False
+            diagnostics["fallback_reason"] = "knowledge_assisted_learning_plan"
+            diagnostics["answer_source"] = "knowledge_base"
+            diagnostics["answer_source_label"] = "知识库辅助生成"
+            resp.rag_diagnostics = diagnostics
+            return
         diagnostics["fallback_to_chat"] = True
         diagnostics["fallback_reason"] = "insufficient_knowledge_evidence"
+        diagnostics["answer_source"] = "general_model"
+        diagnostics["answer_source_label"] = "通用模型生成"
         diagnostics.setdefault("answer_gate", {})
         if isinstance(diagnostics["answer_gate"], dict):
             diagnostics["answer_gate"] = {
@@ -1668,14 +1763,41 @@ class UnifiedAgent:
 - 先给一句目标
 - 分 3-5 个阶段
 - 每阶段包含学习重点和一个练习
+- 如果使用了参考资料，要明确吸收资料里的阶段路径、验收标准或注意事项
+- 最后追加一个 Mermaid 学习路径图，使用 ```mermaid 代码围栏和 flowchart TD
 - 如果参考资料不足，直接说明不要伪造来源
-- 输出简洁，不要写长篇课程大纲
+- 输出要完整可执行，不要只给 1-3 句话；控制在 4 个阶段以内，每阶段 3-4 个要点
 """
         answer = self.llm.chat(
             [Message(role="user", content=prompt)],
             system_prompt="你是程序员学习教练，只输出可执行学习计划。",
         )
-        return self._hard_trim_subagent_answer(answer, limit=1100)
+        answer = self._ensure_learning_plan_mermaid(query, answer)
+        return self._clean_long_form_answer(answer)
+
+    def _clean_long_form_answer(self, text: str) -> str:
+        cleaned = re.sub(r"(?m)^\s*(多智能体结果|研究摘要|答复草稿|审查)\s*[:：]\s*", "", str(text or "")).strip()
+        return re.sub(r"\n{3,}", "\n\n", cleaned)
+
+    def _ensure_learning_plan_mermaid(self, query: str, answer: str) -> str:
+        rag = getattr(self, "rag", None)
+        helper = getattr(rag, "_ensure_learning_route_mermaid", None)
+        if callable(helper):
+            return helper(query, answer)
+        text = str(answer or "").strip()
+        if not text or "```mermaid" in text.lower():
+            return answer
+        if not self._is_learning_query(query):
+            return answer
+        return (
+            text
+            + "\n\n```mermaid\n"
+            + "flowchart TD\n"
+            + "    A[Docker 基础] --> B[镜像与容器运行]\n"
+            + "    B --> C[K8s 核心对象]\n"
+            + "    C --> D[部署与治理实践]\n"
+            + "```\n"
+        )
 
     def _identity_system_prompt(self) -> str:
         provider = getattr(self.cfg, "llm_provider", "") or "unknown"

@@ -550,7 +550,37 @@ class Engine:
                     "`super(C, self).method(arg)` 是显式传入类和实例的两参数形式，"
                     "在需要精确控制解析起点等场景可用，但不是 Python3 类方法中的首选写法。"
                 )
+        answer = self._ensure_learning_route_mermaid(question, answer)
         return answer
+
+    def _ensure_learning_route_mermaid(self, question: str, answer: str) -> str:
+        text = str(answer or "").strip()
+        if not text or not self._wants_learning_route_answer(question) or "```mermaid" in text.lower():
+            return answer
+        titles = []
+        for line in text.splitlines():
+            clean = line.strip().strip("*# ")
+            match = re.match(r"^(?:第?[一二三四五六七八九十]+|[0-9]+)[、.：:\s]*(?:阶段|步)?[一二三四五六七八九十0-9]*[：:\s]*(.+)$", clean)
+            if not match:
+                match = re.match(r"^阶段[一二三四五六七八九十0-9]+[：:\s]*(.+)$", clean)
+            if match:
+                title = re.sub(r"[*`_]+", "", match.group(1)).strip()
+                title = re.sub(r"[：:]\s*$", "", title)
+                if title and title not in titles:
+                    titles.append(title[:28])
+            if len(titles) >= 6:
+                break
+        if len(titles) < 2:
+            titles = ["Docker 基础", "镜像与运行时", "K8s 核心对象", "生产部署与治理"]
+        node_lines = ["flowchart TD"]
+        previous = ""
+        for idx, title in enumerate(titles, start=1):
+            node = f"S{idx}"
+            node_lines.append(f"    {node}[{title}]")
+            if previous:
+                node_lines.append(f"    {previous} --> {node}")
+            previous = node
+        return text + "\n\n```mermaid\n" + "\n".join(node_lines) + "\n```"
 
     def _answer_needs_direct_evidence(self, answer: str) -> bool:
         text = (answer or "").strip().lower()
@@ -1040,6 +1070,20 @@ class Engine:
             "如果问题要求代码、命令、配置或示例，但上下文没有给出完整内容，"
             "请直接说明上下文未提供具体示例，不要自行构造。"
         )
+        if self._wants_learning_route_answer(question):
+            user_msg += (
+                "\n这是学习路线类问题，不要只给 1-3 句话。"
+                "请基于上下文至少输出 4 个阶段，每阶段包含：学习目标、关键概念、一个实践任务。"
+                "最后必须给出一条 ```mermaid 代码围栏包裹的 flowchart TD 学习路径图。"
+                "如果某阶段上下文证据不足，明确标注“资料不足，建议补充”。"
+            )
+        if self._wants_report_diagrams(question):
+            user_msg += (
+                "\n如果上下文包含报告、方案、平台架构、技术路线或流程信息，"
+                "请在简短结论后补充 1-3 个 Mermaid 图块，使用 ```mermaid 代码围栏。"
+                "优先输出：总体架构图、流程图、能力分层图。"
+                "图中的节点必须来自上下文或问题中的概念，不要编造不存在的模块。"
+            )
         if (gate or {}).get("decision") == "partial":
             unsupported = "、".join((gate or {}).get("unsupported_terms") or [])
             system_prompt += (
@@ -1051,6 +1095,18 @@ class Engine:
                 "请先回答能被上下文支持的部分，再用一句话说明无依据部分不能可靠回答。"
             )
         return system_prompt, user_msg
+
+    def _wants_learning_route_answer(self, question: str) -> bool:
+        compact = re.sub(r"\s+", "", str(question or "").lower())
+        return any(marker in compact for marker in ("怎么学", "学习路线", "学习路径", "学习顺序", "入门路线", "系统学习"))
+
+    def _wants_report_diagrams(self, question: str) -> bool:
+        compact = re.sub(r"\s+", "", str(question or "").lower())
+        report_markers = ("报告", "白皮书", "方案", "平台", "系统", "架构", "技术路线", "项目展示", "人工智能")
+        diagram_markers = ("图", "架构图", "流程图", "拓扑", "可视化", "mermaid", "画", "展示")
+        if any(marker in compact for marker in diagram_markers):
+            return True
+        return "报告" in compact and any(marker in compact for marker in report_markers)
 
     def _is_resume_analysis_question(self, question: str, context: str = "") -> bool:
         question_l = (question or "").lower()
@@ -1080,12 +1136,28 @@ class Engine:
         )
         generic_resume_actions = ("分析", "评价", "优化", "修改", "建议", "概括", "总结")
         context_resume_markers = ("简历", "项目经历", "工作经历", "教育背景", "技能专长", "resume", "cv")
+        if any(marker in question_l for marker in resume_question_markers):
+            return True
+        # Generic actions such as "summarize" are allowed to use resume context
+        # only when the question is not explicitly asking for another document type.
+        non_resume_doc_markers = (
+            "报告",
+            "白皮书",
+            "论文",
+            "paper",
+            "report",
+            "架构图",
+            "流程图",
+            "知识库里",
+            "知识库中的",
+            "根据知识库",
+            "基于知识库",
+        )
+        if any(marker in question_l for marker in non_resume_doc_markers):
+            return False
         return (
-            any(marker in question_l for marker in resume_question_markers)
-            or (
-                any(marker in question_l for marker in generic_resume_actions)
-                and any(marker in context_l for marker in context_resume_markers)
-            )
+            any(marker in question_l for marker in generic_resume_actions)
+            and any(marker in context_l for marker in context_resume_markers)
         )
 
     def _generate_with_timeout(

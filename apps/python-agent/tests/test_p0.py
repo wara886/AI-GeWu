@@ -1676,6 +1676,15 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("String.fromCharCode(0xe000 + placeholders.length)", html)
         self.assertNotIn("@@CODE_TOKEN_", html)
 
+    def test_frontend_renders_mermaid_report_blocks(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("function normalizeCodeLanguage", html)
+        self.assertIn("function renderMermaidBlock", html)
+        self.assertIn("架构图 · Mermaid", html)
+        self.assertIn("graph|flowchart|sequenceDiagram", html)
+
     def test_frontend_supports_auto_light_dark_theme_modes(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
@@ -1750,7 +1759,7 @@ class P0BaselineTests(unittest.TestCase):
             ["chat", "rag_query", "learning_plan"],
         )
 
-    def test_agent_clarifies_learning_request_even_when_rag_toggle_is_on(self):
+    def test_agent_uses_rag_directly_when_rag_toggle_is_on(self):
         from internal.memory.memory import ShortTerm
 
         class FakeRag:
@@ -1758,10 +1767,17 @@ class P0BaselineTests(unittest.TestCase):
 
             def __init__(self):
                 self.called = False
+                self.cfg = SimpleNamespace(top_k=5, rag_context_top_k=5)
+
+            def retrieve(self, query):
+                return ([{"pg_id": "d1", "doc_id": "upload_doc", "title": "容器化部署入门.pdf", "content": "Docker 和 K8s 学习资料"}], "context")
 
             def query(self, question):
                 self.called = True
-                return "RAG answer", []
+                return "RAG answer", [{"title": "Docker K8s"}]
+
+            def diagnostics(self):
+                return {"status": "ok", "answer_gate": {"decision": "allow"}}
 
         agent = UnifiedAgent.__new__(UnifiedAgent)
         agent.cfg = SimpleNamespace(short_term_max_turns=5)
@@ -1772,6 +1788,7 @@ class P0BaselineTests(unittest.TestCase):
             save_chat_history=lambda role, content, user_id="default_user": None,
             publish_event=lambda event_type, payload: None,
             save_snapshot=lambda task_id, state_json: None,
+            load_recent_upload_doc_ids=lambda limit=3: ["upload_doc"],
         )
         agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [], load_from_storage=lambda: None, set_embed_fn=lambda fn: None, set_query_embed_fn=lambda fn: None)
         agent.tool_executor = ToolExecutor({})
@@ -1780,11 +1797,15 @@ class P0BaselineTests(unittest.TestCase):
         agent._async_update_memory = lambda query, resp: None
         agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
         agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+        agent._current_cancel_event = lambda: SimpleNamespace(is_set=lambda: False)
+        agent._current_token_callback = lambda: None
+        agent._call_with_cancellation = lambda fn, *args, cancellation_callback=None: fn(*args)
 
         resp = agent.process_with_options("Docker 和 K8s 怎么学？", ChatOptions(use_rag=True, explicit=False))
 
-        self.assertEqual(resp.mode, "clarify")
-        self.assertFalse(agent.rag.called)
+        self.assertEqual(resp.mode, "rag")
+        self.assertEqual(resp.answer, "RAG answer")
+        self.assertTrue(agent.rag.called)
 
     def test_learning_plan_override_uses_dedicated_route(self):
         from internal.memory.memory import ShortTerm
@@ -1888,7 +1909,11 @@ class P0BaselineTests(unittest.TestCase):
 
     def test_rag_non_learning_query_falls_back_to_general_chat_when_context_is_insufficient(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
-        agent._chat_response = lambda mem_prefix, hist_msgs: "通用模型答案：可以直接解释这个问题。"
+        prefixes = []
+        def chat_response(mem_prefix, hist_msgs):
+            prefixes.append(mem_prefix)
+            return "通用模型答案：可以直接解释这个问题。"
+        agent._chat_response = chat_response
 
         answer = agent._rag_fallback_if_needed(
             "知识库中没有找到足够直接的依据。",
@@ -1897,6 +1922,28 @@ class P0BaselineTests(unittest.TestCase):
         )
 
         self.assertEqual(answer, "通用模型答案：可以直接解释这个问题。")
+        self.assertIn("知识库已检索", prefixes[0])
+        self.assertIn("不要说自己无法访问知识库", prefixes[0])
+
+    def test_rag_report_fallback_asks_general_model_for_mermaid(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        prefixes = []
+
+        def chat_response(mem_prefix, hist_msgs):
+            prefixes.append(mem_prefix)
+            return "```mermaid\nflowchart TD\nA[AI] --> B[应用]\n```"
+
+        agent._chat_response = chat_response
+
+        answer = agent._rag_fallback_if_needed(
+            "知识库中没有找到足够直接的依据。",
+            "根据知识库里的2025年人工智能报告，概括主要架构并画出架构图",
+            [SimpleNamespace(role="user", content="根据知识库里的2025年人工智能报告，概括主要架构并画出架构图")],
+        )
+
+        self.assertIn("```mermaid", answer)
+        self.assertIn("Mermaid 图块", prefixes[0])
+        self.assertIn("不要只输出纯文本框图", prefixes[0])
 
     def test_rag_fallback_clears_irrelevant_sources(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
@@ -1916,6 +1963,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(resp.answer, "通用模型答案：可以直接解释这个问题。")
         self.assertEqual(resp.search_results, [])
         self.assertTrue(resp.rag_diagnostics["fallback_to_chat"])
+        self.assertEqual(resp.rag_diagnostics["answer_source"], "general_model")
+        self.assertEqual(resp.rag_diagnostics["answer_source_label"], "通用模型生成")
         self.assertEqual(resp.rag_diagnostics["answer_gate"]["decision"], "fallback")
 
     def test_rag_fallback_keeps_relevant_sources_for_user_trust(self):
@@ -1942,6 +1991,54 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(resp.search_results, [{"title": "FastAPI dependency injection uses Depends"}])
         self.assertTrue(resp.rag_diagnostics["fallback_to_chat"])
+
+    def test_learning_query_with_sources_is_marked_knowledge_assisted(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._chat_response = lambda mem_prefix, hist_msgs: "不应调用通用模型兜底"
+        agent._learning_plan_response = lambda query, hist_msgs, use_rag=False: "知识库学习计划\n\n```mermaid\nflowchart TD\n    A[Docker] --> B[K8s]\n```"
+        resp = SimpleNamespace(
+            answer="知识库中没有找到足够直接的依据。",
+            search_results=[{"title": "容器化部署入门.pdf", "source_path": "upload"}],
+            rag_diagnostics={
+                "result_count": 8,
+                "answer_gate": {
+                    "decision": "block",
+                    "reasons": ["missing_example_evidence"],
+                    "matched_terms": ["docker", "k8s"],
+                },
+            },
+        )
+
+        agent._apply_rag_fallback(
+            resp,
+            "Docker 和 K8s 怎么学？",
+            [SimpleNamespace(role="user", content="Docker 和 K8s 怎么学？")],
+        )
+
+        self.assertIn("```mermaid", resp.answer)
+        self.assertFalse(resp.rag_diagnostics["fallback_to_chat"])
+        self.assertEqual(resp.rag_diagnostics["answer_source"], "knowledge_base")
+        self.assertEqual(resp.rag_diagnostics["answer_source_label"], "知识库辅助生成")
+        self.assertEqual(resp.search_results[0]["title"], "容器化部署入门.pdf")
+
+    def test_learning_plan_response_does_not_hard_truncate_long_answer(self):
+        class FakeLLM:
+            def chat(self, messages, system_prompt=""):
+                return "目标：完整学习 Docker 和 K8s。\n\n" + ("阶段内容。\n" * 900)
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = FakeLLM()
+        agent.rag = SimpleNamespace(loaded=False)
+
+        answer = agent._learning_plan_response(
+            "Docker 和 K8s 怎么学？",
+            [SimpleNamespace(role="user", content="Docker 和 K8s 怎么学？")],
+            use_rag=False,
+        )
+
+        self.assertFalse(answer.endswith("…"))
+        self.assertGreater(answer.count("阶段内容。"), 800)
+        self.assertIn("```mermaid", answer)
 
     def test_web_enhanced_chat_uses_search_result_as_model_context(self):
         calls = []
@@ -2104,9 +2201,23 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("step-retrieval", html)
         self.assertIn("工具结果", html)
         self.assertIn("知识库未命中", html)
+        self.assertIn("open: mode !== 'chat'", html)
         self.assertNotIn("💭 思考", html)
         self.assertNotIn("⚡ 动作", html)
         self.assertNotIn("👁 观察", html)
+
+    def test_frontend_makes_uploaded_rag_sources_visible(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("function uploadedSourceTitle", html)
+        self.assertIn("function sourceNoteHtml", html)
+        self.assertIn("已优先参考你上传的", html)
+        self.assertIn("知识库未命中", html)
+        self.assertIn("不是知识库证据", html)
+        self.assertIn("answer-source-note fallback", html)
+        self.assertIn("cls: ' upload'", html)
+        self.assertIn("上传文档", html)
 
     def test_frontend_renders_sandbox_artifact_card(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -2654,8 +2765,9 @@ class P0BaselineTests(unittest.TestCase):
         stages = _stream_stage_plan(ChatRequest(message="q", use_rag=True, explicit=True))
         self.assertEqual(stages[1]["stage"], "retrieve")
         implicit_stages = _stream_stage_plan(ChatRequest(message="Docker 和 K8s 怎么学？", use_rag=True, explicit=False))
-        self.assertEqual(implicit_stages[0]["message"], "正在识别你的学习目标...")
-        self.assertNotIn("知识库模式", " ".join(stage["message"] for stage in implicit_stages))
+        self.assertEqual(implicit_stages[1]["stage"], "retrieve")
+        self.assertIn("知识库模式", " ".join(stage["message"] for stage in implicit_stages))
+        self.assertNotIn("可选处理方式", " ".join(stage["message"] for stage in implicit_stages))
         rows = [{"content": "chunk text", "title": "Doc", "external_chunk_id": "c1", "score": 0.5}]
         self.assertEqual(_rag_results_payload(rows)[0]["external_chunk_id"], "c1")
         self.assertIn("Doc: chunk text", _rag_context_preview(rows))
@@ -2858,6 +2970,50 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(resp.mode, "rag")
         self.assertEqual(resp.answer, "RAG answer")
+        self.assertTrue(agent.rag.called)
+
+    def test_explicit_knowledge_base_wording_auto_uses_rag(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeRag:
+            loaded = True
+
+            def __init__(self):
+                self.called = False
+
+            def query(self, question):
+                self.called = True
+                return "RAG report answer", [{"title": "2025 AI Report"}]
+
+            def diagnostics(self):
+                return {"status": "ok"}
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = threading.Event()
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = FakeRag()
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._maybe_consolidate_memory = lambda: None
+        agent._build_memory_system_prefix = lambda query: ""
+        agent._current_cancel_event = lambda: SimpleNamespace(is_set=lambda: False)
+        agent._current_token_callback = lambda: None
+        agent._call_with_cancellation = lambda fn, *args, cancellation_callback=None: fn(*args)
+
+        resp = agent.process_with_options(
+            "根据知识库里的2025年人工智能报告，概括主要架构并画出架构图",
+            ChatOptions(use_rag=False, selected_tools=[], explicit=False),
+        )
+
+        self.assertEqual(resp.mode, "rag")
+        self.assertEqual(resp.answer, "RAG report answer")
         self.assertTrue(agent.rag.called)
 
     def test_memory_request_routes_to_chat_not_rag_or_tools(self):
@@ -4383,6 +4539,59 @@ class P0BaselineTests(unittest.TestCase):
             )
         )
 
+    def test_answer_gate_does_not_use_resume_context_for_report_question(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_answer_gate_enabled=True,
+            rag_answer_gate_top_k=5,
+            rag_answer_gate_confidence_threshold=0.22,
+            rag_answer_gate_min_term_coverage=0.12,
+            rag_answer_gate_metadata_min=3.0,
+            rag_answer_gate_direct_min=2.0,
+        )
+        rows = [
+            {
+                "content": "大模型应用开发简历。项目经历：AGI-saber 技术知识库 Agent 助手。技能：Python、FastAPI、RAG。",
+                "title": "大模型应用开发简历.pdf",
+                "source_path": "upload",
+                "metadata_score": 0.0,
+            }
+        ]
+
+        question = "根据知识库里的2025年人工智能报告，概括主要架构并画出架构图"
+        gate = engine._evaluate_answer_evidence(question, rows, rows[0]["content"])
+
+        self.assertFalse(engine._is_resume_analysis_question(question, rows[0]["content"]))
+        self.assertEqual(gate["decision"], "block")
+        self.assertNotIn("resume_context", gate["reasons"])
+
+    def test_learning_route_generation_prompt_is_not_too_short(self):
+        engine = Engine.__new__(Engine)
+        context = "容器化部署入门：先理解镜像、容器进程和运行边界，再进入 K8s 编排。"
+
+        _system_prompt, user_msg = engine.build_generation_messages("Docker 和 K8s 怎么学？", context)
+
+        self.assertIn("不要只给 1-3 句话", user_msg)
+        self.assertIn("至少输出 4 个阶段", user_msg)
+        self.assertIn("```mermaid", user_msg)
+        self.assertIn("flowchart TD 学习路径图", user_msg)
+
+    def test_learning_route_answer_gets_mermaid_fallback(self):
+        engine = Engine.__new__(Engine)
+        answer = """**阶段一：Docker 基础**
+学习镜像和容器。
+
+**阶段二：K8s 核心对象**
+学习 Pod、Deployment、Service。
+"""
+
+        fixed = engine._correct_generated_answer("Docker 和 K8s 怎么学？", answer, "")
+
+        self.assertIn("```mermaid", fixed)
+        self.assertIn("flowchart TD", fixed)
+        self.assertIn("Docker 基础", fixed)
+        self.assertIn("K8s 核心对象", fixed)
+
     def test_upload_boost_does_not_promote_uploads_for_overlapping_technical_terms(self):
         engine = Engine.__new__(Engine)
         engine.cfg = SimpleNamespace(
@@ -4952,6 +5161,37 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(diagnostics["answer_gate"]["decision"], "allow")
         self.assertGreaterEqual(len(rows), 4)
         self.assertGreaterEqual(len(agent.rag.queries), 4)
+
+    def test_multi_topic_learning_uses_standard_rag_when_recent_upload_matches(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+
+        class FakeRag:
+            def __init__(self):
+                self.cfg = SimpleNamespace(top_k=5, rag_context_top_k=5)
+                self.queries = []
+
+            def retrieve(self, query):
+                self.queries.append(query)
+                return ([{"pg_id": "u1", "doc_id": "upload_doc", "title": "容器化部署入门.pdf"}], "upload context")
+
+            def query(self, question):
+                self.queries.append("query:" + question)
+                return "standard rag answer", [{"doc_id": "upload_doc", "title": "容器化部署入门.pdf"}]
+
+            def diagnostics(self):
+                return {"status": "ok"}
+
+        agent.rag = FakeRag()
+        agent.inf = SimpleNamespace(load_recent_upload_doc_ids=lambda limit=3: ["upload_doc"])
+        agent._current_cancel_event = lambda: SimpleNamespace(is_set=lambda: False)
+        agent._current_token_callback = lambda: None
+        agent._call_with_cancellation = lambda fn, *args, cancellation_callback=None: fn(*args)
+
+        answer, rows, diagnostics = agent.rag_query_with_diagnostics("Docker 和 K8s 怎么学？")
+
+        self.assertEqual(answer, "standard rag answer")
+        self.assertEqual(rows[0]["title"], "容器化部署入门.pdf")
+        self.assertIn("query:Docker 和 K8s 怎么学？", agent.rag.queries)
 
     def test_rag_retrieve_with_diagnostics_records_answer_gate(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
