@@ -80,6 +80,11 @@ class P0BaselineTests(unittest.TestCase):
         )
         self.assertEqual(cfg.embedding_dim, 2048)
 
+    def test_llm_timeout_can_be_overridden_by_env(self):
+        with patch.dict(os.environ, {"AGI_LLM_TIMEOUT_S": "75"}, clear=False):
+            cfg = default_config()
+        self.assertEqual(cfg.llm_timeout_s, 75)
+
     def test_local_config_enables_graphrag_with_practical_timeout(self):
         cfg = default_config()
 
@@ -1626,6 +1631,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("class=\"code-card\"", html)
         self.assertIn("class=\"line-number\"", html)
         self.assertIn("renderAnswerHtml(cleanAnswer)", html)
+        self.assertIn("String.fromCharCode(0xe000 + placeholders.length)", html)
+        self.assertNotIn("@@CODE_TOKEN_", html)
 
     def test_frontend_supports_auto_light_dark_theme_modes(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -1886,6 +1893,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("headers: authHeaders()", html)
         self.assertIn("btn.textContent = '■'", html)
         self.assertIn(".send-btn.stop", html)
+        self.assertIn("background: var(--text)", html)
 
     def test_frontend_makes_rag_and_tools_mutually_exclusive(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -5290,8 +5298,9 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("普通技术概念题控制在 150 字以内", captured["system_prompt"])
         self.assertIn("不要写长标题", captured["system_prompt"])
         self.assertIn("不要因为没有知识库上下文就拒答", captured["system_prompt"])
+        self.assertIn("默认使用 Python", captured["system_prompt"])
 
-    def test_chat_response_compacts_overlong_general_answer(self):
+    def test_chat_response_keeps_overlong_general_answer_without_second_rewrite(self):
         from internal.llm.llm import Message
 
         calls = []
@@ -5299,8 +5308,6 @@ class P0BaselineTests(unittest.TestCase):
 
         def fake_chat(messages, system_prompt=""):
             calls.append((messages, system_prompt))
-            if "回答压缩器" in system_prompt:
-                return "召回率看是否找全相关内容；NDCG 看相关内容是否排得靠前。"
             return long_answer
 
         agent = UnifiedAgent.__new__(UnifiedAgent)
@@ -5311,8 +5318,9 @@ class P0BaselineTests(unittest.TestCase):
 
         answer = agent._chat_response("", [Message(role="user", content="RAG 里召回率和 NDCG 有什么区别？")])
 
-        self.assertEqual(answer, "召回率看是否找全相关内容；NDCG 看相关内容是否排得靠前。")
-        self.assertTrue(any("回答压缩器" in call[1] for call in calls))
+        self.assertEqual(answer, long_answer)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(any("回答压缩器" in call[1] for call in calls))
 
     def test_chat_response_keeps_detailed_answer_when_user_asks_detail(self):
         from internal.llm.llm import Message

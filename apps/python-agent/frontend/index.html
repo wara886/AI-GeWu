@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AI 助手</title>
+<title>AI-Saber 助手</title>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -313,16 +313,19 @@ body {
 .sess-title { font-size: 13px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sess-meta  { font-size: 11px; color: var(--text3); margin-top: 2px; }
 .sess-empty { font-size: 12px; color: var(--text3); padding: 8px 4px; }
+.sess-rename,
 .sess-del {
   flex-shrink: 0;
   width: 20px; height: 20px;
   border-radius: 6px;
   display: flex; align-items: center; justify-content: center;
-  font-size: 13px; color: var(--text3);
+  font-size: 12px; color: var(--text3);
   opacity: 0;
   transition: opacity .15s, background .15s, color .15s;
 }
+.session-item:hover .sess-rename,
 .session-item:hover .sess-del { opacity: 1; }
+.sess-rename:hover { background: var(--primary-l); color: var(--primary); }
 .sess-del:hover { background: var(--red-l); color: var(--red); }
 
 .snapshot-list {
@@ -1026,6 +1029,13 @@ body {
 .answer-text p:last-child {
   margin-bottom: 0;
 }
+.md-list {
+  margin: 0 0 10px 18px;
+  padding: 0;
+}
+.md-list li {
+  margin: 0 0 6px;
+}
 .answer-text strong {
   font-weight: 700;
 }
@@ -1091,8 +1101,11 @@ body {
   border-right: 1px solid var(--code-border);
 }
 .line-code {
+  min-width: 0;
   padding: 0 12px;
   white-space: pre;
+  overflow: visible;
+  tab-size: 4;
 }
 .syntax-keyword { color: var(--code-keyword); }
 .syntax-string { color: var(--code-string); }
@@ -1239,39 +1252,45 @@ body {
   transition: border-color .15s, box-shadow .15s;
   overflow-y: auto;
 }
-.input-box:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(99,102,241,.1); background: #fff; }
+.input-box:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(99,102,241,.1); background: var(--surface); }
 .input-box::placeholder { color: var(--text3); }
 
 .send-btn {
   width: 44px; height: 44px; flex-shrink: 0;
-  background: linear-gradient(135deg, var(--primary), #818cf8);
-  border: none; border-radius: 10px;
-  color: #fff; font-size: 17px;
+  background: var(--text);
+  border: 1px solid var(--text);
+  border-radius: 14px;
+  color: var(--card);
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
   cursor: pointer;
   display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 2px 8px rgba(99,102,241,.3);
-  transition: opacity .15s, transform .1s;
+  box-shadow: 0 8px 18px var(--shadow);
+  transition: opacity .15s, transform .1s, background .15s, border-color .15s;
 }
-.send-btn:hover   { opacity: .9; }
+.send-btn:hover   { opacity: .92; background: var(--primary); border-color: var(--primary); }
 .send-btn:active  { transform: scale(.95); }
 .send-btn:disabled { opacity: .4; cursor: default; }
 .send-btn.stop {
-  background: linear-gradient(135deg, var(--red), var(--amber));
+  background: var(--surface);
+  border-color: var(--red);
+  color: var(--red);
 }
 
-.input-hint { margin-top: 7px; display: flex; gap: 8px; flex-wrap: wrap; }
+.input-hint { margin-top: 9px; display: flex; gap: 8px; flex-wrap: wrap; }
 .hint-chip {
-  padding: 3px 10px;
-  border-radius: 14px;
+  padding: 4px 11px;
+  border-radius: 999px;
   border: 1px solid var(--border);
-  background: var(--bg);
+  background: color-mix(in srgb, var(--surface) 82%, var(--primary-l));
   font-size: 11px;
   color: var(--text2);
   cursor: pointer;
-  transition: border-color .12s, color .12s;
+  transition: border-color .12s, color .12s, transform .12s, background .12s;
   user-select: none;
 }
-.hint-chip:hover { border-color: var(--primary); color: var(--primary); }
+.hint-chip:hover { border-color: var(--primary); color: var(--primary); transform: translateY(-1px); background: var(--surface); }
 
 @media (max-width: 760px) {
   body {
@@ -1463,8 +1482,8 @@ body {
   <div class="sidebar-logo">
     <div class="logo-mark">✦</div>
     <div>
-      <div class="logo-name">AI 助手</div>
-      <div class="logo-sub">Final Stage · 六合一</div>
+      <div class="logo-name">AI-Saber 助手</div>
+      <div class="logo-sub">学习 · 检索 · 执行</div>
     </div>
   </div>
 
@@ -1596,7 +1615,7 @@ body {
     <div class="input-hint">
       <span class="hint-chip" onclick="qs('你是谁？')">你是谁</span>
       <span class="hint-chip" onclick="qs('现在几点？')">现在几点</span>
-      <span class="hint-chip" onclick="qs('北京天气怎么样？')">北京天气</span>
+      <span class="hint-chip" onclick="qs('杭州天气怎么样？')">杭州天气</span>
       <span class="hint-chip" onclick="qs('我喜欢周杰伦的音乐')">记住偏好</span>
       <span class="hint-chip" onclick="qs('给我推荐一首歌')">音乐推荐</span>
     </div>
@@ -1833,7 +1852,7 @@ function pushMessage(role, html) {
   const sess = curSession();
   if (!sess) return;
   sess.messages.push({ role, html });
-  if (sess.messages.length === 1 && role === 'user') {
+  if (!sess.customTitle && sess.messages.length === 1 && role === 'user') {
     sess.title = html.replace(/<[^>]+>/g, '').slice(0, 20) || '新对话';
   }
   saveSessions();
@@ -1852,6 +1871,21 @@ function deleteSession(e, id) {
   renderSessions();
 }
 
+function renameSession(e, id) {
+  e.stopPropagation();
+  const sess = sessions.find(s => s.id === id);
+  if (!sess) return;
+  const next = prompt('重命名对话', sess.title || '新对话');
+  if (next === null) return;
+  const title = next.trim().slice(0, 36);
+  if (!title) return;
+  sess.title = title;
+  sess.customTitle = true;
+  sess.ts = Date.now();
+  saveSessions();
+  renderSessions();
+}
+
 function renderSessions() {
   const el = document.getElementById('sessionList');
   if (sessions.length === 0) {
@@ -1861,9 +1895,10 @@ function renderSessions() {
   el.innerHTML = sessions.map(s => `
     <div class="session-item ${s.id === currentId ? 'active' : ''}" onclick="switchSession('${s.id}')">
       <div class="sess-info">
-        <div class="sess-title">${s.title}</div>
+        <div class="sess-title">${escHtml(s.title || '新对话')}</div>
         <div class="sess-meta">${new Date(s.ts).toLocaleDateString('zh', {month:'short', day:'numeric'})}</div>
       </div>
+      <div class="sess-rename" onclick="renameSession(event, '${s.id}')" title="重命名">✎</div>
       <div class="sess-del" onclick="deleteSession(event, '${s.id}')" title="删除">✕</div>
     </div>`).join('');
 }
@@ -2588,7 +2623,37 @@ function inferCodeLanguage(text) {
 
 function renderTextSegment(text) {
   const blocks = String(text || '').trim().split(/\n{2,}/).filter(Boolean);
-  return blocks.map(block => `<p>${renderInlineMarkdown(block)}</p>`).join('');
+  return blocks.map(block => renderMarkdownBlock(block)).join('');
+}
+
+function renderMarkdownBlock(block) {
+  const source = String(block || '').trim();
+  if (!source) return '';
+  const lines = source.split('\n');
+  const listItems = [];
+  let isBulletList = true;
+  let isOrderedList = true;
+  for (const line of lines) {
+    if (/^\s*([*-])\s+/.test(line)) {
+      listItems.push({ type: 'bullet', text: line.replace(/^\s*([*-])\s+/, '') });
+    } else {
+      isBulletList = false;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      listItems.push({ type: 'ordered', text: line.replace(/^\s*\d+\.\s+/, '') });
+    } else {
+      isOrderedList = false;
+    }
+  }
+  if (isBulletList && listItems.length === lines.length) {
+    return `<ul class="md-list">${listItems.map(item => `<li>${renderInlineMarkdown(item.text)}</li>`).join('')}</ul>`;
+  }
+  if (isOrderedList && listItems.length === lines.length) {
+    return `<ol class="md-list">${listItems.map(item => `<li>${renderInlineMarkdown(item.text)}</li>`).join('')}</ol>`;
+  }
+  return lines.length > 1
+    ? lines.map(line => `<p>${renderInlineMarkdown(line)}</p>`).join('')
+    : `<p>${renderInlineMarkdown(source)}</p>`;
 }
 
 function renderInlineMarkdown(text) {
@@ -2622,7 +2687,7 @@ function renderCodeBlock(code, lang = 'code') {
 function highlightCodeLine(line, lang = '') {
   const placeholders = [];
   const hold = (html) => {
-    const key = `@@CODE_TOKEN_${placeholders.length}@@`;
+    const key = String.fromCharCode(0xe000 + placeholders.length);
     placeholders.push([key, html]);
     return key;
   };
@@ -2634,8 +2699,8 @@ function highlightCodeLine(line, lang = '') {
     hold(`<span class="syntax-comment">${escRawHtml(value)}</span>`)
   ));
   let html = escRawHtml(raw);
-  html = html.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="syntax-number">$1</span>');
-  html = html.replace(/\b(def|class|return|if|else|elif|for|while|try|except|finally|import|from|as|with|lambda|async|await|function|const|let|var|public|private|static|void|int|string|func|package|type|struct|interface|map|range)\b/g, '<span class="syntax-keyword">$1</span>');
+  html = html.replace(/\b(\d+(?:\.\d+)?)\b/g, (value) => hold(`<span class="syntax-number">${value}</span>`));
+  html = html.replace(/\b(def|class|return|if|else|elif|for|while|try|except|finally|import|from|as|with|lambda|async|await|function|const|let|var|public|private|static|void|int|string|func|package|type|struct|interface|map|range)\b/g, (value) => hold(`<span class="syntax-keyword">${value}</span>`));
   for (const [key, value] of placeholders) html = html.replace(key, value);
   return html;
 }
@@ -2697,7 +2762,7 @@ function buildReply(data) {
         'Thought':      ['step-thought',     '💭 思考'],
         'Action':       ['step-action',       '⚡ 动作'],
         'Observation':  ['step-observation',  '👁 观察'],
-        'Final Answer': ['step-final',        '✅ 汇总'],
+        'Final Answer': ['step-final',        '最终回答'],
       };
       for (const s of data.steps) {
         const [cls, label] = typeMap[s.type] || ['step-thought', s.type];

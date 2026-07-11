@@ -1449,6 +1449,7 @@ class UnifiedAgent:
             "普通技术概念题控制在 150 字以内；不要写长标题、目录式分节、冗长铺垫或不必要的代码块；"
             "只有用户明确要求详细解释、教程、方案或代码时才展开。"
             "代码题、算法题、JSON 或命令输出必须保留 Markdown 代码块和原始结构，不要改成一段纯文本。"
+            "用户没有明确要求 Java、C++、Go、JavaScript 等其他语言时，算法和代码示例默认使用 Python。"
             "当用户只是让你记住、确认、铺垫上下文或发送测试消息时，只做简短确认，不要主动扩展分析。"
             "结合你掌握的用户信息，使回答更个性化。"
         )
@@ -1469,34 +1470,7 @@ class UnifiedAgent:
         text = str(answer or "").strip()
         if not text:
             return text
-        if self._should_keep_full_answer(hist_msgs, text):
-            return self._format_structured_answer_if_needed(text, hist_msgs)
-        if len(text) <= 260 and text.count("\n") <= 6:
-            return self._format_structured_answer_if_needed(text, hist_msgs)
-        query = hist_msgs[-1].content if hist_msgs else ""
-        prompt = f"""请把下面回答压缩成简洁自然的最终答复。
-
-用户问题：{query}
-
-原回答：
-{text}
-
-要求：
-- 普通技术概念题控制在 150 字以内
-- 保留关键事实
-- 不要长标题、目录式分节、寒暄或额外解释
-- 如果原回答包含代码命令，必须保留核心命令
-"""
-        try:
-            compact = self.llm.chat(
-                [Message(role="user", content=prompt)],
-                system_prompt="你是回答压缩器，只输出压缩后的最终回答。",
-            ).strip()
-            if compact and len(compact) < len(text):
-                return compact
-        except Exception as e:
-            logger.warning("普通回答压缩失败: %s", e)
-        return self._hard_trim_answer(text)
+        return self._format_structured_answer_if_needed(text, hist_msgs)
 
     def _format_structured_answer_if_needed(self, answer: str, hist_msgs: List[Message]) -> str:
         text = str(answer or "").strip()
@@ -1510,9 +1484,29 @@ class UnifiedAgent:
         if re.match(r"^\s*[\[{]", text) and re.search(r"[\]}]\s*$", text):
             return f"```json\n{text}\n```"
         if self._looks_like_code_answer(text):
-            lang = "python" if "python" in compact or re.search(r"\bdef\s+\w+\(", text) else "text"
+            lang = self._infer_answer_language(text, compact)
             return f"```{lang}\n{text}\n```"
         return text
+
+    def _infer_answer_language(self, text: str, compact_query: str = "") -> str:
+        answer = str(text or "")
+        compact = str(compact_query or "")
+        if any(marker in compact for marker in ("java", "c++", "cpp", "go语言", "golang", "javascript", "typescript")):
+            if "javascript" in compact or "typescript" in compact:
+                return "javascript"
+            if "go语言" in compact or "golang" in compact:
+                return "go"
+            if "c++" in compact or "cpp" in compact:
+                return "cpp"
+            if "java" in compact:
+                return "java"
+        if re.search(r"\bfunction\b|\bconst\b|\blet\b", answer):
+            return "javascript"
+        if re.search(r"\bfunc\s+\w+\(|\bpackage\s+main\b", answer):
+            return "go"
+        if re.search(r"\b(public|private)\s+(static\s+)?\w+|\bSystem\.out\b", answer):
+            return "java"
+        return "python"
 
     def _looks_like_code_answer(self, text: str) -> bool:
         return bool(

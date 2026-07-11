@@ -28,7 +28,7 @@ class Client:
 
     def __init__(self, cfg: APIConfig):
         self.cfg = cfg
-        self._timeout = 60
+        self._timeout = max(1, int(getattr(cfg, "llm_timeout_s", 60) or 60))
         self._local_embedder: Optional[LocalBGEEmbedder] = None
         self._mock_responses = {
             "你是谁": "我是一个全能 AI 助手，具备知识库、工具调用、推理、记忆和稳定执行能力。",

@@ -79,6 +79,7 @@ class APIConfig:
         self.llm_model = ""
         self.llm_provider = ""
         self.temperature = 0.7
+        self.llm_timeout_s = 60
         self.embedding_api_url = ""
         self.embedding_api_key = ""
         self.embedding_model = ""
@@ -261,6 +262,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.llm_api_key = llm.get("api_key", "")
         c.llm_model = llm.get("model", "")
         c.temperature = llm.get("temperature", 0.7)
+        c.llm_timeout_s = llm.get("timeout_s", c.llm_timeout_s)
 
     if emb := data.get("embedding"):
         c.embedding_api_url = emb.get("api_url", "")
@@ -419,6 +421,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.llm_api_key = os.environ.get("AGI_LLM_API_KEY", c.llm_api_key)
     c.llm_model = os.environ.get("AGI_LLM_MODEL", c.llm_model)
     c.llm_provider = os.environ.get("AGI_LLM_PROVIDER", c.llm_provider)
+    c.llm_timeout_s = _env_int("AGI_LLM_TIMEOUT_S", c.llm_timeout_s)
     _apply_llm_provider_fallback(c)
     c.embedding_api_url = os.environ.get("AGI_EMBEDDING_API_URL", c.embedding_api_url)
     c.embedding_api_key = os.environ.get("AGI_EMBEDDING_API_KEY", c.embedding_api_key)
