@@ -561,6 +561,224 @@ body {
   text-align: center;
 }
 
+.skill-hub-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 20px;
+  border: 1.5px solid var(--border);
+  background: var(--card);
+  color: var(--text2);
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  font-weight: 700;
+  transition: border-color .15s, background .15s, color .15s, box-shadow .15s;
+}
+.skill-hub-btn:hover {
+  border-color: var(--primary);
+  background: var(--primary-l);
+  color: var(--primary);
+}
+.skill-hub-btn[aria-expanded="true"] {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+.skill-hub-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 180;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background: rgba(15, 23, 42, .34);
+  backdrop-filter: blur(10px);
+}
+.skill-hub-backdrop.open { display: flex; }
+.skill-hub-modal {
+  width: min(920px, calc(100vw - 32px));
+  max-height: min(720px, calc(100vh - 44px));
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--card);
+  color: var(--text);
+  box-shadow: 0 24px 80px rgba(15, 23, 42, .28);
+}
+.skill-hub-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--primary-l) 76%, var(--card)), var(--card));
+}
+.skill-hub-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  color: var(--primary);
+  text-transform: uppercase;
+}
+.skill-hub-title {
+  margin-top: 3px;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 800;
+  color: var(--text);
+}
+.skill-hub-subtitle {
+  margin-top: 5px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text2);
+}
+.skill-hub-close {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text2);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.skill-hub-close:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.skill-hub-body {
+  overflow-y: auto;
+  padding: 16px 20px 20px;
+}
+.skill-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.skill-section + .skill-section {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.skill-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text);
+}
+.skill-section-note {
+  font-size: 12px;
+  color: var(--text3);
+  font-weight: 600;
+}
+.skill-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.skill-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 136px;
+  padding: 13px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 78%, var(--card));
+}
+.skill-card.is-muted {
+  min-height: auto;
+  background: var(--surface2);
+}
+.skill-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.skill-name {
+  font-size: 14px;
+  line-height: 1.35;
+  font-weight: 800;
+  color: var(--text);
+}
+.skill-desc {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text2);
+}
+.skill-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: auto;
+}
+.skill-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--primary-l);
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 800;
+}
+.skill-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+.skill-meta {
+  font-size: 11px;
+  color: var(--text3);
+  white-space: nowrap;
+}
+.skill-actions {
+  display: flex;
+  gap: 7px;
+}
+.skill-action-btn {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text2);
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.skill-action-btn.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.skill-action-btn:disabled {
+  opacity: .58;
+  cursor: not-allowed;
+}
+.skill-action-btn:not(:disabled):hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.skill-action-btn.primary:not(:disabled):hover {
+  color: #fff;
+  opacity: .9;
+}
+
 .theme-toggle {
   display: inline-flex;
   align-items: center;
@@ -1533,8 +1751,31 @@ body {
   }
 
   .rag-toggle-wrap,
-  .tools-btn {
+  .tools-btn,
+  .skill-hub-btn {
     padding: 6px 10px;
+  }
+
+  .skill-hub-backdrop {
+    padding: 12px;
+  }
+
+  .skill-hub-modal {
+    width: 100%;
+    max-height: calc(100vh - 24px);
+    border-radius: 14px;
+  }
+
+  .skill-hub-head {
+    padding: 14px;
+  }
+
+  .skill-hub-body {
+    padding: 12px 14px 16px;
+  }
+
+  .skill-grid {
+    grid-template-columns: 1fr;
   }
 
   .controls-right {
@@ -1724,6 +1965,10 @@ body {
       </div>
     </div>
 
+    <button class="skill-hub-btn" id="skillHubBtn" type="button" onclick="openSkillHub()" aria-expanded="false" aria-controls="skillHubBackdrop">
+      <span>Skill 广场</span>
+    </button>
+
     <button class="theme-toggle" id="themeToggle" type="button" onclick="cycleThemeMode()" aria-label="主题：自动">
       <span class="theme-icon" id="themeIcon">◐</span>
       <span id="themeLabel">自动</span>
@@ -1784,6 +2029,21 @@ body {
   </div>
 </div>
 
+<!-- Skill Hub -->
+<div class="skill-hub-backdrop" id="skillHubBackdrop" aria-hidden="true" inert onclick="closeSkillHub(event)">
+  <section class="skill-hub-modal" role="dialog" aria-modal="true" aria-labelledby="skillHubTitle" onclick="event.stopPropagation()">
+    <div class="skill-hub-head">
+      <div>
+        <div class="skill-hub-kicker">Skill Hub</div>
+        <div class="skill-hub-title" id="skillHubTitle">Skill 广场</div>
+        <div class="skill-hub-subtitle">把常用能力整理成可复用技能。当前 Python 客户端先提供浏览入口，安装与启停接口后续接入。</div>
+      </div>
+      <button class="skill-hub-close" type="button" onclick="closeSkillHub()" aria-label="关闭 Skill 广场">×</button>
+    </div>
+    <div class="skill-hub-body" id="skillHubBody"></div>
+  </section>
+</div>
+
 <script>
 // ══════════════════════════════════════════
 //  State
@@ -1806,6 +2066,61 @@ let themeMode = localStorage.getItem('agi_theme_mode') || 'auto';
 const themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 const intentChoiceStore = {};
 const codeBlockStore = {};
+const skillHubSections = [
+  {
+    title: '本地 Skill',
+    note: '安装接口待接入',
+    items: [
+      {
+        name: '本地技能目录',
+        desc: '后续会读取本机 skills 目录，显示已安装技能，并支持启用、停用和卸载。',
+        tags: ['本地', '待接入'],
+        meta: '当前只展示入口',
+        disabled: true,
+      },
+    ],
+  },
+  {
+    title: '推荐技能',
+    note: '适合程序员学习助手',
+    items: [
+      {
+        name: 'RAG Benchmark',
+        desc: '用于评估知识库检索、证据覆盖和回答质量，适合持续压测学习资料库。',
+        tags: ['RAG', '评测'],
+        meta: '推荐',
+        url: 'https://github.com/explodinggradients/ragas',
+      },
+      {
+        name: 'Docker Sandbox',
+        desc: '把命令执行、代码运行和外部 IO 放进受限沙箱，降低 Agent 执行风险。',
+        tags: ['沙箱', '安全'],
+        meta: '推荐',
+        url: 'https://docs.docker.com/engine/security/',
+      },
+    ],
+  },
+  {
+    title: 'GitHub 热门',
+    note: '先提供浏览入口',
+    items: [
+      {
+        name: 'OpenAI Agents SDK',
+        desc: '参考 Agent 工具调用、handoff、guardrail 和 tracing 的工程化设计。',
+        tags: ['Agent', '工具'],
+        meta: 'GitHub',
+        url: 'https://github.com/openai/openai-agents-python',
+      },
+      {
+        name: 'MCP Servers',
+        desc: '参考 MCP 工具生态，把外部数据源和开发工具接入客户端。',
+        tags: ['MCP', '生态'],
+        meta: 'GitHub',
+        url: 'https://github.com/modelcontextprotocol/servers',
+      },
+    ],
+  },
+];
 const isFileMode = window.location.protocol === 'file:';
 const appOrigin = isFileMode ? 'http://127.0.0.1:8080' : '';
 applyThemeMode();
@@ -2762,6 +3077,81 @@ function toggleToolPicker() {
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
+function openSkillHub() {
+  renderSkillHub();
+  const backdrop = document.getElementById('skillHubBackdrop');
+  const button = document.getElementById('skillHubBtn');
+  if (!backdrop || !button) return;
+  setPanelOpen(backdrop, true);
+  button.setAttribute('aria-expanded', 'true');
+}
+
+function closeSkillHub(event) {
+  if (event && event.target !== event.currentTarget) return;
+  const backdrop = document.getElementById('skillHubBackdrop');
+  const button = document.getElementById('skillHubBtn');
+  if (!backdrop || !button) return;
+  setPanelOpen(backdrop, false);
+  button.setAttribute('aria-expanded', 'false');
+}
+
+function renderSkillHub() {
+  const body = document.getElementById('skillHubBody');
+  if (!body) return;
+  body.innerHTML = skillHubSections.map(section => `
+    <section class="skill-section">
+      <div class="skill-section-title">
+        <span>${escHtml(section.title)}</span>
+        <span class="skill-section-note">${escHtml(section.note || '')}</span>
+      </div>
+      <div class="skill-grid">
+        ${(section.items || []).map(skillCardHtml).join('')}
+      </div>
+    </section>
+  `).join('');
+}
+
+function skillCardHtml(item = {}) {
+  const url = String(item.url || '');
+  const tags = Array.isArray(item.tags) ? item.tags : [];
+  return `<article class="skill-card${item.disabled ? ' is-muted' : ''}">
+    <div class="skill-card-head">
+      <div class="skill-name">${escHtml(item.name || '未命名 Skill')}</div>
+      <span class="skill-meta">${escHtml(item.meta || '')}</span>
+    </div>
+    <div class="skill-desc">${escHtml(item.desc || '')}</div>
+    <div class="skill-tags">${tags.map(tag => `<span class="skill-tag">${escHtml(tag)}</span>`).join('')}</div>
+    <div class="skill-card-foot">
+      <span class="skill-meta">${item.disabled ? '安装能力待接入' : '可查看来源'}</span>
+      <div class="skill-actions">
+        ${url ? `<button class="skill-action-btn" type="button" onclick="copySkillLink('${escJs(url)}', this)">复制链接</button>` : ''}
+        ${url ? `<button class="skill-action-btn primary" type="button" onclick="openSkillLink('${escJs(url)}')">查看 GitHub</button>` : '<button class="skill-action-btn" type="button" disabled>待接入</button>'}
+      </div>
+    </div>
+  </article>`;
+}
+
+function openSkillLink(url) {
+  const target = String(url || '').trim();
+  if (!target) return;
+  window.open(target, '_blank', 'noopener');
+}
+
+async function copySkillLink(url, button) {
+  const text = String(url || '').trim();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (button) {
+      const old = button.textContent;
+      button.textContent = '已复制';
+      setTimeout(() => { button.textContent = old || '复制链接'; }, 1200);
+    }
+  } catch(e) {
+    if (button) button.textContent = '复制失败';
+  }
+}
+
 // Close picker on outside click
 document.addEventListener('click', e => {
   const wrap = document.getElementById('toolsBtnWrap');
@@ -2771,6 +3161,10 @@ document.addEventListener('click', e => {
     btn.classList.remove('expanded');
     btn.setAttribute('aria-expanded', 'false');
   }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeSkillHub();
 });
 
 function updateModeHint() {

@@ -2024,6 +2024,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('aria-pressed="false"', html)
         self.assertIn('<button class="tools-btn" id="toolsBtn" type="button"', html)
         self.assertIn('aria-expanded="false"', html)
+        self.assertIn('class="skill-hub-btn" id="skillHubBtn" type="button"', html)
 
     def test_frontend_hides_inactive_popovers_from_accessibility_tree(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -2031,6 +2032,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('id="toolPicker" aria-hidden="true" inert', html)
         self.assertIn('id="mcpForm" aria-hidden="true" inert', html)
         self.assertIn('id="accountPanel" aria-hidden="true" inert', html)
+        self.assertIn('id="skillHubBackdrop" aria-hidden="true" inert', html)
         self.assertIn('id="kbPanel" aria-hidden="false"', html)
         self.assertIn('id="libraryPanel" aria-hidden="false"', html)
         self.assertIn('id="sessionList" aria-hidden="true" inert', html)
@@ -2079,6 +2081,26 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("执行成功", html)
         self.assertIn("已拦截", html)
         self.assertIn("策略提示", html)
+
+    def test_frontend_exposes_truthful_skill_hub_modal(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("Skill 广场", html)
+        self.assertIn("function openSkillHub", html)
+        self.assertIn("function closeSkillHub", html)
+        self.assertIn("function renderSkillHub", html)
+        self.assertIn("function skillCardHtml", html)
+        self.assertIn("function openSkillLink", html)
+        self.assertIn("function copySkillLink", html)
+        self.assertIn("安装与启停接口后续接入", html)
+        self.assertIn("查看 GitHub", html)
+        self.assertIn("复制链接", html)
+        self.assertIn("待接入", html)
+        self.assertIn("OpenAI Agents SDK", html)
+        self.assertIn("MCP Servers", html)
+        self.assertNotIn("/api/skills/install", html)
+        self.assertNotIn("/api/skills/toggle", html)
 
     def test_frontend_positions_knowledge_base_as_builtin_docs_plus_uploads(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
