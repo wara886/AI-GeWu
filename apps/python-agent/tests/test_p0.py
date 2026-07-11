@@ -1655,7 +1655,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("candidate.intent === 'rag_query'", html)
         self.assertIn("intent_override: candidate.intent || 'chat'", html)
         self.assertIn("intent_override_note", html)
-        self.assertIn("explicit: ragOn || webOn || selectedTools.length > 0", html)
+        self.assertIn("explicit: webOn || selectedTools.length > 0", html)
         self.assertIn("class=\"clarify-option\"", html)
 
     def test_frontend_renders_markdown_code_blocks_with_line_numbers(self):
@@ -1749,6 +1749,42 @@ class P0BaselineTests(unittest.TestCase):
             [candidate["intent"] for candidate in resp.intent_result["candidates"]],
             ["chat", "rag_query", "learning_plan"],
         )
+
+    def test_agent_clarifies_learning_request_even_when_rag_toggle_is_on(self):
+        from internal.memory.memory import ShortTerm
+
+        class FakeRag:
+            loaded = True
+
+            def __init__(self):
+                self.called = False
+
+            def query(self, question):
+                self.called = True
+                return "RAG answer", []
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.cfg = SimpleNamespace(short_term_max_turns=5)
+        agent.llm = SimpleNamespace(embed=lambda text, purpose=None: [0.0])
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [], load_from_storage=lambda: None, set_embed_fn=lambda fn: None, set_query_embed_fn=lambda fn: None)
+        agent.tool_executor = ToolExecutor({})
+        agent.rag = FakeRag()
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent._async_update_memory = lambda query, resp: None
+        agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+
+        resp = agent.process_with_options("Docker 和 K8s 怎么学？", ChatOptions(use_rag=True, explicit=False))
+
+        self.assertEqual(resp.mode, "clarify")
+        self.assertFalse(agent.rag.called)
 
     def test_learning_plan_override_uses_dedicated_route(self):
         from internal.memory.memory import ShortTerm
@@ -2617,6 +2653,9 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(_chunk_text("abcdef", size=2), ["ab", "cd", "ef"])
         stages = _stream_stage_plan(ChatRequest(message="q", use_rag=True, explicit=True))
         self.assertEqual(stages[1]["stage"], "retrieve")
+        implicit_stages = _stream_stage_plan(ChatRequest(message="Docker 和 K8s 怎么学？", use_rag=True, explicit=False))
+        self.assertEqual(implicit_stages[0]["message"], "正在识别你的学习目标...")
+        self.assertNotIn("知识库模式", " ".join(stage["message"] for stage in implicit_stages))
         rows = [{"content": "chunk text", "title": "Doc", "external_chunk_id": "c1", "score": 0.5}]
         self.assertEqual(_rag_results_payload(rows)[0]["external_chunk_id"], "c1")
         self.assertIn("Doc: chunk text", _rag_context_preview(rows))

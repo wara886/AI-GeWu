@@ -355,6 +355,11 @@ def _stream_stage_plan(req: ChatRequest) -> List[Dict[str, str]]:
             {"stage": "compose", "message": "正在整理工具结果..."},
         ]
     if req.use_rag:
+        if not req.explicit and not req.intent_override:
+            return [
+                {"stage": "route", "message": "正在识别你的学习目标..."},
+                {"stage": "compose", "message": "正在准备可选处理方式..."},
+            ]
         return [
             {"stage": "route", "message": "正在进入知识库模式..."},
             {"stage": "retrieve", "message": "正在检索 Milvus / Elasticsearch / Neo4j..."},

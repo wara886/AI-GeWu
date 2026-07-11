@@ -697,7 +697,7 @@ class UnifiedAgent:
             return {}
         result = classify_intent(
             query,
-            use_rag=bool(getattr(opts, "use_rag", False)),
+            use_rag=False,
             selected_tools=list(getattr(opts, "selected_tools", None) or []),
             rag_loaded=bool(getattr(self.rag, "loaded", False)),
         )
