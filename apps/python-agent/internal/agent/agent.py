@@ -53,6 +53,7 @@ class ReActStep:
 @dataclass
 class ChatOptions:
     use_rag: bool = False
+    use_web: bool = False
     selected_tools: Optional[List[str]] = None
     explicit: bool = False
     user_id: str = "default_user"
@@ -575,11 +576,15 @@ class UnifiedAgent:
                     resp.mode = "learning_plan"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer = self._learning_plan_response(query_for_response, hist_msgs, use_rag=bool(getattr(opts, "use_rag", False)))
+                elif opts.use_web and not self._is_identity_question(query):
+                    resp.mode = "web"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.tool_call = self._chat_with_web_search(query_for_response, hist_msgs)
                 elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query_for_response)
-                    resp.answer = self._learning_rag_fallback_if_needed(resp.answer, query_for_response, hist_msgs)
+                    self._apply_rag_fallback(resp, query_for_response, hist_msgs)
                 elif self._need_subagents(query):
                     resp.mode = "subagents"
                     self._activate_runtime(runtime, resp.mode)
@@ -607,11 +612,15 @@ class UnifiedAgent:
                     resp.mode = "learning_plan"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer = self._learning_plan_response(query_for_response, hist_msgs, use_rag=bool(getattr(opts, "use_rag", False)))
+                elif opts.use_web and not self._is_identity_question(query):
+                    resp.mode = "web"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.tool_call = self._chat_with_web_search(query_for_response, hist_msgs)
                 elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query_for_response)
-                    resp.answer = self._learning_rag_fallback_if_needed(resp.answer, query_for_response, hist_msgs)
+                    self._apply_rag_fallback(resp, query_for_response, hist_msgs)
                 elif self._need_subagents(query):
                     resp.mode = "subagents"
                     self._activate_runtime(runtime, resp.mode)
@@ -813,16 +822,64 @@ class UnifiedAgent:
         with lock:
             return run_query()
 
-    def _learning_rag_fallback_if_needed(self, answer: str, query: str, hist_msgs: List[Message]) -> str:
-        if not self._is_learning_query(query) or not self._is_insufficient_rag_answer(answer):
+    def _rag_fallback_if_needed(self, answer: str, query: str, hist_msgs: List[Message]) -> str:
+        if not self._is_insufficient_rag_answer(answer):
             return answer
-        fallback = self._learning_plan_response(query, hist_msgs, use_rag=True).strip()
+        if self._is_learning_query(query):
+            fallback = self._learning_plan_response(query, hist_msgs, use_rag=True).strip()
+        else:
+            fallback = self._chat_response("", hist_msgs).strip()
         if not fallback:
             return answer
-        return (
-            "知识库没有命中足够完整的学习路线资料；下面先基于已检索到的片段和通用工程经验给你一版可执行计划。\n\n"
-            + fallback
+        return fallback
+
+    def _apply_rag_fallback(self, resp: Response, query: str, hist_msgs: List[Message]) -> None:
+        original = resp.answer
+        resp.answer = self._rag_fallback_if_needed(resp.answer, query, hist_msgs)
+        if resp.answer == original or not self._is_insufficient_rag_answer(original):
+            return
+        diagnostics = dict(resp.rag_diagnostics or {})
+        diagnostics["fallback_to_chat"] = True
+        diagnostics["fallback_reason"] = "insufficient_knowledge_evidence"
+        diagnostics.setdefault("answer_gate", {})
+        if isinstance(diagnostics["answer_gate"], dict):
+            diagnostics["answer_gate"] = {
+                **diagnostics["answer_gate"],
+                "decision": "fallback",
+                "reasons": list(diagnostics["answer_gate"].get("reasons") or []) + ["fallback_to_general_model"],
+            }
+        resp.rag_diagnostics = diagnostics
+        resp.search_results = []
+
+    def _chat_with_web_search(self, query: str, hist_msgs: List[Message]) -> tuple[str, Optional[Dict[str, Any]]]:
+        structured = self.tool_executor.call_structured("search_web", {"query": query, "max_results": "4"})
+        result = structured.to_call_result()
+        self._record_tool_trace("search_web", result)
+        runtime = self._current_runtime()
+        if runtime:
+            runtime.step(name="调用工具 search_web", tool="search_web")
+
+        tool_call = {
+            "tool_name": "search_web",
+            "params": {"query": query, "max_results": "4"},
+            "tool_result": result.content,
+            "success": result.success,
+            "error": result.error,
+            "duration_ms": result.duration_ms,
+            "error_code": result.error_code,
+            "retryable": result.retryable,
+            "metadata": result.metadata or {},
+            "payload_json": structured.payload_json,
+        }
+        if not result.success:
+            return self._chat_response("", hist_msgs), tool_call
+
+        web_prefix = (
+            "你已获取以下联网搜索结果。回答时优先使用搜索结果中的事实；"
+            "如果搜索结果不足，再结合通用知识，并明确不确定点。保持简洁。\n\n"
+            f"{result.content}"
         )
+        return self._chat_response(web_prefix, hist_msgs), tool_call
 
     def _is_learning_query(self, query: str) -> bool:
         compact = re.sub(r"\s+", "", str(query or "").lower())

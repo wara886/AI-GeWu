@@ -112,6 +112,7 @@ except ImportError:
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, description="用户输入")
     use_rag: bool = False
+    use_web: bool = False
     selected_tools: Optional[List[str]] = None
     explicit: bool = False
     user_id: str = "default_user"
@@ -122,6 +123,7 @@ class ChatRequest(BaseModel):
 class ResumeRequest(BaseModel):
     instruction: str = ""
     use_rag: bool = False
+    use_web: bool = False
     selected_tools: Optional[List[str]] = None
     explicit: bool = True
     user_id: str = "default_user"
@@ -535,6 +537,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             user_id = _user_id_from_auth(authorization, req.user_id)
             opts = ChatOptions(
                 use_rag=req.use_rag,
+                use_web=req.use_web,
                 selected_tools=req.selected_tools,
                 explicit=req.explicit,
                 user_id=user_id,
@@ -578,6 +581,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             yield _sse_event("stage", {"stage": "received", "message": "已收到请求"})
             opts = ChatOptions(
                 use_rag=req.use_rag,
+                use_web=req.use_web,
                 selected_tools=req.selected_tools,
                 explicit=req.explicit,
                 user_id=user_id,
@@ -1086,6 +1090,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id = _user_id_from_auth(authorization, req.user_id)
         opts = ChatOptions(
             use_rag=req.use_rag,
+            use_web=req.use_web,
             selected_tools=req.selected_tools,
             explicit=req.explicit,
             user_id=user_id,

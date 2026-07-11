@@ -8,9 +8,12 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
+  color-scheme: light;
   --bg:        #f5f6fa;
   --sidebar:   #ffffff;
   --card:      #ffffff;
+  --surface:   #ffffff;
+  --surface2:  #fafbfc;
   --border:    #eaecf0;
   --border2:   #f0f2f5;
   --text:      #1a1d23;
@@ -24,6 +27,88 @@
   --amber-l:   #fef3c7;
   --red:       #ef4444;
   --red-l:     #fee2e2;
+  --shadow:    rgba(15, 23, 42, .08);
+  --code-bg:   #f8fafc;
+  --code-head: #eef2f7;
+  --code-border: #d8dee8;
+  --code-text: #172033;
+  --code-line: #64748b;
+  --code-keyword: #4f46e5;
+  --code-string: #15803d;
+  --code-comment: #64748b;
+  --code-number: #b45309;
+  --inline-code-bg: #eef2f7;
+  --inline-code-text: #0f172a;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg:        #0f1117;
+  --sidebar:   #151821;
+  --card:      #181b25;
+  --surface:   #1f2430;
+  --surface2:  #151923;
+  --border:    #2a3040;
+  --border2:   #222838;
+  --text:      #e6e8ee;
+  --text2:     #b5bbc8;
+  --text3:     #7f8797;
+  --primary:   #8b8cff;
+  --primary-l: #28264a;
+  --green:     #34d399;
+  --green-l:   #14362d;
+  --amber:     #fbbf24;
+  --amber-l:   #3b2f14;
+  --red:       #f87171;
+  --red-l:     #3f1d25;
+  --shadow:    rgba(0, 0, 0, .36);
+  --code-bg:   #0f172a;
+  --code-head: #111827;
+  --code-border: #263244;
+  --code-text: #e5e7eb;
+  --code-line: #64748b;
+  --code-keyword: #93c5fd;
+  --code-string: #86efac;
+  --code-comment: #94a3b8;
+  --code-number: #fbbf24;
+  --inline-code-bg: #273142;
+  --inline-code-text: #e6e8ee;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    color-scheme: dark;
+    --bg:        #0f1117;
+    --sidebar:   #151821;
+    --card:      #181b25;
+    --surface:   #1f2430;
+    --surface2:  #151923;
+    --border:    #2a3040;
+    --border2:   #222838;
+    --text:      #e6e8ee;
+    --text2:     #b5bbc8;
+    --text3:     #7f8797;
+    --primary:   #8b8cff;
+    --primary-l: #28264a;
+    --green:     #34d399;
+    --green-l:   #14362d;
+    --amber:     #fbbf24;
+    --amber-l:   #3b2f14;
+    --red:       #f87171;
+    --red-l:     #3f1d25;
+    --shadow:    rgba(0, 0, 0, .36);
+    --code-bg:   #0f172a;
+    --code-head: #111827;
+    --code-border: #263244;
+    --code-text: #e5e7eb;
+    --code-line: #64748b;
+    --code-keyword: #93c5fd;
+    --code-string: #86efac;
+    --code-comment: #94a3b8;
+    --code-number: #fbbf24;
+    --inline-code-bg: #273142;
+    --inline-code-text: #e6e8ee;
+  }
 }
 
 body {
@@ -38,7 +123,7 @@ body {
 
 /* ── scrollbar ── */
 ::-webkit-scrollbar { width: 3px; height: 3px; }
-::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 
 /* ════════════════════════════════════
    SIDEBAR
@@ -405,7 +490,8 @@ body {
 }
 
 /* RAG toggle */
-.rag-toggle-wrap {
+.rag-toggle-wrap,
+.web-toggle-wrap {
   display: flex; align-items: center; gap: 7px;
   padding: 6px 12px;
   border-radius: 20px;
@@ -418,6 +504,8 @@ body {
 }
 .rag-toggle-wrap:hover { border-color: var(--green); }
 .rag-toggle-wrap.on    { border-color: var(--green); background: var(--green-l); }
+.web-toggle-wrap:hover { border-color: var(--primary); }
+.web-toggle-wrap.on    { border-color: var(--primary); background: var(--primary-l); }
 .toggle-pill {
   width: 28px; height: 16px;
   background: #d1d5db;
@@ -427,6 +515,7 @@ body {
   flex-shrink: 0;
 }
 .rag-toggle-wrap.on .toggle-pill { background: var(--green); }
+.web-toggle-wrap.on .toggle-pill { background: var(--primary); }
 .toggle-pill::after {
   content: '';
   position: absolute;
@@ -438,8 +527,10 @@ body {
   box-shadow: 0 1px 2px rgba(0,0,0,.15);
 }
 .rag-toggle-wrap.on .toggle-pill::after { left: 14px; }
+.web-toggle-wrap.on .toggle-pill::after { left: 14px; }
 .toggle-label { font-size: 12px; font-weight: 600; color: var(--text2); }
 .rag-toggle-wrap.on .toggle-label { color: var(--green); }
+.web-toggle-wrap.on .toggle-label { color: var(--primary); }
 
 /* Tools button */
 .tools-btn-wrap { position: relative; }
@@ -467,6 +558,31 @@ body {
   font-weight: 700;
   min-width: 16px;
   text-align: center;
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 20px;
+  border: 1.5px solid var(--border);
+  background: var(--card);
+  color: var(--text2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color .15s, background .15s, color .15s;
+}
+.theme-toggle:hover {
+  border-color: var(--primary);
+  background: var(--primary-l);
+  color: var(--primary);
+}
+.theme-icon {
+  font-size: 13px;
+  line-height: 1;
 }
 
 /* Tool picker dropdown */
@@ -650,7 +766,7 @@ body {
   font-size: 11px;
   color: var(--text2);
   border: 1px solid var(--border);
-  background: #fff;
+  background: var(--surface);
   border-radius: 999px;
   padding: 3px 8px;
 }
@@ -714,7 +830,7 @@ body {
   gap: 4px;
   margin-top: 6px;
   padding: 10px 12px;
-  background: #fafbfc;
+  background: var(--surface2);
   border: 1px solid var(--border);
   border-radius: 10px;
   font-size: 12px;
@@ -781,7 +897,7 @@ body {
 .rag-sources { display: flex; flex-direction: column; gap: 6px; }
 .rag-chunk {
   padding: 8px 10px;
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
   font-size: 11px;
@@ -836,7 +952,7 @@ body {
   padding: 6px 9px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: #fafbfc;
+  background: var(--surface2);
   color: var(--text2);
   font-size: 11px;
 }
@@ -856,7 +972,7 @@ body {
 .resume-btn {
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #fff;
+  background: var(--surface);
   color: var(--primary);
   font-size: 12px;
   font-weight: 700;
@@ -918,16 +1034,16 @@ body {
   font-size: .92em;
   padding: 1px 5px;
   border-radius: 5px;
-  background: #eef2f7;
-  color: #0f172a;
+  background: var(--inline-code-bg);
+  color: var(--inline-code-text);
 }
 .code-card {
   margin: 10px 0 12px;
-  border: 1px solid #263244;
+  border: 1px solid var(--code-border);
   border-radius: 8px;
   overflow: hidden;
-  background: #0f172a;
-  box-shadow: 0 8px 18px rgba(15, 23, 42, .12);
+  background: var(--code-bg);
+  box-shadow: 0 8px 18px var(--shadow);
 }
 .code-header {
   display: flex;
@@ -935,29 +1051,29 @@ body {
   justify-content: space-between;
   gap: 10px;
   padding: 7px 10px;
-  background: #111827;
-  border-bottom: 1px solid #263244;
-  color: #cbd5e1;
+  background: var(--code-head);
+  border-bottom: 1px solid var(--code-border);
+  color: var(--text2);
   font-size: 12px;
   font-weight: 700;
 }
 .code-copy {
-  border: 1px solid #334155;
-  background: #1f2937;
-  color: #e5e7eb;
+  border: 1px solid var(--code-border);
+  background: var(--surface);
+  color: var(--text2);
   border-radius: 6px;
   padding: 3px 8px;
   font-size: 12px;
   cursor: pointer;
 }
 .code-copy:hover {
-  border-color: #64748b;
+  border-color: var(--primary);
 }
 .code-body {
   margin: 0;
   padding: 10px 0;
   overflow-x: auto;
-  color: #e5e7eb;
+  color: var(--code-text);
   font-size: 13px;
   line-height: 1.55;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -971,17 +1087,56 @@ body {
   user-select: none;
   text-align: right;
   padding: 0 10px 0 8px;
-  color: #64748b;
-  border-right: 1px solid #263244;
+  color: var(--code-line);
+  border-right: 1px solid var(--code-border);
 }
 .line-code {
   padding: 0 12px;
   white-space: pre;
 }
-.syntax-keyword { color: #93c5fd; }
-.syntax-string { color: #86efac; }
-.syntax-comment { color: #94a3b8; font-style: italic; }
-.syntax-number { color: #fbbf24; }
+.syntax-keyword { color: var(--code-keyword); }
+.syntax-string { color: var(--code-string); }
+.syntax-comment { color: var(--code-comment); font-style: italic; }
+.syntax-number { color: var(--code-number); }
+
+:root[data-theme="dark"] .doc-action,
+:root[data-theme="dark"] .auth-btn,
+:root[data-theme="dark"] .clarify-option,
+:root[data-theme="dark"] .graph-node,
+:root[data-theme="dark"] .snapshot-item:hover,
+:root[data-theme="dark"] .user-input:focus,
+:root[data-theme="dark"] .input-box:focus,
+:root[data-theme="dark"] .tool-picker,
+:root[data-theme="dark"] .account-panel,
+:root[data-theme="dark"] .account-btn {
+  background: var(--surface);
+  color: var(--text2);
+}
+:root[data-theme="dark"] .app-warning {
+  background: #2d2515;
+  border-color: #6b5218;
+  color: #f7d58a;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .doc-action,
+  :root[data-theme="auto"] .auth-btn,
+  :root[data-theme="auto"] .clarify-option,
+  :root[data-theme="auto"] .graph-node,
+  :root[data-theme="auto"] .snapshot-item:hover,
+  :root[data-theme="auto"] .user-input:focus,
+  :root[data-theme="auto"] .input-box:focus,
+  :root[data-theme="auto"] .tool-picker,
+  :root[data-theme="auto"] .account-panel,
+  :root[data-theme="auto"] .account-btn {
+    background: var(--surface);
+    color: var(--text2);
+  }
+  :root[data-theme="auto"] .app-warning {
+    background: #2d2515;
+    border-color: #6b5218;
+    color: #f7d58a;
+  }
+}
 .clarify-card {
   display: flex;
   flex-direction: column;
@@ -1357,6 +1512,11 @@ body {
       <span class="toggle-label">技术知识库</span>
     </button>
 
+    <button class="web-toggle-wrap" id="webToggle" type="button" onclick="toggleWeb()" aria-pressed="false">
+      <div class="toggle-pill"></div>
+      <span class="toggle-label">联网增强</span>
+    </button>
+
     <div class="tools-btn-wrap" id="toolsBtnWrap">
       <button class="tools-btn" id="toolsBtn" type="button" onclick="toggleToolPicker()" aria-label="工具，未选择" aria-expanded="false">
         <span>🔧</span>
@@ -1388,6 +1548,11 @@ body {
         </div>
       </div>
     </div>
+
+    <button class="theme-toggle" id="themeToggle" type="button" onclick="cycleThemeMode()" aria-label="主题：自动">
+      <span class="theme-icon" id="themeIcon">◐</span>
+      <span id="themeLabel">自动</span>
+    </button>
 
     <div class="controls-right" id="modeHint">直接对话模式</div>
     <div class="runtime-status" id="runtimeStatus">状态加载中</div>
@@ -1443,6 +1608,7 @@ body {
 //  State
 // ══════════════════════════════════════════
 let ragOn = false;
+let webOn = false;
 let selectedTools = [];   // names of checked tools
 let availableTools = [];  // [{name, desc}]
 let sessions = JSON.parse(localStorage.getItem('ai_sessions') || '[]');
@@ -1455,10 +1621,46 @@ let chatAbortCtrl = null;
 let currentUserId = localStorage.getItem('agi_user_id') || 'default_user';
 let authToken = localStorage.getItem('agi_auth_token') || '';
 let authUsername = localStorage.getItem('agi_auth_username') || '';
+let themeMode = localStorage.getItem('agi_theme_mode') || 'auto';
 const intentChoiceStore = {};
 const codeBlockStore = {};
 const isFileMode = window.location.protocol === 'file:';
 const appOrigin = isFileMode ? 'http://127.0.0.1:8080' : '';
+applyThemeMode();
+
+function normalizeThemeMode(value) {
+  return ['auto', 'light', 'dark'].includes(value) ? value : 'auto';
+}
+
+function applyThemeMode() {
+  themeMode = normalizeThemeMode(themeMode);
+  document.documentElement.setAttribute('data-theme', themeMode);
+  localStorage.setItem('agi_theme_mode', themeMode);
+  updateThemeButton();
+}
+
+function cycleThemeMode() {
+  const order = ['auto', 'light', 'dark'];
+  const current = order.indexOf(normalizeThemeMode(themeMode));
+  themeMode = order[(current + 1) % order.length];
+  applyThemeMode();
+}
+
+function updateThemeButton() {
+  const button = document.getElementById('themeToggle');
+  const icon = document.getElementById('themeIcon');
+  const label = document.getElementById('themeLabel');
+  if (!button || !icon || !label) return;
+  const meta = {
+    auto: ['◐', '自动', '主题：自动，跟随系统'],
+    light: ['☼', '浅色', '主题：浅色'],
+    dark: ['☾', '深色', '主题：深色'],
+  }[normalizeThemeMode(themeMode)];
+  icon.textContent = meta[0];
+  label.textContent = meta[1];
+  button.setAttribute('aria-label', meta[2]);
+  button.title = `${meta[2]}；点击切换`;
+}
 
 function apiUrl(path) {
   return isFileMode ? appOrigin + path : path;
@@ -1944,6 +2146,7 @@ async function resumeSnapshot(taskId) {
     const body = {
       instruction,
       use_rag: ragOn,
+      use_web: webOn,
       selected_tools: selectedTools,
       explicit: true,
       user_id: currentUserId
@@ -1973,6 +2176,12 @@ async function resumeSnapshot(taskId) {
 // ══════════════════════════════════════════
 function toggleRAG() {
   ragOn = !ragOn;
+  if (ragOn && webOn) {
+    webOn = false;
+    const webToggle = document.getElementById('webToggle');
+    webToggle.classList.remove('on');
+    webToggle.setAttribute('aria-pressed', 'false');
+  }
   if (ragOn && selectedTools.length > 0) {
     selectedTools = [];
     document.querySelectorAll('#pickerItems input:checked').forEach(input => { input.checked = false; });
@@ -1981,6 +2190,25 @@ function toggleRAG() {
   const toggle = document.getElementById('ragToggle');
   toggle.classList.toggle('on', ragOn);
   toggle.setAttribute('aria-pressed', ragOn ? 'true' : 'false');
+  updateModeHint();
+}
+
+function toggleWeb() {
+  webOn = !webOn;
+  if (webOn && ragOn) {
+    ragOn = false;
+    const ragToggle = document.getElementById('ragToggle');
+    ragToggle.classList.remove('on');
+    ragToggle.setAttribute('aria-pressed', 'false');
+  }
+  if (webOn && selectedTools.length > 0) {
+    selectedTools = [];
+    document.querySelectorAll('#pickerItems input:checked').forEach(input => { input.checked = false; });
+    syncToolButton();
+  }
+  const toggle = document.getElementById('webToggle');
+  toggle.classList.toggle('on', webOn);
+  toggle.setAttribute('aria-pressed', webOn ? 'true' : 'false');
   updateModeHint();
 }
 
@@ -2206,6 +2434,12 @@ function onToolCheck() {
     ragToggle.classList.remove('on');
     ragToggle.setAttribute('aria-pressed', 'false');
   }
+  if (selectedTools.length > 0 && webOn) {
+    webOn = false;
+    const webToggle = document.getElementById('webToggle');
+    webToggle.classList.remove('on');
+    webToggle.setAttribute('aria-pressed', 'false');
+  }
   syncToolButton();
   updateModeHint();
 }
@@ -2252,6 +2486,9 @@ function updateModeHint() {
   } else if (ragOn) {
     el.textContent = '知识库增强模式';
     el.style.color = 'var(--green)';
+  } else if (webOn) {
+    el.textContent = '联网增强模式';
+    el.style.color = 'var(--primary)';
   } else {
     el.textContent = '直接对话模式';
     el.style.color = 'var(--text3)';
@@ -2445,10 +2682,10 @@ function buildReply(data) {
   if (showTrace) {
     const badgeClass = mode === 'rag'
       ? ragGate.badgeClass
-      : ({ react:'badge-react', tool:'badge-tool', memory:'badge-memory', subagents:'badge-react' }[mode] || '');
+      : ({ react:'badge-react', tool:'badge-tool', web:'badge-tool', memory:'badge-memory', subagents:'badge-react' }[mode] || '');
     const badgeText  = mode === 'rag'
       ? ragGate.badgeText
-      : ({ react:'ReAct 推理', tool:'工具调用', memory:'记忆增强', subagents:'子 Agent' }[mode] || mode);
+      : ({ react:'ReAct 推理', tool:'工具调用', web:'联网增强', memory:'记忆增强', subagents:'子 Agent' }[mode] || mode);
     const sectionLabel = mode === 'rag' && !hasSteps && !hasTool ? ragGate.sectionLabel : '思考过程';
     const thinkId    = 'think_' + Date.now();
 
@@ -2550,6 +2787,7 @@ function chooseIntent(choiceId, idx) {
   delete intentChoiceStore[choiceId];
   sendChatMessage(stored.query, {
     use_rag: Boolean(candidate.use_rag || candidate.intent === 'rag_query'),
+    use_web: Boolean(candidate.use_web || candidate.intent === 'web_search'),
     selected_tools: Array.isArray(candidate.selected_tools) ? candidate.selected_tools : [],
     explicit: true,
     intent_override: candidate.intent || 'chat',
@@ -2563,10 +2801,13 @@ function chooseCustomIntent(choiceId) {
   const input = document.getElementById(choiceId + '_custom');
   const note = (input?.value || '').trim();
   if (!note) return;
+  const wantsWeb = /联网|搜索|网页|查最新|最新|新闻|实时/i.test(note);
+  const wantsRag = /知识库|文档|资料|检索|rag/i.test(note);
   markIntentChoiceResolved(choiceId);
   delete intentChoiceStore[choiceId];
   sendChatMessage(stored.query, {
-    use_rag: /知识库|文档|资料|检索|rag/i.test(note),
+    use_rag: wantsRag && !wantsWeb,
+    use_web: wantsWeb,
     selected_tools: [],
     explicit: true,
     intent_override: 'custom',
@@ -2589,6 +2830,9 @@ function ragEvidenceState(diagnostics) {
   const decision = gate.decision || '';
   const routes = Array.isArray(diagnostics?.active_routes) ? diagnostics.active_routes : [];
   const hasKg = routes.includes('kg') || Number(diagnostics?.kg_result_hits || 0) > 0;
+  if (diagnostics?.fallback_to_chat || decision === 'fallback') {
+    return { decision: 'fallback', badgeClass: 'badge-rag-partial', badgeText: '通用回答', sectionLabel: '知识库未命中' };
+  }
   if (decision === 'block') {
     return { decision, badgeClass: 'badge-rag-block', badgeText: '证据不足', sectionLabel: '接近资料' };
   }
@@ -2814,12 +3058,13 @@ async function streamChat(body, typingRow, signal) {
     const sourcesHtml = streamedSources || '';
     const answer = streamedAnswer || fallback;
     stageEl.classList.add('streaming-answer');
+    const answerHtml = streamedAnswer ? renderAnswerHtml(streamedAnswer) : escHtml(answer || '处理中…');
     if (!streamedAnswer && !sourcesHtml) {
-      stageEl.innerHTML = `<div class="answer-text">${escHtml(answer || '处理中…')}</div>`;
+      stageEl.innerHTML = `<div class="answer-text">${answerHtml}</div>`;
       return;
     }
     const eventsHtml = buildStreamEventHtml(streamedEvents);
-    stageEl.innerHTML = eventsHtml + sourcesHtml + `<div class="answer-text">${escHtml(answer || '')}</div>`;
+    stageEl.innerHTML = eventsHtml + sourcesHtml + `<div class="answer-text">${answerHtml}</div>`;
   };
 
   const pushStreamEvent = (type, label, payload = {}) => {
@@ -2853,7 +3098,7 @@ async function streamChat(body, typingRow, signal) {
       if (event === 'rag_diagnostics') streamedDiagnostics = payload || {};
       const ragGate = event === 'rag_diagnostics' ? ragEvidenceState(payload || {}) : null;
       const labels = {
-        route: payload.mode === 'rag' ? '知识库检索' : `模式 ${payload.mode || ''}`,
+        route: payload.mode === 'rag' ? '知识库检索' : (payload.mode === 'web' ? '联网增强' : `模式 ${payload.mode || ''}`),
         tool_call: `工具完成`,
         rag_result: `检索 ${(payload.search_results || []).length} 条`,
         rag_diagnostics: ragGate && ragGate.decision ? ragGate.badgeText : (payload.fallback ? `降级 ${payload.fallback}` : '检索正常'),
@@ -2929,8 +3174,9 @@ async function send() {
   input.value = ''; autoResize(input);
   await sendChatMessage(msg, {
     use_rag: ragOn,
+    use_web: webOn,
     selected_tools: selectedTools,
-    explicit: ragOn || selectedTools.length > 0
+    explicit: ragOn || webOn || selectedTools.length > 0
   }, true);
 }
 
@@ -2947,9 +3193,10 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
   setLoadingState(true);
   const activeTools = Array.isArray(overrides.selected_tools) ? overrides.selected_tools : selectedTools;
   const activeRag = Boolean(overrides.use_rag);
+  const activeWeb = Boolean(overrides.use_web);
   const stageText = activeTools.length > 0
     ? '正在执行工具并整理结果…'
-    : (activeRag ? '正在检索知识库并组织回答…' : '正在组织回答…');
+    : (activeRag ? '正在检索知识库并组织回答…' : (activeWeb ? '正在联网搜索并组织回答…' : '正在组织回答…'));
   const typingRow = appendBubble('ai', `<div class="typing-wrap"><div class="typing"><span></span><span></span><span></span></div><div class="typing-stage">${escHtml(stageText)}</div></div>`, true);
 
   try {
@@ -2957,6 +3204,7 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
     const body = {
       message: msg,
       use_rag: activeRag,
+      use_web: activeWeb,
       selected_tools: activeTools,
       explicit: Boolean(overrides.explicit),
       user_id: currentUserId,
@@ -3030,6 +3278,7 @@ function renderAppWarning() {
 }
 
 renderAppWarning();
+updateThemeButton();
 initHiddenPanels();
 document.getElementById('userIdInput').value = currentUserId;
 document.getElementById('authUsername').value = authUsername;

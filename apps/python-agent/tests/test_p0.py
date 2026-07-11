@@ -30,7 +30,7 @@ from internal.rag import Engine, TextSplitter
 from internal.rag.learning_import import build_learning_chunks, import_learning_chunks
 from internal.rag.meta_tags import classify_meta_tags, score_meta_tag_match
 from internal.runtime.runtime import RuntimeState
-from internal.tools.tools import ToolExecutor, default_tools, exec_command_tool
+from internal.tools.tools import ToolExecutor, ToolResult, default_tools, exec_command_tool
 
 
 def build_learning_chunks_from_text_for_test(text: str):
@@ -1573,6 +1573,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("buildStreamEventHtml", html)
         self.assertIn("let streamedEvents = []", html)
         self.assertIn("renderStreamingState", html)
+        self.assertIn("renderAnswerHtml(streamedAnswer)", html)
         self.assertIn("stream-event", html)
         self.assertIn(
             "['route', 'tool_call', 'rag_result', 'rag_diagnostics'].includes(event)",
@@ -1596,6 +1597,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("event === 'rag_diagnostics'", html)
         self.assertIn("metadata.evidence_shape", html)
         self.assertIn("直接命中", html)
+        self.assertIn("fallback_to_chat", html)
+        self.assertIn("badgeText: '通用回答'", html)
 
     def test_frontend_renders_selective_intent_clarification(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -1607,7 +1610,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("candidate.intent === 'rag_query'", html)
         self.assertIn("intent_override: candidate.intent || 'chat'", html)
         self.assertIn("intent_override_note", html)
-        self.assertIn("explicit: ragOn || selectedTools.length > 0", html)
+        self.assertIn("explicit: ragOn || webOn || selectedTools.length > 0", html)
         self.assertIn("class=\"clarify-option\"", html)
 
     def test_frontend_renders_markdown_code_blocks_with_line_numbers(self):
@@ -1623,6 +1626,28 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("class=\"code-card\"", html)
         self.assertIn("class=\"line-number\"", html)
         self.assertIn("renderAnswerHtml(cleanAnswer)", html)
+
+    def test_frontend_supports_auto_light_dark_theme_modes(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn(":root[data-theme=\"dark\"]", html)
+        self.assertIn(":root[data-theme=\"auto\"]", html)
+        self.assertIn("prefers-color-scheme: dark", html)
+        self.assertIn("id=\"themeToggle\"", html)
+        self.assertIn("function cycleThemeMode", html)
+        self.assertIn("localStorage.setItem('agi_theme_mode'", html)
+        self.assertIn("--code-bg:", html)
+
+    def test_frontend_supports_web_enhancement_toggle(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("id=\"webToggle\"", html)
+        self.assertIn("let webOn = false", html)
+        self.assertIn("function toggleWeb", html)
+        self.assertIn("use_web: webOn", html)
+        self.assertIn("联网增强模式", html)
 
     def test_intent_router_clarifies_only_ambiguous_learning_requests(self):
         result = classify_intent("Docker 和 K8s 怎么学？", rag_loaded=True)
@@ -1766,14 +1791,69 @@ class P0BaselineTests(unittest.TestCase):
         agent.rag = SimpleNamespace(loaded=True)
         agent.rag_retrieve = lambda query, top_k=5: ([], "")
 
-        answer = agent._learning_rag_fallback_if_needed(
+        answer = agent._rag_fallback_if_needed(
             "上下文未提供学习 Docker 和 Kubernetes 的具体方法或资源。",
             "Docker 和 K8s 怎么学？",
             [SimpleNamespace(role="user", content="Docker 和 K8s 怎么学？")],
         )
 
-        self.assertIn("知识库没有命中足够完整", answer)
         self.assertIn("先 Docker 后 K8s", answer)
+
+    def test_rag_non_learning_query_falls_back_to_general_chat_when_context_is_insufficient(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._chat_response = lambda mem_prefix, hist_msgs: "通用模型答案：可以直接解释这个问题。"
+
+        answer = agent._rag_fallback_if_needed(
+            "知识库中没有找到足够直接的依据。",
+            "什么是 TCP 三次握手？",
+            [SimpleNamespace(role="user", content="什么是 TCP 三次握手？")],
+        )
+
+        self.assertEqual(answer, "通用模型答案：可以直接解释这个问题。")
+
+    def test_rag_fallback_clears_irrelevant_sources(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._chat_response = lambda mem_prefix, hist_msgs: "通用模型答案：可以直接解释这个问题。"
+        resp = SimpleNamespace(
+            answer="知识库中没有找到足够直接的依据。",
+            search_results=[{"title": "unrelated"}],
+            rag_diagnostics={"answer_gate": {"decision": "block", "reasons": ["low_overlap"]}},
+        )
+
+        agent._apply_rag_fallback(
+            resp,
+            "什么是 TCP 三次握手？",
+            [SimpleNamespace(role="user", content="什么是 TCP 三次握手？")],
+        )
+
+        self.assertEqual(resp.answer, "通用模型答案：可以直接解释这个问题。")
+        self.assertEqual(resp.search_results, [])
+        self.assertTrue(resp.rag_diagnostics["fallback_to_chat"])
+        self.assertEqual(resp.rag_diagnostics["answer_gate"]["decision"], "fallback")
+
+    def test_web_enhanced_chat_uses_search_result_as_model_context(self):
+        calls = []
+
+        class FakeExecutor:
+            def call_structured(self, tool_name, args):
+                calls.append((tool_name, args))
+                return ToolResult(success=True, payload="Tavily 搜索结果：FastAPI\n摘要：FastAPI 最新资料")
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = FakeExecutor()
+        agent._record_tool_trace = lambda tool_name, result: None
+        agent._current_runtime = lambda: None
+        agent._chat_response = lambda mem_prefix, hist_msgs: mem_prefix
+
+        answer, tool_call = agent._chat_with_web_search(
+            "FastAPI 最新版本有什么变化？",
+            [SimpleNamespace(role="user", content="FastAPI 最新版本有什么变化？")],
+        )
+
+        self.assertEqual(calls[0][0], "search_web")
+        self.assertIn("FastAPI 最新版本有什么变化？", calls[0][1]["query"])
+        self.assertIn("Tavily 搜索结果", answer)
+        self.assertTrue(tool_call["success"])
 
     def test_chat_compaction_preserves_code_and_json_answers(self):
         class FakeLLM:
