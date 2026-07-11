@@ -972,6 +972,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "kafka": inf.ready.kafka,
             "neo4j": inf.ready.neo4j,
             "llm": cfg.llm_model,
+            "llm_timeout_s": cfg.llm_timeout_s,
             "embedding": cfg.embedding_model,
             "llm_provider": cfg.llm_provider,
             "embedding_provider": cfg.embedding_provider,

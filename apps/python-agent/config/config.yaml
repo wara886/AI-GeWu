@@ -3,7 +3,7 @@ llm:
   api_key: ""
   model: your-llm-model-name
   temperature: 0.7
-  timeout_s: 60
+  timeout_s: 200
 
 embedding:
   provider: local
@@ -61,7 +61,7 @@ rag:
   neighbor_window: 2
   max_context_chars: 12000
   search_timeout_ms: 12000
-  generation_timeout_ms: 20000
+  generation_timeout_ms: 200000
   generation_fallback_max_chars: 2400
   answer_gate:
     enabled: true

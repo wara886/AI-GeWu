@@ -2005,6 +2005,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('"long_term_count": len(agent.ltm.items)', source)
         self.assertIn('"preferences": agent._profile_preferences()', source)
         self.assertIn('"sandbox": sandbox_status(cfg)', source)
+        self.assertIn('"llm_timeout_s": cfg.llm_timeout_s', source)
+        self.assertIn('"rag_generation_timeout_ms": cfg.rag_generation_timeout_ms', source)
         self.assertIn('@app.get("/api/sandbox/status")', source)
 
     def test_frontend_has_mobile_layout_guardrails(self):
