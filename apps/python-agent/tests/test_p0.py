@@ -2066,6 +2066,20 @@ class P0BaselineTests(unittest.TestCase):
         self.assertNotIn("⚡ 动作", html)
         self.assertNotIn("👁 观察", html)
 
+    def test_frontend_renders_sandbox_artifact_card(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("function sandboxArtifactHtml", html)
+        self.assertIn("function parseSandboxTextResult", html)
+        self.assertIn("payload.kind !== 'sandbox_exec'", html)
+        self.assertIn("沙箱执行", html)
+        self.assertIn("sandbox-card", html)
+        self.assertIn("sandbox-command", html)
+        self.assertIn("sandbox-output-label", html)
+        self.assertIn("执行成功", html)
+        self.assertIn("已拦截", html)
+        self.assertIn("策略提示", html)
+
     def test_frontend_positions_knowledge_base_as_builtin_docs_plus_uploads(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
@@ -5075,6 +5089,11 @@ class P0BaselineTests(unittest.TestCase):
         self.assertTrue(result.success)
         self.assertRegex(result.payload, r"沙箱后端: (local-restricted|docker)")
         self.assertIn("hello", result.payload)
+        self.assertEqual(result.payload_json["kind"], "sandbox_exec")
+        self.assertEqual(result.payload_json["command"], "echo hello")
+        self.assertIn(result.payload_json["backend"], {"local-restricted", "docker"})
+        self.assertEqual(result.payload_json["exit_code"], 0)
+        self.assertIn("hello", result.payload_json["stdout"])
 
     def test_exec_command_blocks_dangerous_command(self):
         executor = ToolExecutor(default_tools())
@@ -5085,6 +5104,9 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(result.error.code, "policy_blocked")
         self.assertIn("命令被拒绝", result.payload)
         self.assertIn("禁止 sudo", result.payload)
+        self.assertEqual(result.payload_json["kind"], "sandbox_exec")
+        self.assertEqual(result.payload_json["risk_level"], "block")
+        self.assertIn("禁止 sudo", result.payload_json["risk_reason"])
 
     def test_exec_command_warn_requires_confirm(self):
         executor = ToolExecutor(default_tools())

@@ -344,6 +344,23 @@ def _format_exec_result(result: ExecResult) -> str:
     return "\n".join(lines)
 
 
+def _exec_result_payload_json(result: ExecResult) -> Dict[str, Any]:
+    return {
+        "kind": "sandbox_exec",
+        "command": result.command,
+        "backend": result.backend,
+        "exit_code": result.exit_code,
+        "duration_ms": result.duration_ms,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "killed": result.killed,
+        "truncated": result.truncated,
+        "risk_level": result.validation.level,
+        "risk_reason": result.validation.reason,
+        "violations": list(result.validation.violations or []),
+    }
+
+
 def exec_command(args: Dict[str, Any], cfg: Optional[Any] = None) -> str:
     return _format_exec_result(exec_command_sandbox(args, cfg))
 
@@ -352,6 +369,7 @@ def exec_command_tool(args: Dict[str, Any], cfg: Optional[Any] = None) -> ToolRe
     started = time.monotonic()
     result = exec_command_sandbox(args, cfg)
     payload = _format_exec_result(result)
+    payload_json = _exec_result_payload_json(result)
     metadata = {
         "tool_name": "exec_command",
         "is_mcp": "false",
@@ -362,6 +380,7 @@ def exec_command_tool(args: Dict[str, Any], cfg: Optional[Any] = None) -> ToolRe
         return ToolResult(
             success=False,
             payload=payload,
+            payload_json=payload_json,
             error=ToolError(code="policy_blocked", message=result.validation.reason or "命令被安全策略拒绝"),
             duration_ms=int((time.monotonic() - started) * 1000),
             metadata=metadata,
@@ -370,6 +389,7 @@ def exec_command_tool(args: Dict[str, Any], cfg: Optional[Any] = None) -> ToolRe
         return ToolResult(
             success=False,
             payload=payload,
+            payload_json=payload_json,
             error=ToolError(code="confirmation_required", message="该命令需要用户确认后才能执行"),
             duration_ms=int((time.monotonic() - started) * 1000),
             metadata=metadata,
@@ -378,6 +398,7 @@ def exec_command_tool(args: Dict[str, Any], cfg: Optional[Any] = None) -> ToolRe
         return ToolResult(
             success=False,
             payload=payload,
+            payload_json=payload_json,
             error=ToolError(code="timeout", message="命令执行超时", retryable=True),
             duration_ms=int((time.monotonic() - started) * 1000),
             metadata=metadata,
@@ -386,6 +407,7 @@ def exec_command_tool(args: Dict[str, Any], cfg: Optional[Any] = None) -> ToolRe
         return ToolResult(
             success=False,
             payload=payload,
+            payload_json=payload_json,
             error=ToolError(code="non_zero_exit", message=f"命令退出码为 {result.exit_code}"),
             duration_ms=int((time.monotonic() - started) * 1000),
             metadata=metadata,
@@ -393,6 +415,7 @@ def exec_command_tool(args: Dict[str, Any], cfg: Optional[Any] = None) -> ToolRe
     return ToolResult(
         success=True,
         payload=payload,
+        payload_json=payload_json,
         duration_ms=int((time.monotonic() - started) * 1000),
         metadata=metadata,
     )

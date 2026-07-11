@@ -949,6 +949,91 @@ body {
   white-space: pre-wrap;
 }
 
+.sandbox-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.sandbox-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border2);
+  background: color-mix(in srgb, var(--primary-l) 54%, var(--surface));
+}
+.sandbox-title {
+  color: var(--text);
+  font-weight: 750;
+}
+.sandbox-status {
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+.sandbox-status.ok {
+  background: var(--green-l);
+  color: var(--green);
+}
+.sandbox-status.fail {
+  background: var(--red-l);
+  color: var(--red);
+}
+.sandbox-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 8px 10px 0;
+}
+.sandbox-chip {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 7px;
+  color: var(--text2);
+  background: var(--surface2);
+  font-size: 10px;
+  font-weight: 700;
+}
+.sandbox-command {
+  margin: 8px 10px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--inline-code-bg);
+  color: var(--inline-code-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre;
+}
+.sandbox-output {
+  margin: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sandbox-output-label {
+  color: var(--text3);
+  font-size: 10px;
+  font-weight: 750;
+}
+.sandbox-output pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  border: 1px solid var(--code-border);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
 /* RAG sources */
 .rag-sources { display: flex; flex-direction: column; gap: 6px; }
 .rag-chunk {
@@ -2961,8 +3046,16 @@ function processRowsFromData(data) {
     const name = String(toolCall.tool_name || '');
     const isSandbox = /exec|python|shell|sandbox|command/i.test(name);
     const params = toolCall.params ? JSON.stringify(toolCall.params, null, 2) : '';
-    rows.push(processStepHtml(isSandbox ? 'sandbox' : 'action', toolNameLabel(name), params ? `参数：${params}` : '已调用工具'));
-    if (toolCall.tool_result) {
+    const sandboxHtml = isSandbox ? sandboxArtifactHtml(toolCall) : '';
+    if (sandboxHtml) {
+      rows.push(`<div class="step-row">
+        <span class="step-type step-sandbox">沙箱</span>
+        <div class="step-content">${sandboxHtml}</div>
+      </div>`);
+    } else {
+      rows.push(processStepHtml(isSandbox ? 'sandbox' : 'action', toolNameLabel(name), params ? `参数：${params}` : '已调用工具'));
+    }
+    if (toolCall.tool_result && !sandboxHtml) {
       rows.push(processStepHtml('observation', '工具结果', String(toolCall.tool_result).slice(0, 1200)));
     }
   }
@@ -3025,6 +3118,68 @@ function processPanelMeta(data) {
   if (mode === 'subagents') return { label: '协作过程', badgeText: '多智能体', badgeClass: 'badge-react' };
   if (mode === 'memory') return { label: '记忆处理', badgeText: '记忆', badgeClass: 'badge-memory' };
   return { label: 'AI-Saber 助手', badgeText: '处理过程', badgeClass: 'badge-react' };
+}
+
+function sandboxArtifactHtml(toolCall = {}) {
+  if (toolCall.tool_name !== 'exec_command') return '';
+  const payload = toolCall.payload_json && typeof toolCall.payload_json === 'object'
+    ? toolCall.payload_json
+    : parseSandboxTextResult(toolCall.tool_result || '');
+  if (!payload || payload.kind !== 'sandbox_exec') return '';
+  const exitCode = Number(payload.exit_code);
+  const ok = Boolean(toolCall.success) && exitCode === 0;
+  const statusText = ok ? '执行成功' : (payload.risk_level === 'block' ? '已拦截' : '执行失败');
+  const chips = [
+    payload.backend ? `后端 ${payload.backend}` : '',
+    Number.isFinite(exitCode) ? `退出码 ${exitCode}` : '',
+    payload.duration_ms !== undefined && payload.duration_ms !== null ? `${payload.duration_ms}ms` : '',
+    payload.risk_level ? `风险 ${payload.risk_level}` : '',
+    payload.killed ? '超时终止' : '',
+    payload.truncated ? '输出截断' : '',
+  ].filter(Boolean);
+  const stdout = String(payload.stdout || '').trim();
+  const stderr = String(payload.stderr || '').trim();
+  const violations = Array.isArray(payload.violations) ? payload.violations.join('、') : '';
+  const reason = payload.risk_reason || violations;
+  return `<div class="sandbox-card">
+    <div class="sandbox-card-head">
+      <div class="sandbox-title">沙箱执行</div>
+      <span class="sandbox-status ${ok ? 'ok' : 'fail'}">${escHtml(statusText)}</span>
+    </div>
+    <div class="sandbox-meta">${chips.map(c => `<span class="sandbox-chip">${escHtml(c)}</span>`).join('')}</div>
+    <div class="sandbox-command">${escRawHtml(payload.command || '')}</div>
+    <div class="sandbox-output">
+      ${reason ? `<div><div class="sandbox-output-label">策略提示</div><pre>${escRawHtml(reason)}</pre></div>` : ''}
+      ${stdout ? `<div><div class="sandbox-output-label">stdout</div><pre>${escRawHtml(stdout)}</pre></div>` : ''}
+      ${stderr ? `<div><div class="sandbox-output-label">stderr</div><pre>${escRawHtml(stderr)}</pre></div>` : (!stdout ? '<div class="sandbox-output-label">无输出</div>' : '')}
+    </div>
+  </div>`;
+}
+
+function parseSandboxTextResult(text = '') {
+  const raw = String(text || '');
+  if (!raw) return null;
+  const backend = raw.match(/沙箱后端:\s*([^|\n]+)/)?.[1]?.trim() || '';
+  const exit = raw.match(/退出码:\s*([^|\n]+)/)?.[1]?.trim();
+  const duration = raw.match(/耗时:\s*(\d+)ms/)?.[1];
+  const command = raw.match(/命令:\s*([^\n]+)/)?.[1]?.trim() || '';
+  if (!backend && !command && exit === undefined) return null;
+  const stdout = raw.match(/stdout\s*```([\s\S]*?)```/)?.[1]?.trim() || '';
+  const stderr = raw.match(/stderr\s*```([\s\S]*?)```/)?.[1]?.trim() || '';
+  return {
+    kind: 'sandbox_exec',
+    backend,
+    exit_code: exit === undefined ? null : Number(exit),
+    duration_ms: duration === undefined ? null : Number(duration),
+    command,
+    stdout,
+    stderr,
+    risk_level: raw.includes('命令被拒绝') ? 'block' : '',
+    risk_reason: raw.match(/原因：([^\n]+)/)?.[1] || '',
+    killed: raw.includes('强制终止'),
+    truncated: raw.includes('输出过长已被截断'),
+    violations: [],
+  };
 }
 
 async function copyCodeBlock(id, button) {
