@@ -2363,7 +2363,12 @@ class Engine:
                 return 2.6
         if (
             "fastapi" in q
-            and ("依赖注入" in compact_q or "dependency injection" in q or "依赖" in compact_q)
+            and (
+                "depends" in q
+                or "依赖注入" in compact_q
+                or "dependency injection" in q
+                or "依赖" in compact_q
+            )
             and "depends" in text
             and ("dependency" in text or "依赖" in text)
         ):

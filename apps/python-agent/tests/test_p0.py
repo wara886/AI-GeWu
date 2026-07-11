@@ -1306,6 +1306,40 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("docker buildx create", answer)
         self.assertEqual(engine.diagnostics()["answer_gate"]["decision"], "allow")
 
+    def test_answer_gate_allows_fastapi_depends_direct_evidence(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_answer_gate_enabled=True,
+            rag_answer_gate_top_k=3,
+            rag_answer_gate_confidence_threshold=0.22,
+            rag_answer_gate_min_term_coverage=0.12,
+            rag_answer_gate_metadata_min=3.0,
+            rag_answer_gate_direct_min=2.0,
+        )
+        row = {
+            "content": (
+                "FastAPI declares dependencies with `Depends`. A dependency can be a function "
+                "or callable, and a path operation can request it as a parameter.\n\n"
+                "```python\nfrom fastapi import Depends, FastAPI\n"
+                "def read_items(db = Depends(get_db)):\n    return db\n```"
+            ),
+            "title": "FastAPI dependency injection uses Depends",
+            "source_path": "docs/fastapi/dependencies.md",
+            "domain": "python-api",
+            "metadata_score": 7.2,
+            "score": 5.0,
+        }
+
+        gate = engine._evaluate_answer_evidence(
+            "FastAPI Depends 是什么？给一个简短示例",
+            [row],
+            row["content"],
+        )
+
+        self.assertEqual(gate["decision"], "allow")
+        self.assertIn("direct_evidence", gate["reasons"])
+        self.assertTrue(gate["has_example_evidence"])
+
     def test_answer_gate_marks_mixed_out_of_scope_question_as_partial(self):
         engine = Engine.__new__(Engine)
         engine.cfg = SimpleNamespace(
@@ -1845,6 +1879,31 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(resp.search_results, [])
         self.assertTrue(resp.rag_diagnostics["fallback_to_chat"])
         self.assertEqual(resp.rag_diagnostics["answer_gate"]["decision"], "fallback")
+
+    def test_rag_fallback_keeps_relevant_sources_for_user_trust(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._chat_response = lambda mem_prefix, hist_msgs: "通用模型答案：Depends 是依赖注入。"
+        resp = SimpleNamespace(
+            answer="上下文未提供具体示例。",
+            search_results=[{"title": "FastAPI dependency injection uses Depends"}],
+            rag_diagnostics={
+                "result_count": 8,
+                "answer_gate": {
+                    "decision": "block",
+                    "reasons": ["missing_example_evidence"],
+                    "matched_terms": ["fastapi", "depends"],
+                },
+            },
+        )
+
+        agent._apply_rag_fallback(
+            resp,
+            "FastAPI Depends 是什么？给一个简短示例",
+            [SimpleNamespace(role="user", content="FastAPI Depends 是什么？给一个简短示例")],
+        )
+
+        self.assertEqual(resp.search_results, [{"title": "FastAPI dependency injection uses Depends"}])
+        self.assertTrue(resp.rag_diagnostics["fallback_to_chat"])
 
     def test_web_enhanced_chat_uses_search_result_as_model_context(self):
         calls = []

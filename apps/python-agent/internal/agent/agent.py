@@ -849,7 +849,27 @@ class UnifiedAgent:
                 "reasons": list(diagnostics["answer_gate"].get("reasons") or []) + ["fallback_to_general_model"],
             }
         resp.rag_diagnostics = diagnostics
-        resp.search_results = []
+        if not self._should_keep_fallback_sources(diagnostics):
+            resp.search_results = []
+
+    def _should_keep_fallback_sources(self, diagnostics: Dict[str, Any]) -> bool:
+        try:
+            result_count = int(diagnostics.get("result_count") or 0)
+        except (TypeError, ValueError):
+            result_count = 0
+        gate = diagnostics.get("answer_gate") if isinstance(diagnostics.get("answer_gate"), dict) else {}
+        matched_terms = gate.get("matched_terms") or []
+        reasons = set(gate.get("reasons") or [])
+        if result_count <= 0 or not matched_terms:
+            return False
+        irrelevant_reasons = {
+            "unsupported_intent",
+            "unsupported_intent_preflight",
+            "low_overlap",
+            "empty_context",
+            "no_direct_evidence",
+        }
+        return not bool(reasons & irrelevant_reasons)
 
     def _chat_with_web_search(self, query: str, hist_msgs: List[Message]) -> tuple[str, Optional[Dict[str, Any]]]:
         structured = self.tool_executor.call_structured("search_web", {"query": query, "max_results": "4"})
