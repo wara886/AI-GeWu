@@ -1531,7 +1531,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("r.source_path", html)
         self.assertIn("r.source_url", html)
         self.assertIn("rag-chip", html)
-        self.assertIn("normalizedRagSources(data.search_results, 5)", html)
+        self.assertIn("normalizedRagSources(sources, 5)", html)
+        self.assertIn("normalizedRagSources(rows, 5)", html)
         self.assertIn("function ragSourceCardHtml", html)
 
     def test_frontend_accepts_wrapped_tools_response(self):
@@ -1579,6 +1580,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("let streamedEvents = []", html)
         self.assertIn("renderStreamingState", html)
         self.assertIn("renderAnswerHtml(streamedAnswer)", html)
+        self.assertIn("!streamedAnswer && !sourcesHtml && !streamedEvents.length", html)
         self.assertIn("stream-event", html)
         self.assertIn(
             "['route', 'tool_call', 'rag_result', 'rag_diagnostics'].includes(event)",
@@ -1597,13 +1599,15 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("badgeText: '证据不足'", html)
         self.assertIn("diagnostics?.kg_result_hits", html)
         self.assertIn("badgeText: 'GraphRAG'", html)
-        self.assertIn("data.rag_diagnostics || data.diagnostics || {}", html)
+        self.assertIn("data?.rag_diagnostics || data?.diagnostics || {}", html)
         self.assertIn("let streamedDiagnostics = {}", html)
         self.assertIn("event === 'rag_diagnostics'", html)
         self.assertIn("metadata.evidence_shape", html)
         self.assertIn("直接命中", html)
         self.assertIn("fallback_to_chat", html)
         self.assertIn("badgeText: '通用回答'", html)
+        self.assertIn("processRowsFromData(data)", html)
+        self.assertIn("retrievalTitleText(diagnostics, sources.length)", html)
 
     def test_frontend_renders_selective_intent_clarification(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -1631,6 +1635,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("class=\"code-card\"", html)
         self.assertIn("class=\"line-number\"", html)
         self.assertIn("renderAnswerHtml(cleanAnswer)", html)
+        self.assertIn("md-heading", html)
+        self.assertIn("source.replace(/^#{1,4}\\s+/", html)
         self.assertIn("String.fromCharCode(0xe000 + placeholders.length)", html)
         self.assertNotIn("@@CODE_TOKEN_", html)
 
@@ -1639,8 +1645,10 @@ class P0BaselineTests(unittest.TestCase):
             html = handle.read()
 
         self.assertIn(":root[data-theme=\"dark\"]", html)
-        self.assertIn(":root[data-theme=\"auto\"]", html)
         self.assertIn("prefers-color-scheme: dark", html)
+        self.assertIn("function resolvedThemeMode", html)
+        self.assertIn("data-theme-mode", html)
+        self.assertIn("自动·${resolved === 'dark' ? '深色' : '浅色'}", html)
         self.assertIn("id=\"themeToggle\"", html)
         self.assertIn("function cycleThemeMode", html)
         self.assertIn("localStorage.setItem('agi_theme_mode'", html)
@@ -1891,7 +1899,11 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("chatAbortCtrl.abort()", html)
         self.assertIn("/api/chat/cancel?user_id=", html)
         self.assertIn("headers: authHeaders()", html)
-        self.assertIn("btn.textContent = '■'", html)
+        self.assertIn("send-icon-stop", html)
+        self.assertIn("停止生成", html)
+        self.assertIn("send-icon-arrow", html)
+        self.assertIn("viewBox=\"0 0 24 24\"", html)
+        self.assertIn('d="M12 19V5"', html)
         self.assertIn(".send-btn.stop", html)
         self.assertIn("background: var(--text)", html)
 
@@ -1908,11 +1920,14 @@ class P0BaselineTests(unittest.TestCase):
     def test_frontend_status_is_user_facing(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
-        self.assertIn("知识库可用", html)
+        self.assertIn("status-pill", html)
+        self.assertIn("statusPillHtml", html)
+        self.assertIn("知识库：${retrievalOk ? '可用' : '受限'}", html)
         self.assertIn("上传文件优先", html)
-        self.assertIn("图谱可用", html)
-        self.assertIn("shortStatusLabel", html)
-        self.assertIn("mobile-hide", html)
+        self.assertIn("图谱：${graphOk ? '可用' : '关闭'}", html)
+        self.assertIn("审计：${auditOk ? 'Kafka' : '本地日志'}", html)
+        self.assertIn("aria-label", html)
+        self.assertNotIn("shortStatusLabel", html)
         self.assertNotIn("rewrite on", html)
         self.assertNotIn("metadata boost", html)
 
@@ -1957,8 +1972,12 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('id="toolPicker" aria-hidden="true" inert', html)
         self.assertIn('id="mcpForm" aria-hidden="true" inert', html)
         self.assertIn('id="accountPanel" aria-hidden="true" inert', html)
+        self.assertIn('id="kbPanel" aria-hidden="false"', html)
+        self.assertIn('id="libraryPanel" aria-hidden="false"', html)
         self.assertIn('id="sessionList" aria-hidden="true" inert', html)
         self.assertIn('id="snapshotList" aria-hidden="true" inert', html)
+        self.assertIn(".blackhole.sidebar-fold.open", html)
+        self.assertIn("display: block !important", html)
         self.assertIn("function setPanelOpen", html)
         self.assertIn("function toggleSidebarFold", html)
 
@@ -1972,11 +1991,34 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("function toolDisplayDescription", html)
         self.assertIn("在沙箱里执行安全命令", html)
 
+    def test_frontend_uses_unified_process_panel(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("function buildProcessPanelHtml", html)
+        self.assertIn("function processRowsFromData", html)
+        self.assertIn("function streamProcessEvent", html)
+        self.assertIn("思考 / 动作 / 观察 / 沙箱 / 检索", html)
+        self.assertIn("AI-Saber 助手", html)
+        self.assertIn("step-sandbox", html)
+        self.assertIn("step-retrieval", html)
+        self.assertIn("工具结果", html)
+        self.assertIn("知识库未命中", html)
+        self.assertNotIn("💭 思考", html)
+        self.assertNotIn("⚡ 动作", html)
+        self.assertNotIn("👁 观察", html)
+
     def test_frontend_positions_knowledge_base_as_builtin_docs_plus_uploads(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
         self.assertIn("内置技术文档和你的上传文件", html)
+        self.assertIn("个人资料", html)
+        self.assertIn("kbToggle", html)
+        self.assertIn("libraryToggle", html)
         self.assertIn("暂无上传文件；内置技术文档仍可检索", html)
+        self.assertIn("内置技术资料，已用于知识库检索", html)
+        self.assertIn("已检索", html)
+        self.assertIn("重新生成检索索引", html)
+        self.assertIn("检索索引已更新", html)
         self.assertIn('id="accountBtn" onclick="toggleAccountPanel()">免登录</button>', html)
         self.assertIn("btn.textContent = authToken ? (authUsername || '已登录') : '免登录'", html)
 
@@ -2014,24 +2056,31 @@ class P0BaselineTests(unittest.TestCase):
     def test_frontend_exposes_task_snapshots(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
-        self.assertIn("任务快照", html)
+        self.assertIn("最近任务", html)
+        self.assertIn("暂无可继续任务", html)
+        self.assertIn("function snapshotStatusText", html)
+        self.assertIn("function replayStepText", html)
+        self.assertIn("function snapshotTitleText", html)
+        self.assertIn("原始请求:", html)
         self.assertIn("snapshotList", html)
         self.assertIn("loadSnapshots()", html)
         self.assertIn("/api/snapshots?limit=5", html)
         self.assertIn("task-note", html)
-        self.assertIn("task-status", html)
+        self.assertIn("snapshot-status", html)
         self.assertIn("replaySnapshot", html)
         self.assertIn("resumeSnapshot", html)
         self.assertIn("userFacingAnswer", html)
         self.assertNotIn("<strong>任务</strong>", html)
         self.assertNotIn("graph ${nodes.length}/${edges.length}", html)
+        self.assertNotIn("<strong>回放</strong>", html)
         self.assertIn("replaySnapshot", html)
         self.assertIn("/api/snapshots/${encodeURIComponent(taskId)}/replay", html)
         self.assertIn("replay-lines", html)
         self.assertIn("resumeSnapshot", html)
         self.assertIn("/api/snapshots/${encodeURIComponent(taskId)}/resume", html)
         self.assertIn("resume-btn", html)
-        self.assertIn("subagents:'子 Agent'", html)
+        self.assertIn("mode === 'subagents'", html)
+        self.assertIn("badgeText: '多智能体'", html)
 
     def test_client_smoke_script_covers_real_demo_paths(self):
         path = os.path.join(FINAL_ROOT, "scripts", "client_smoke.py")

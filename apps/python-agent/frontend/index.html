@@ -75,42 +75,6 @@
   --inline-code-text: #e6e8ee;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root[data-theme="auto"] {
-    color-scheme: dark;
-    --bg:        #0f1117;
-    --sidebar:   #151821;
-    --card:      #181b25;
-    --surface:   #1f2430;
-    --surface2:  #151923;
-    --border:    #2a3040;
-    --border2:   #222838;
-    --text:      #e6e8ee;
-    --text2:     #b5bbc8;
-    --text3:     #7f8797;
-    --primary:   #8b8cff;
-    --primary-l: #28264a;
-    --green:     #34d399;
-    --green-l:   #14362d;
-    --amber:     #fbbf24;
-    --amber-l:   #3b2f14;
-    --red:       #f87171;
-    --red-l:     #3f1d25;
-    --shadow:    rgba(0, 0, 0, .36);
-    --code-bg:   #0f172a;
-    --code-head: #111827;
-    --code-border: #263244;
-    --code-text: #e5e7eb;
-    --code-line: #64748b;
-    --code-keyword: #93c5fd;
-    --code-string: #86efac;
-    --code-comment: #94a3b8;
-    --code-number: #fbbf24;
-    --inline-code-bg: #273142;
-    --inline-code-text: #e6e8ee;
-  }
-}
-
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
   background: var(--bg);
@@ -159,13 +123,16 @@ body {
 
 /* Section labels */
 .sec-label {
-  padding: 14px 16px 6px;
-  font-size: 10px;
+  padding: 16px 16px 7px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.8px;
-  color: var(--text3);
-  text-transform: uppercase;
+  letter-spacing: 0;
+  color: var(--text2);
 }
+.kb-label { color: var(--primary); }
+.library-label { color: var(--green); }
+.recent-label { color: var(--amber); }
+.snapshot-label { color: #8b5cf6; }
 .sec-label.foldable {
   display: flex;
   align-items: center;
@@ -181,6 +148,15 @@ body {
 }
 .sec-label.foldable.open::after {
   content: "收起";
+}
+.section-helper {
+  margin: -2px 16px 8px;
+  color: var(--text3);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.section-helper.in-panel {
+  margin: 0 4px 8px;
 }
 
 /* ── 个人知识库 ── */
@@ -210,9 +186,10 @@ body {
 .doc-list { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
 .doc-item {
   display: flex; align-items: center; gap: 8px;
-  padding: 6px 10px;
-  background: var(--bg);
-  border-radius: 8px;
+  padding: 7px 9px;
+  background: color-mix(in srgb, var(--bg) 86%, var(--surface));
+  border-radius: 10px;
+  border: 1px solid transparent;
   font-size: 12px;
   color: var(--text2);
 }
@@ -231,22 +208,32 @@ body {
 .doc-item .doc-del:hover { color: #dc2626; }
 .doc-item.library {
   cursor: pointer;
-  border: 1px solid transparent;
 }
 .doc-item.library:hover {
   border-color: var(--primary);
-  background: #fff;
+  background: var(--surface);
 }
 .doc-actions {
   display: flex;
   gap: 4px;
   flex-shrink: 0;
 }
+.doc-index-status {
+  border: 1px solid color-mix(in srgb, var(--green) 26%, var(--border));
+  background: color-mix(in srgb, var(--green-l) 66%, var(--surface));
+  color: var(--green);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 4px 6px;
+  white-space: nowrap;
+}
 .doc-action {
   border: 1px solid var(--border2);
-  background: #fff;
+  background: var(--surface);
   color: var(--text2);
-  border-radius: 6px;
+  border-radius: 999px;
   cursor: pointer;
   font-size: 11px;
   line-height: 1;
@@ -292,8 +279,12 @@ body {
 .sidebar-fold {
   display: none !important;
 }
-.sidebar-fold.open {
+.recent.sidebar-fold.open,
+.snapshot-list.sidebar-fold.open {
   display: flex !important;
+}
+.blackhole.sidebar-fold.open {
+  display: block !important;
 }
 .recent.sidebar-fold.open {
   max-height: 180px;
@@ -332,21 +323,21 @@ body {
   padding: 0 12px 10px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 110px;
+  gap: 6px;
+  max-height: 136px;
   overflow-y: auto;
   flex-shrink: 0;
 }
 .snapshot-item {
   border: 1px solid var(--border2);
-  border-radius: 8px;
-  padding: 6px 8px;
-  background: var(--bg);
+  border-radius: 10px;
+  padding: 8px 9px;
+  background: color-mix(in srgb, var(--bg) 88%, var(--surface));
   font-size: 11px;
   color: var(--text2);
   cursor: pointer;
 }
-.snapshot-item:hover { border-color: var(--primary); background: #fff; }
+.snapshot-item:hover { border-color: var(--primary); background: var(--surface); }
 .snapshot-title {
   color: var(--text);
   font-weight: 600;
@@ -355,8 +346,15 @@ body {
   white-space: nowrap;
 }
 .snapshot-meta {
+  display: flex;
+  gap: 6px;
+  align-items: center;
   color: var(--text3);
-  margin-top: 2px;
+  margin-top: 4px;
+}
+.snapshot-status {
+  color: var(--primary);
+  font-weight: 700;
 }
 .snapshot-empty {
   font-size: 11px;
@@ -680,8 +678,39 @@ body {
   font-size: 11px;
   color: var(--text3);
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .runtime-status strong { color: var(--text2); font-weight: 600; }
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text2);
+  font-weight: 700;
+}
+.status-pill.ok {
+  border-color: color-mix(in srgb, var(--green) 30%, var(--border));
+  background: color-mix(in srgb, var(--green-l) 58%, var(--surface));
+  color: var(--green);
+}
+.status-pill.warn {
+  border-color: color-mix(in srgb, var(--amber) 35%, var(--border));
+  background: color-mix(in srgb, var(--amber-l) 55%, var(--surface));
+  color: var(--amber);
+}
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
 
 /* ── Messages ── */
 .messages {
@@ -791,6 +820,10 @@ body {
 ════════════════════════════════════ */
 .think-wrap {
   margin-bottom: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface2) 82%, var(--surface));
+  overflow: hidden;
 }
 
 /* Collapsible header */
@@ -800,24 +833,29 @@ body {
   gap: 6px;
   cursor: pointer;
   user-select: none;
-  padding: 5px 0;
+  padding: 8px 10px;
+  min-height: 36px;
+  background: color-mix(in srgb, var(--surface) 84%, var(--primary-l));
 }
 .think-icon {
   font-size: 13px;
   transition: transform .2s;
+  color: var(--text3);
 }
 .think-header.open .think-icon { transform: rotate(90deg); }
 .think-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text3);
-  letter-spacing: .3px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 0;
+  flex: 1;
 }
 .think-badge {
   font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 8px;
-  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 .badge-react  { background: #ede9fe; color: #7c3aed; }
 .badge-tool   { background: var(--amber-l); color: var(--amber); }
@@ -830,12 +868,9 @@ body {
 .think-body {
   display: none;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 6px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 10px;
   background: var(--surface2);
-  border: 1px solid var(--border);
-  border-radius: 10px;
   font-size: 12px;
 }
 .think-body.open { display: flex; }
@@ -845,27 +880,45 @@ body {
   display: flex;
   gap: 8px;
   align-items: flex-start;
-  padding: 4px 0;
-  border-bottom: 1px solid var(--border2);
+  padding: 8px;
+  border: 1px solid var(--border2);
+  border-radius: 9px;
+  background: var(--surface);
 }
-.step-row:last-child { border-bottom: none; }
 .step-type {
   flex-shrink: 0;
   font-size: 10px;
   font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 6px;
-  min-width: 58px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  min-width: 48px;
   text-align: center;
   margin-top: 1px;
+  white-space: nowrap;
 }
 .step-thought     { background: #ede9fe; color: #7c3aed; }
 .step-action      { background: var(--amber-l); color: #92400e; }
 .step-observation { background: var(--green-l); color: #065f46; }
 .step-final       { background: #dbeafe; color: #1d4ed8; }
+.step-sandbox     { background: var(--primary-l); color: var(--primary); }
+.step-retrieval   { background: var(--green-l); color: var(--green); }
+.step-memory      { background: #dbeafe; color: #2563eb; }
+.step-route       { background: var(--surface2); color: var(--text2); border: 1px solid var(--border); }
 
-.step-content { flex: 1; color: var(--text2); line-height: 1.5; word-break: break-all; }
+.step-content { flex: 1; color: var(--text2); line-height: 1.5; word-break: break-word; min-width: 0; }
 .step-params  { margin-top: 3px; font-size: 11px; color: var(--text3); font-family: monospace; }
+.step-title {
+  color: var(--text);
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+.step-meta {
+  color: var(--text3);
+  font-size: 11px;
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 /* Tool call block */
 .tool-call-block {
@@ -1029,6 +1082,11 @@ body {
 .answer-text p:last-child {
   margin-bottom: 0;
 }
+.md-heading {
+  font-weight: 750;
+  color: var(--text);
+  margin-top: 2px;
+}
 .md-list {
   margin: 0 0 10px 18px;
   padding: 0;
@@ -1129,26 +1187,6 @@ body {
   background: #2d2515;
   border-color: #6b5218;
   color: #f7d58a;
-}
-@media (prefers-color-scheme: dark) {
-  :root[data-theme="auto"] .doc-action,
-  :root[data-theme="auto"] .auth-btn,
-  :root[data-theme="auto"] .clarify-option,
-  :root[data-theme="auto"] .graph-node,
-  :root[data-theme="auto"] .snapshot-item:hover,
-  :root[data-theme="auto"] .user-input:focus,
-  :root[data-theme="auto"] .input-box:focus,
-  :root[data-theme="auto"] .tool-picker,
-  :root[data-theme="auto"] .account-panel,
-  :root[data-theme="auto"] .account-btn {
-    background: var(--surface);
-    color: var(--text2);
-  }
-  :root[data-theme="auto"] .app-warning {
-    background: #2d2515;
-    border-color: #6b5218;
-    color: #f7d58a;
-  }
 }
 .clarify-card {
   display: flex;
@@ -1259,11 +1297,8 @@ body {
   width: 44px; height: 44px; flex-shrink: 0;
   background: var(--text);
   border: 1px solid var(--text);
-  border-radius: 14px;
+  border-radius: 999px;
   color: var(--card);
-  font-size: 18px;
-  font-weight: 800;
-  line-height: 1;
   cursor: pointer;
   display: flex; align-items: center; justify-content: center;
   box-shadow: 0 8px 18px var(--shadow);
@@ -1273,9 +1308,44 @@ body {
 .send-btn:active  { transform: scale(.95); }
 .send-btn:disabled { opacity: .4; cursor: default; }
 .send-btn.stop {
-  background: var(--surface);
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--card);
+}
+.send-btn.stop:hover {
+  background: var(--red);
   border-color: var(--red);
-  color: var(--red);
+}
+.send-icon {
+  width: 22px;
+  height: 22px;
+  display: block;
+  flex-shrink: 0;
+}
+.send-icon-arrow,
+.send-icon-stop {
+  stroke: currentColor;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.send-icon-arrow {
+  stroke-width: 2.4;
+}
+.send-icon-stop rect {
+  fill: currentColor;
+  stroke: none;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .input-hint { margin-top: 9px; display: flex; gap: 8px; flex-wrap: wrap; }
@@ -1488,8 +1558,8 @@ body {
   </div>
 
   <!-- 个人知识库 -->
-  <div class="sec-label kb-label">补充资料</div>
-  <div class="blackhole kb-section">
+  <div class="sec-label kb-label foldable open" id="kbToggle" onclick="toggleSidebarFold('kbPanel', 'kbToggle')">个人资料</div>
+  <div class="blackhole kb-section sidebar-fold open" id="kbPanel" aria-hidden="false">
     <button class="upload-zone" id="uploadZone" type="button" onclick="document.getElementById('fileInput').click()">
       <div class="uz-icon">📄</div>
       <div class="uz-text">上传学习资料</div>
@@ -1500,8 +1570,9 @@ body {
     <div class="doc-list" id="docList"></div>
   </div>
 
-  <div class="sec-label library-label">技术文档库</div>
-  <div class="blackhole library-section">
+  <div class="sec-label library-label foldable open" id="libraryToggle" onclick="toggleSidebarFold('libraryPanel', 'libraryToggle')">技术文档库</div>
+  <div class="blackhole library-section sidebar-fold open" id="libraryPanel" aria-hidden="false">
+    <div class="section-helper in-panel">内置技术资料，已用于知识库检索</div>
     <div class="doc-list" id="libraryDocList">
       <div class="doc-empty">暂无文档库记录</div>
     </div>
@@ -1513,9 +1584,9 @@ body {
     <div class="sess-empty">暂无对话记录</div>
   </div>
 
-  <div class="sec-label snapshot-label foldable" id="snapshotToggle" onclick="toggleSidebarFold('snapshotList', 'snapshotToggle')">任务快照</div>
+  <div class="sec-label snapshot-label foldable" id="snapshotToggle" onclick="toggleSidebarFold('snapshotList', 'snapshotToggle')">最近任务</div>
   <div class="snapshot-list sidebar-fold" id="snapshotList" aria-hidden="true" inert>
-    <div class="snapshot-empty">暂无任务快照</div>
+    <div class="snapshot-empty">暂无可继续任务</div>
   </div>
 
   <button class="new-chat-btn" onclick="newSession()">＋ 新建对话</button>
@@ -1610,7 +1681,13 @@ body {
     <div class="input-row">
       <textarea class="input-box" id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行…" rows="1"
         onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
-      <button class="send-btn" id="sendBtn" onclick="handleSendBtn()">↑</button>
+      <button class="send-btn" id="sendBtn" onclick="handleSendBtn()" aria-label="发送消息" title="发送">
+        <svg class="send-icon send-icon-arrow" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 19V5"></path>
+          <path d="M6.5 10.5 12 5l5.5 5.5"></path>
+        </svg>
+        <span class="sr-only">发送</span>
+      </button>
     </div>
     <div class="input-hint">
       <span class="hint-chip" onclick="qs('你是谁？')">你是谁</span>
@@ -1641,6 +1718,7 @@ let currentUserId = localStorage.getItem('agi_user_id') || 'default_user';
 let authToken = localStorage.getItem('agi_auth_token') || '';
 let authUsername = localStorage.getItem('agi_auth_username') || '';
 let themeMode = localStorage.getItem('agi_theme_mode') || 'auto';
+const themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 const intentChoiceStore = {};
 const codeBlockStore = {};
 const isFileMode = window.location.protocol === 'file:';
@@ -1651,9 +1729,16 @@ function normalizeThemeMode(value) {
   return ['auto', 'light', 'dark'].includes(value) ? value : 'auto';
 }
 
+function resolvedThemeMode() {
+  themeMode = normalizeThemeMode(themeMode);
+  if (themeMode === 'auto') return themeMedia && themeMedia.matches ? 'dark' : 'light';
+  return themeMode;
+}
+
 function applyThemeMode() {
   themeMode = normalizeThemeMode(themeMode);
-  document.documentElement.setAttribute('data-theme', themeMode);
+  document.documentElement.setAttribute('data-theme-mode', themeMode);
+  document.documentElement.setAttribute('data-theme', resolvedThemeMode());
   localStorage.setItem('agi_theme_mode', themeMode);
   updateThemeButton();
 }
@@ -1670,8 +1755,9 @@ function updateThemeButton() {
   const icon = document.getElementById('themeIcon');
   const label = document.getElementById('themeLabel');
   if (!button || !icon || !label) return;
+  const resolved = resolvedThemeMode();
   const meta = {
-    auto: ['◐', '自动', '主题：自动，跟随系统'],
+    auto: ['◐', `自动·${resolved === 'dark' ? '深色' : '浅色'}`, `主题：自动，当前${resolved === 'dark' ? '深色' : '浅色'}`],
     light: ['☼', '浅色', '主题：浅色'],
     dark: ['☾', '深色', '主题：深色'],
   }[normalizeThemeMode(themeMode)];
@@ -1679,6 +1765,12 @@ function updateThemeButton() {
   label.textContent = meta[1];
   button.setAttribute('aria-label', meta[2]);
   button.title = `${meta[2]}；点击切换`;
+}
+
+if (themeMedia) {
+  themeMedia.addEventListener('change', () => {
+    if (normalizeThemeMode(themeMode) === 'auto') applyThemeMode();
+  });
 }
 
 function apiUrl(path) {
@@ -1751,6 +1843,21 @@ function initHiddenPanels() {
   ['toolPicker', 'mcpForm', 'accountPanel'].forEach(id => {
     const panel = document.getElementById(id);
     if (panel) setPanelOpen(panel, panel.classList.contains('open'));
+  });
+  [
+    ['kbPanel', 'kbToggle'],
+    ['libraryPanel', 'libraryToggle'],
+    ['sessionList', 'recentToggle'],
+    ['snapshotList', 'snapshotToggle'],
+  ].forEach(([panelId, toggleId]) => {
+    const panel = document.getElementById(panelId);
+    const toggle = document.getElementById(toggleId);
+    if (!panel || !toggle) return;
+    const open = panel.classList.contains('open');
+    toggle.classList.toggle('open', open);
+    panel.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if (open) panel.removeAttribute('inert');
+    else panel.setAttribute('inert', '');
   });
 }
 
@@ -2044,7 +2151,8 @@ function renderLibraryDocs(errorText = '') {
       ${version ? `<span class="doc-chunks">${escHtml(version)}</span>` : ''}
       <span class="doc-actions">
         <button class="doc-action" title="查看" onclick="viewLibraryDocumentAction(event, '${escAttr(escJs(docId))}')">查看</button>
-        <button class="doc-action" title="入库" onclick="ingestLibraryDocument(event, '${escAttr(escJs(docId))}', '${escAttr(escJs(d.latest_version_id || ''))}')">入库</button>
+        <span class="doc-index-status" title="已加入知识库检索">已检索</span>
+        <button class="doc-action" title="重新生成检索索引" onclick="ingestLibraryDocument(event, '${escAttr(escJs(docId))}', '${escAttr(escJs(d.latest_version_id || ''))}')">重建</button>
       </span>
     </div>`;
   }).join('');
@@ -2091,9 +2199,9 @@ async function ingestLibraryDocument(e, docId, versionId = '') {
       if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
       return data;
     });
-    appendBubble('ai', `文档已入库：${escHtml(docId)}，切片 ${Number(data.chunk_count || 0)} 个`);
+    appendBubble('ai', `检索索引已更新：${escHtml(docId)}，切片 ${Number(data.chunk_count || 0)} 个`);
   } catch(e) {
-    appendBubble('ai', `文档入库失败：${escHtml(e.message || '未知错误')}`);
+    appendBubble('ai', `检索索引更新失败：${escHtml(e.message || '未知错误')}`);
   }
 }
 
@@ -2115,8 +2223,66 @@ async function loadSnapshots() {
     renderSnapshots();
   } catch(e) {
     snapshots = [];
-    renderSnapshots('任务快照不可用');
+    renderSnapshots('最近任务不可用');
   }
+}
+
+function snapshotStatusText(status = '') {
+  const value = String(status || '').toLowerCase();
+  if (value.includes('complete') || value === 'done') return '已完成';
+  if (value.includes('run') || value.includes('progress')) return '执行中';
+  if (value.includes('fail') || value.includes('error')) return '失败';
+  if (value.includes('cancel')) return '已停止';
+  return '可继续';
+}
+
+function snapshotPhaseText(phase = '', mode = '') {
+  const value = String(phase || mode || '').toLowerCase();
+  if (!value) return '';
+  if (value.includes('web')) return '联网任务';
+  if (value.includes('rag')) return '知识库任务';
+  if (value.includes('tool')) return '工具任务';
+  if (value.includes('subagent')) return '多智能体任务';
+  if (value.includes('chat')) return '对话任务';
+  if (value.includes('done') || value.includes('complete')) return '已生成结果';
+  return '';
+}
+
+function snapshotTitleText(query = '', taskId = '') {
+  const text = String(query || '').trim();
+  if (!text) return '历史任务';
+  const original = text.match(/原始请求:\s*([^\n]+)/);
+  if (original && original[1]) return original[1].trim();
+  if (/继续执行历史任务|原任务ID|task_[a-f0-9]/i.test(text)) return '继续历史任务';
+  if (String(taskId || '') && text === String(taskId)) return '历史任务';
+  return text;
+}
+
+function toolDisplayName(tool = '') {
+  const value = String(tool || '').toLowerCase();
+  const names = {
+    search_web: '联网搜索',
+    get_weather: '天气查询',
+    exec_command: '沙箱命令',
+    run_python: 'Python 执行',
+    list_documents: '文档查询',
+    rag_query: '知识库检索',
+  };
+  return names[value] || tool;
+}
+
+function replayStepText(item = {}) {
+  const label = String(item.label || item.kind || item.event || '').toLowerCase();
+  const tool = String(item.tool || '').toLowerCase();
+  if (label.includes('start')) return '开始处理';
+  if (label.includes('complete') || label.includes('done')) return '生成结果';
+  if (label.includes('error') || label.includes('fail')) return '处理失败';
+  if (tool.includes('search_web') || label.includes('search_web')) return '联网搜索';
+  if (tool.includes('rag') || label.includes('rag')) return '检索知识库';
+  if (tool.includes('weather') || label.includes('weather')) return '查询天气';
+  if (tool.includes('sandbox') || label.includes('sandbox')) return '沙箱执行';
+  if (tool) return `调用工具 ${toolDisplayName(tool)}`;
+  return '处理步骤';
 }
 
 function renderSnapshots(errorText = '') {
@@ -2127,18 +2293,18 @@ function renderSnapshots(errorText = '') {
     return;
   }
   if (!snapshots.length) {
-    el.innerHTML = '<div class="snapshot-empty">暂无任务快照</div>';
+    el.innerHTML = '<div class="snapshot-empty">暂无可继续任务</div>';
     return;
   }
   el.innerHTML = snapshots.slice(0, 5).map(s => {
     const state = s.state || {};
-    const query = state.query || s.task_id || '任务';
-    const status = state.status || 'saved';
-    const phase = state.phase || '';
+    const query = snapshotTitleText(state.query || '', s.task_id || state.task_id || '');
+    const status = snapshotStatusText(state.status || 'saved');
+    const phase = snapshotPhaseText(state.phase || '', state.mode || '');
     const taskId = s.task_id || state.task_id || '';
     return `<div class="snapshot-item" onclick="replaySnapshot('${escAttr(escJs(taskId))}')">
       <div class="snapshot-title" title="${escAttr(query)}">${escHtml(query)}</div>
-      <div class="snapshot-meta">${escHtml(status)}${phase ? ' · ' + escHtml(phase) : ''}</div>
+      <div class="snapshot-meta"><span class="snapshot-status">${escHtml(status)}</span>${phase ? `<span>${escHtml(phase)}</span>` : ''}</div>
     </div>`;
   }).join('');
 }
@@ -2153,16 +2319,16 @@ async function replaySnapshot(taskId) {
       if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
       return data;
     });
-    const lines = (data.timeline || []).map(item => {
-      const label = item.label || item.kind || 'event';
-      const tool = item.tool ? ` · ${item.tool}` : '';
-      return `${item.index}. ${label}${tool}`;
-    });
+    const seen = new Set();
+    const lines = (data.timeline || []).map(item => replayStepText(item)).filter(label => {
+      if (seen.has(label)) return false;
+      seen.add(label);
+      return true;
+    }).map((label, index) => `${index + 1}. ${label}`);
     const html = `<div class="task-note">
-      <strong>回放</strong>
-      <span>${escHtml(data.status || 'saved')}</span>
-      <span>${escHtml(data.mode || 'task')}</span>
-      <span>${escHtml(data.task_id || taskId)}</span>
+      <strong>任务过程</strong>
+      <span>${escHtml(snapshotStatusText(data.status || 'saved'))}</span>
+      <span>${escHtml(snapshotPhaseText('', data.mode || 'task') || '可继续任务')}</span>
       <button class="resume-btn" onclick="resumeSnapshot('${escAttr(escJs(data.task_id || taskId))}')">继续</button>
     </div><pre class="replay-lines">${escHtml(lines.join('\n') || '暂无可回放步骤')}</pre>`;
     appendBubble('ai', html, true);
@@ -2276,24 +2442,33 @@ async function loadStatus() {
   try {
     const s = await fetch(apiUrl('/api/status')).then(r => r.json());
     const model = s.llm_provider ? `${s.llm_provider} ${s.llm || ''}`.trim() : '模型未配置';
-    const retrieval = s.postgresql === 'connected' && s.elasticsearch === 'connected' ? '知识库可用' : '知识库受限';
-    const graph = s.neo4j === 'connected' && s.neo4j_enabled ? '图谱可用' : '图谱关闭';
+    const retrievalOk = s.postgresql === 'connected' && s.elasticsearch === 'connected';
+    const graphOk = s.neo4j === 'connected' && s.neo4j_enabled;
+    const auditOk = s.kafka === 'connected';
     const upload = s.rag_upload_boost_enabled ? '上传文件优先' : '上传文件普通';
-    const audit = s.kafka === 'connected' ? '审计 Kafka' : '审计 日志';
-    document.getElementById('runtimeStatus').innerHTML =
-      `<strong>${escHtml(model)}</strong> · ${shortStatusLabel(retrieval)}<span class="mobile-hide">可用</span> · ${shortStatusLabel(graph)} · ${shortStatusLabel(upload)} · ${shortStatusLabel(audit)}`;
+    const detail = [
+      `模型：${model}`,
+      `知识库：${retrievalOk ? '可用' : '受限'}`,
+      `图谱：${graphOk ? '可用' : '关闭'}`,
+      `上传策略：${upload}`,
+      `审计：${auditOk ? 'Kafka' : '本地日志'}`,
+    ].join(' · ');
+    const pills = [
+      statusPillHtml('知识库', retrievalOk),
+      statusPillHtml('图谱', graphOk),
+      statusPillHtml(auditOk ? '审计' : '日志', auditOk),
+    ].join('');
+    const el = document.getElementById('runtimeStatus');
+    el.innerHTML = pills;
+    el.title = detail;
+    el.setAttribute('aria-label', detail);
   } catch(e) {
     document.getElementById('runtimeStatus').textContent = '状态不可用';
   }
 }
 
-function shortStatusLabel(text) {
-  return String(text || '')
-    .replace('知识库可用', '知识库')
-    .replace('知识库受限', '知识库受限')
-    .replace('图谱可用', '图谱')
-    .replace('上传文件优先', '上传优先')
-    .replace('上传文件普通', '标准检索');
+function statusPillHtml(label, ok) {
+  return `<span class="status-pill ${ok ? 'ok' : 'warn'}"><span class="status-dot"></span>${escHtml(label)}</span>`;
 }
 
 function renderPicker() {
@@ -2629,6 +2804,9 @@ function renderTextSegment(text) {
 function renderMarkdownBlock(block) {
   const source = String(block || '').trim();
   if (!source) return '';
+  if (/^#{1,4}\s+/.test(source)) {
+    return `<p class="md-heading">${renderInlineMarkdown(source.replace(/^#{1,4}\s+/, ''))}</p>`;
+  }
   const lines = source.split('\n');
   const listItems = [];
   let isBulletList = true;
@@ -2705,6 +2883,150 @@ function highlightCodeLine(line, lang = '') {
   return html;
 }
 
+function processPanelId() {
+  return 'think_' + Date.now() + '_' + Math.random().toString(16).slice(2);
+}
+
+function buildProcessPanelHtml({ label = 'AI-Saber 助手', badgeText = '处理中', badgeClass = 'badge-react', rows = [], open = false } = {}) {
+  const id = processPanelId();
+  const cleanRows = Array.isArray(rows) ? rows.filter(Boolean) : [];
+  if (!cleanRows.length) return '';
+  return `<div class="think-wrap process-panel">
+    <div class="think-header ${open ? 'open' : ''}" id="${id}_hdr" onclick="toggleThink('${id}')">
+      <span class="think-icon">▶</span>
+      <span class="think-label">${escHtml(label)}</span>
+      <span class="think-badge ${escAttr(badgeClass)}">${escHtml(badgeText)}</span>
+    </div>
+    <div class="think-body ${open ? 'open' : ''}" id="${id}_body">${cleanRows.join('')}</div>
+  </div>`;
+}
+
+function processStepHtml(type, title, content = '', meta = '') {
+  const typeMap = {
+    thought: ['step-thought', '思考'],
+    action: ['step-action', '动作'],
+    observation: ['step-observation', '观察'],
+    final: ['step-final', '最终'],
+    sandbox: ['step-sandbox', '沙箱'],
+    retrieval: ['step-retrieval', '检索'],
+    memory: ['step-memory', '记忆'],
+    route: ['step-route', '模式'],
+  };
+  const [cls, label] = typeMap[type] || ['step-thought', type || '步骤'];
+  const titleHtml = title ? `<div class="step-title">${escHtml(title)}</div>` : '';
+  const contentHtml = content ? `<div>${escHtml(content)}</div>` : '';
+  const metaHtml = meta ? `<div class="step-meta">${escHtml(meta)}</div>` : '';
+  return `<div class="step-row">
+    <span class="step-type ${cls}">${escHtml(label)}</span>
+    <div class="step-content">${titleHtml}${contentHtml}${metaHtml}</div>
+  </div>`;
+}
+
+function toolNameLabel(name = '') {
+  return toolDisplayName(name) || String(name || '工具');
+}
+
+function processRowsFromData(data) {
+  const rows = [];
+  const mode = data?.mode || 'chat';
+  const steps = Array.isArray(data?.steps) ? data.steps : [];
+  const toolCall = data?.tool_call || null;
+  const sources = Array.isArray(data?.search_results) ? data.search_results : [];
+  const diagnostics = data?.rag_diagnostics || data?.diagnostics || {};
+  const routes = Array.isArray(diagnostics?.active_routes) ? diagnostics.active_routes : [];
+
+  if (mode && mode !== 'chat') {
+    const modeText = {
+      rag: '知识库检索',
+      web: '联网增强',
+      tool: '工具调用',
+      react: '多步任务',
+      subagents: '多智能体',
+      memory: '记忆增强',
+    }[mode] || mode;
+    rows.push(processStepHtml('route', modeText, routeDetailText(diagnostics)));
+  }
+
+  for (const s of steps) {
+    const rawType = String(s.type || '').toLowerCase();
+    const rowType = rawType.includes('action') ? 'action'
+      : rawType.includes('observation') ? 'observation'
+      : rawType.includes('final') ? 'final'
+      : 'thought';
+    const params = s.params && Object.keys(s.params).length > 0 ? JSON.stringify(s.params, null, 2) : '';
+    rows.push(processStepHtml(rowType, stepTitleText(s.type), s.content || '', params));
+  }
+
+  if (toolCall && toolCall.tool_name && !steps.length) {
+    const name = String(toolCall.tool_name || '');
+    const isSandbox = /exec|python|shell|sandbox|command/i.test(name);
+    const params = toolCall.params ? JSON.stringify(toolCall.params, null, 2) : '';
+    rows.push(processStepHtml(isSandbox ? 'sandbox' : 'action', toolNameLabel(name), params ? `参数：${params}` : '已调用工具'));
+    if (toolCall.tool_result) {
+      rows.push(processStepHtml('observation', '工具结果', String(toolCall.tool_result).slice(0, 1200)));
+    }
+  }
+
+  if (sources.length) {
+    const sourceHtml = `<div class="rag-sources">${normalizedRagSources(sources, 5).map(ragSourceCardHtml).join('')}</div>`;
+    rows.push(`<div class="step-row">
+      <span class="step-type step-retrieval">检索</span>
+      <div class="step-content">
+        <div class="step-title">${escHtml(retrievalTitleText(diagnostics, sources.length))}</div>
+        ${sourceHtml}
+      </div>
+    </div>`);
+  } else if (diagnostics?.fallback_to_chat) {
+    rows.push(processStepHtml('retrieval', '知识库未命中', '已切换为通用模型回答。'));
+  }
+
+  if (routes.length && !rows.some(row => row.includes('知识库检索'))) {
+    rows.unshift(processStepHtml('route', '检索路由', routeDetailText(diagnostics)));
+  }
+
+  return rows;
+}
+
+function routeDetailText(diagnostics = {}) {
+  const routes = Array.isArray(diagnostics?.active_routes) ? diagnostics.active_routes : [];
+  const parts = [];
+  if (routes.length) parts.push(`召回：${routes.join(' + ')}`);
+  if (Number(diagnostics?.result_count || 0)) parts.push(`候选：${Number(diagnostics.result_count)}`);
+  if (diagnostics?.fallback_to_chat) parts.push('知识库证据不足，使用通用模型补答');
+  return parts.join(' · ');
+}
+
+function stepTitleText(type = '') {
+  const value = String(type || '');
+  if (/thought/i.test(value)) return '分析任务';
+  if (/action/i.test(value)) return '执行动作';
+  if (/observation/i.test(value)) return '观察结果';
+  if (/final/i.test(value)) return '整理回答';
+  return value || '处理步骤';
+}
+
+function retrievalTitleText(diagnostics = {}, count = 0) {
+  const gate = ragEvidenceState(diagnostics);
+  if (gate.decision === 'fallback') return '知识库未命中';
+  if (gate.decision === 'partial') return `部分命中 ${count} 条来源`;
+  if (gate.decision === 'block') return `找到 ${count} 条接近资料`;
+  return `命中 ${count} 条来源`;
+}
+
+function processPanelMeta(data) {
+  const mode = data?.mode || 'chat';
+  if (mode === 'rag') {
+    const gate = ragEvidenceState(data?.rag_diagnostics || data?.diagnostics || {});
+    return { label: gate.sectionLabel === '知识库未命中' ? '检索与判断' : '知识库检索', badgeText: gate.badgeText, badgeClass: gate.badgeClass };
+  }
+  if (mode === 'web') return { label: '联网检索', badgeText: '联网增强', badgeClass: 'badge-tool' };
+  if (mode === 'tool') return { label: '工具执行', badgeText: '工具调用', badgeClass: 'badge-tool' };
+  if (mode === 'react') return { label: '任务过程', badgeText: 'ReAct', badgeClass: 'badge-react' };
+  if (mode === 'subagents') return { label: '协作过程', badgeText: '多智能体', badgeClass: 'badge-react' };
+  if (mode === 'memory') return { label: '记忆处理', badgeText: '记忆', badgeClass: 'badge-memory' };
+  return { label: 'AI-Saber 助手', badgeText: '处理过程', badgeClass: 'badge-react' };
+}
+
 async function copyCodeBlock(id, button) {
   const code = codeBlockStore[id] || '';
   if (!code) return;
@@ -2735,76 +3057,14 @@ function buildReply(data) {
     parts.push(`<div class="memory-note">💾 ${escHtml(data.extracted_info)}</div>`);
   }
 
-  // ── 思考过程 (ReAct / Tool / RAG) ──
-  const hasSteps   = data.steps  && data.steps.length > 0;
-  const hasTool    = data.tool_call && data.tool_call.tool_name;
-  const hasRAG     = data.search_results && data.search_results.length > 0;
+  // ── 过程面板：统一承载思考 / 动作 / 观察 / 沙箱 / 检索 ──
   const mode       = data.mode || 'chat';
   const cleanAnswer = userFacingAnswer(data);
-  const showTrace = hasSteps || hasRAG || (hasTool && !isSimpleToolCall(data));
-  const ragGate = ragEvidenceState(data.rag_diagnostics || data.diagnostics || {});
-
+  const processRows = processRowsFromData(data);
+  const showTrace = processRows.length > 0 && !(data.tool_call && isSimpleToolCall(data) && !data.steps?.length);
   if (showTrace) {
-    const badgeClass = mode === 'rag'
-      ? ragGate.badgeClass
-      : ({ react:'badge-react', tool:'badge-tool', web:'badge-tool', memory:'badge-memory', subagents:'badge-react' }[mode] || '');
-    const badgeText  = mode === 'rag'
-      ? ragGate.badgeText
-      : ({ react:'ReAct 推理', tool:'工具调用', web:'联网增强', memory:'记忆增强', subagents:'子 Agent' }[mode] || mode);
-    const sectionLabel = mode === 'rag' && !hasSteps && !hasTool ? ragGate.sectionLabel : '思考过程';
-    const thinkId    = 'think_' + Date.now();
-
-    let bodyHtml = '';
-
-    // ReAct steps
-    if (hasSteps) {
-      const typeMap = {
-        'Thought':      ['step-thought',     '💭 思考'],
-        'Action':       ['step-action',       '⚡ 动作'],
-        'Observation':  ['step-observation',  '👁 观察'],
-        'Final Answer': ['step-final',        '最终回答'],
-      };
-      for (const s of data.steps) {
-        const [cls, label] = typeMap[s.type] || ['step-thought', s.type];
-        let paramsHtml = '';
-        if (s.params && Object.keys(s.params).length > 0) {
-          paramsHtml = `<div class="step-params">${escHtml(JSON.stringify(s.params))}</div>`;
-        }
-        bodyHtml += `
-          <div class="step-row">
-            <span class="step-type ${cls}">${label}</span>
-            <div class="step-content">${escHtml(s.content)}${paramsHtml}</div>
-          </div>`;
-      }
-    }
-
-    // Single tool call
-    if (hasTool && !hasSteps) {
-      const tc = data.tool_call;
-      const paramsStr = tc.params ? JSON.stringify(tc.params) : '{}';
-      bodyHtml += `<div class="tool-call-block">
-        <div class="tool-call-row"><span class="tool-call-label">工具</span><span class="tool-call-val">${escHtml(tc.tool_name)}</span></div>
-        <div class="tool-call-row"><span class="tool-call-label">参数</span><span class="tool-call-val" style="font-family:monospace">${escHtml(paramsStr)}</span></div>
-        <div class="tool-call-row"><span class="tool-call-label">结果</span><span class="tool-call-val tool-call-result">${escHtml(tc.tool_result || '')}</span></div>
-      </div>`;
-    }
-
-    // RAG sources
-    if (hasRAG) {
-      bodyHtml += `<div class="rag-sources">`;
-      for (const r of normalizedRagSources(data.search_results, 5)) bodyHtml += ragSourceCardHtml(r);
-      bodyHtml += `</div>`;
-    }
-
-    parts.push(`
-      <div class="think-wrap">
-        <div class="think-header" id="${thinkId}_hdr" onclick="toggleThink('${thinkId}')">
-          <span class="think-icon">▶</span>
-          <span class="think-label">${sectionLabel}</span>
-          <span class="think-badge ${badgeClass}">${badgeText}</span>
-        </div>
-        <div class="think-body" id="${thinkId}_body">${bodyHtml}</div>
-      </div>`);
+    const meta = processPanelMeta(data);
+    parts.push(buildProcessPanelHtml({ ...meta, rows: processRows, open: mode === 'react' || mode === 'subagents' }));
   }
 
   // ── 最终回答 ──
@@ -3019,30 +3279,35 @@ function buildRagSourcesHtml(searchResults, summary = '', diagnostics = {}) {
   const rows = Array.isArray(searchResults) ? searchResults : [];
   if (!rows.length && !summary) return '';
   const gate = ragEvidenceState(diagnostics);
-  let bodyHtml = `<div class="rag-sources">`;
-  for (const r of normalizedRagSources(rows, 5)) bodyHtml += ragSourceCardHtml(r);
-  if (summary && !rows.length) {
-    bodyHtml += `<div class="rag-chunk">${escHtml(summary)}</div>`;
-  }
-  bodyHtml += `</div>`;
-  return `
-    <div class="think-wrap">
-      <div class="think-header">
-        <span class="think-icon">▶</span>
-        <span class="think-label">${gate.sectionLabel}</span>
-        <span class="think-badge ${gate.badgeClass}">${gate.badgeText}</span>
-      </div>
-      <div class="think-body">${bodyHtml}</div>
-    </div>`;
+  const sourceRows = rows.length
+    ? [`<div class="step-row">
+        <span class="step-type step-retrieval">检索</span>
+        <div class="step-content">
+          <div class="step-title">${escHtml(retrievalTitleText(diagnostics, rows.length))}</div>
+          <div class="rag-sources">${normalizedRagSources(rows, 5).map(ragSourceCardHtml).join('')}</div>
+        </div>
+      </div>`]
+    : [processStepHtml('retrieval', gate.sectionLabel, summary || '正在整理检索结果')];
+  return buildProcessPanelHtml({
+    label: '知识库检索',
+    badgeText: gate.badgeText,
+    badgeClass: gate.badgeClass,
+    rows: sourceRows,
+    open: false
+  });
 }
 
 function buildStreamEventHtml(events) {
-  const rows = Array.isArray(events) ? events.slice(-1) : [];
+  const rows = Array.isArray(events) ? events.slice(-4) : [];
   if (!rows.length) return '';
-  return `<div class="stream-events compact">${rows.map(item => `
-    <div class="stream-event">
-      <span>${escHtml(item.label || '')}</span>
-    </div>`).join('')}</div>`;
+  const stepRows = rows.map(item => processStepHtml(item.stepType || 'thought', item.title || item.label || '', item.detail || ''));
+  return buildProcessPanelHtml({
+    label: 'AI-Saber 助手',
+    badgeText: rows[rows.length - 1]?.badge || '处理中',
+    badgeClass: rows[rows.length - 1]?.badgeClass || 'badge-react',
+    rows: stepRows,
+    open: true
+  });
 }
 
 function streamEventTypeLabel(type) {
@@ -3124,7 +3389,7 @@ async function streamChat(body, typingRow, signal) {
     const answer = streamedAnswer || fallback;
     stageEl.classList.add('streaming-answer');
     const answerHtml = streamedAnswer ? renderAnswerHtml(streamedAnswer) : escHtml(answer || '处理中…');
-    if (!streamedAnswer && !sourcesHtml) {
+    if (!streamedAnswer && !sourcesHtml && !streamedEvents.length) {
       stageEl.innerHTML = `<div class="answer-text">${answerHtml}</div>`;
       return;
     }
@@ -3139,11 +3404,8 @@ async function streamChat(body, typingRow, signal) {
     if (type === 'stage' && streamedAnswer) return;
     const last = streamedEvents[streamedEvents.length - 1];
     if (last && last.type === type && last.label === normalized) return;
-    streamedEvents.push({
-      type: streamEventTypeLabel(type),
-      label: normalized,
-    });
-    if (streamedEvents.length > 1) streamedEvents = streamedEvents.slice(-1);
+    streamedEvents.push(streamProcessEvent(type, normalized, payload));
+    if (streamedEvents.length > 4) streamedEvents = streamedEvents.slice(-4);
   };
 
   const handleEvent = (event, payload) => {
@@ -3197,6 +3459,63 @@ async function streamChat(body, typingRow, signal) {
   return finalData;
 }
 
+function streamProcessEvent(type, label, payload = {}) {
+  const eventType = String(type || '');
+  if (eventType === 'route') {
+    return {
+      stepType: 'route',
+      title: label,
+      detail: payload.mode ? `当前模式：${payload.mode}` : '',
+      badge: '路由',
+      badgeClass: 'badge-react',
+    };
+  }
+  if (eventType === 'tool_call') {
+    const tool = payload.tool_name || payload.name || '';
+    const isSandbox = /exec|python|shell|sandbox|command/i.test(tool);
+    return {
+      stepType: isSandbox ? 'sandbox' : 'action',
+      title: tool ? toolNameLabel(tool) : '工具完成',
+      detail: payload.success === false ? '工具返回失败状态' : '工具已返回结果',
+      badge: isSandbox ? '沙箱' : '工具',
+      badgeClass: 'badge-tool',
+    };
+  }
+  if (eventType === 'rag_result' || eventType === 'sources') {
+    const count = Array.isArray(payload.search_results) ? payload.search_results.length : 0;
+    return {
+      stepType: 'retrieval',
+      title: count ? `命中 ${count} 条来源` : label,
+      detail: '',
+      badge: '检索',
+      badgeClass: 'badge-rag',
+    };
+  }
+  if (eventType === 'rag_diagnostics') {
+    const gate = ragEvidenceState(payload || {});
+    return {
+      stepType: 'retrieval',
+      title: gate.sectionLabel,
+      detail: routeDetailText(payload || {}),
+      badge: gate.badgeText,
+      badgeClass: gate.badgeClass,
+    };
+  }
+  if (eventType === 'memory') {
+    return { stepType: 'memory', title: label, detail: '', badge: '记忆', badgeClass: 'badge-memory' };
+  }
+  if (eventType === 'step') {
+    return { stepType: 'thought', title: label, detail: '', badge: '步骤', badgeClass: 'badge-react' };
+  }
+  return {
+    stepType: 'thought',
+    title: label,
+    detail: '',
+    badge: '处理中',
+    badgeClass: 'badge-react',
+  };
+}
+
 // ══════════════════════════════════════════
 //  Send / Stop
 // ══════════════════════════════════════════
@@ -3212,11 +3531,15 @@ function setLoadingState(loading) {
   isLoading = loading;
   const btn = document.getElementById('sendBtn');
   if (loading) {
-    btn.textContent = '■';
+    btn.innerHTML = '<svg class="send-icon send-icon-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"></rect></svg><span class="sr-only">停止</span>';
+    btn.setAttribute('aria-label', '停止生成');
+    btn.title = '停止生成';
     btn.classList.add('stop');
     btn.disabled = false;
   } else {
-    btn.textContent = '↑';
+    btn.innerHTML = '<svg class="send-icon send-icon-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"></path><path d="M6.5 10.5 12 5l5.5 5.5"></path></svg><span class="sr-only">发送</span>';
+    btn.setAttribute('aria-label', '发送消息');
+    btn.title = '发送';
     btn.classList.remove('stop');
     btn.disabled = false;
   }
