@@ -22,6 +22,7 @@ from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
 from internal.sandbox import sandbox_status
+from internal.skills import SkillHubService
 from internal.tools.tools import ToolError, ToolResult
 
 logger = logging.getLogger(__name__)
@@ -187,6 +188,15 @@ class MCPRegisterRequest(BaseModel):
 
 class MCPTestRequest(BaseModel):
     endpoint: str = Field(..., min_length=1)
+
+
+class SkillInstallRequest(BaseModel):
+    skill_id: str = Field(..., min_length=1)
+
+
+class SkillToggleRequest(BaseModel):
+    skill_id: str = Field(..., min_length=1)
+    enabled: bool = True
 
 
 # ─── 工具函数 ───────────────────────────────────────────────────────────────
@@ -444,6 +454,10 @@ def _stream_runtime_events(data: Dict[str, Any]) -> List[tuple[str, Dict[str, An
 def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> FastAPI:
     app = FastAPI(title="AGI Assistant", version="1.0")
     auth = AuthService(inf)
+    skillhub = SkillHubService(
+        getattr(cfg, "skillhub_data_dir", ""),
+        enabled=bool(getattr(cfg, "skillhub_enabled", True)),
+    )
 
     # CORS：开发期允许全部，生产可由 cfg.cors_origins 收紧
     origins = getattr(cfg, "cors_origins", None) or ["*"]
@@ -986,6 +1000,52 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     @app.get("/api/tools")
     async def tools():
         return {"tools": agent.get_tools()}
+
+    @app.get("/api/skills/installed")
+    async def skills_installed():
+        try:
+            return await asyncio.to_thread(skillhub.installed)
+        except Exception as e:
+            logger.error("SkillHub installed 接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/skills/marketplace")
+    async def skills_marketplace():
+        try:
+            return await asyncio.to_thread(skillhub.marketplace_payload)
+        except Exception as e:
+            logger.error("SkillHub marketplace 接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/skills/install")
+    async def skills_install(req: SkillInstallRequest):
+        try:
+            return await asyncio.to_thread(skillhub.install, req.skill_id)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            logger.error("SkillHub install 接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/skills/uninstall")
+    async def skills_uninstall(req: SkillInstallRequest):
+        try:
+            return await asyncio.to_thread(skillhub.uninstall, req.skill_id)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            logger.error("SkillHub uninstall 接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/skills/toggle")
+    async def skills_toggle(req: SkillToggleRequest):
+        try:
+            return await asyncio.to_thread(skillhub.toggle, req.skill_id, req.enabled)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            logger.error("SkillHub toggle 接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
 
     @app.get("/api/memory")
     async def memory(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):

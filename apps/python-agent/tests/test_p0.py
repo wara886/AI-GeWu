@@ -2087,20 +2087,59 @@ class P0BaselineTests(unittest.TestCase):
             html = handle.read()
 
         self.assertIn("Skill 广场", html)
+        self.assertIn("async function loadSkillHub", html)
         self.assertIn("function openSkillHub", html)
         self.assertIn("function closeSkillHub", html)
         self.assertIn("function renderSkillHub", html)
+        self.assertIn("function skillHubSections", html)
         self.assertIn("function skillCardHtml", html)
         self.assertIn("function openSkillLink", html)
         self.assertIn("function copySkillLink", html)
+        self.assertIn("function installSkill", html)
+        self.assertIn("function uninstallSkill", html)
+        self.assertIn("function toggleInstalledSkill", html)
+        self.assertIn("fetch(apiUrl('/api/skills/installed'))", html)
+        self.assertIn("fetch(apiUrl('/api/skills/marketplace'))", html)
+        self.assertIn("skillHubPost('/api/skills/install'", html)
+        self.assertIn("skillHubPost('/api/skills/toggle'", html)
         self.assertIn("安装与启停接口后续接入", html)
         self.assertIn("查看 GitHub", html)
         self.assertIn("复制链接", html)
         self.assertIn("待接入", html)
         self.assertIn("OpenAI Agents SDK", html)
         self.assertIn("MCP Servers", html)
-        self.assertNotIn("/api/skills/install", html)
-        self.assertNotIn("/api/skills/toggle", html)
+
+    def test_skillhub_service_installs_toggles_and_uninstalls_curated_skills(self):
+        from internal.skills import SkillHubService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+
+            market = service.marketplace_payload()
+            self.assertEqual(market["hub_status"], "ok")
+            self.assertTrue(any(item["id"] == "rag-benchmark" for item in market["featured"]))
+
+            install = service.install("rag-benchmark")
+            self.assertTrue(install["success"])
+            self.assertTrue(install["skill"]["installed"])
+
+            installed = service.installed()["skills"]
+            self.assertEqual(installed[0]["id"], "rag-benchmark")
+            self.assertTrue(installed[0]["enabled"])
+
+            toggled = service.toggle("rag-benchmark", False)
+            self.assertFalse(toggled["enabled"])
+            self.assertFalse(service.installed()["skills"][0]["enabled"])
+
+            removed = service.uninstall("rag-benchmark")
+            self.assertTrue(removed["removed"])
+            self.assertEqual(service.installed()["skills"], [])
+
+            with self.assertRaisesRegex(ValueError, "无效 skill_id"):
+                service.install("https://github.com/not-allowed/repo")
+
+            with self.assertRaisesRegex(ValueError, "未知 skill_id"):
+                service.install("not-installed")
 
     def test_frontend_positions_knowledge_base_as_builtin_docs_plus_uploads(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:

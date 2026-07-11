@@ -209,6 +209,10 @@ class APIConfig:
         self.search_api_key = ""
         self.search_api_url = ""
 
+        # SkillHub
+        self.skillhub_enabled = True
+        self.skillhub_data_dir = os.path.join(PROJECT_ROOT, "data", "skillhub")
+
         # Server
         self.server_port = "8080"
         self.cors_origins: List[str] = []
@@ -412,6 +416,10 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.search_api_key = search.get("api_key", "")
         c.search_api_url = search.get("api_url", "")
 
+    if skillhub := data.get("skillhub"):
+        c.skillhub_enabled = bool(skillhub.get("enabled", c.skillhub_enabled))
+        c.skillhub_data_dir = skillhub.get("data_dir", c.skillhub_data_dir)
+
     if server := data.get("server"):
         c.server_port = server.get("port", "8080")
         c.cors_origins = server.get("cors_origins", []) or []
@@ -450,6 +458,8 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.neo4j_max_hops = _env_int("AGI_NEO4J_MAX_HOPS", c.neo4j_max_hops)
     c.search_api_key = os.environ.get("AGI_SEARCH_API_KEY", os.environ.get("TAVILY_API_KEY", c.search_api_key))
     c.search_api_url = os.environ.get("AGI_SEARCH_API_URL", os.environ.get("TAVILY_API_URL", c.search_api_url))
+    c.skillhub_enabled = _env_bool("AGI_SKILLHUB_ENABLED", c.skillhub_enabled)
+    c.skillhub_data_dir = os.environ.get("AGI_SKILLHUB_DATA_DIR", c.skillhub_data_dir)
     c.server_port = os.environ.get("AGI_SERVER_PORT", str(c.server_port))
     c.sandbox_backend = os.environ.get("AGI_SANDBOX_BACKEND", c.sandbox_backend)
     c.sandbox_image = os.environ.get("AGI_SANDBOX_IMAGE", c.sandbox_image)
@@ -702,6 +712,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.conversation_summary_keep_recent_messages = 6
     if c.conversation_summary_max_chars <= 0:
         c.conversation_summary_max_chars = 900
+    c.skillhub_data_dir = os.path.abspath(os.path.expanduser(c.skillhub_data_dir or os.path.join(PROJECT_ROOT, "data", "skillhub")))
     c.llm_provider = (c.llm_provider or "").strip()
     if not c.llm_provider:
         llm_url = (c.llm_api_url or "").lower()

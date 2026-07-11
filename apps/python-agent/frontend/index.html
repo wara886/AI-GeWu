@@ -2066,7 +2066,10 @@ let themeMode = localStorage.getItem('agi_theme_mode') || 'auto';
 const themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 const intentChoiceStore = {};
 const codeBlockStore = {};
-const skillHubSections = [
+let skillHubInstalled = [];
+let skillHubMarketplace = null;
+let skillHubStatus = 'idle';
+const fallbackSkillHubSections = [
   {
     title: '本地 Skill',
     note: '安装接口待接入',
@@ -2834,6 +2837,29 @@ async function loadTools() {
   }
 }
 
+async function loadSkillHub() {
+  if (isFileMode) {
+    skillHubMarketplace = null;
+    skillHubInstalled = [];
+    skillHubStatus = 'file';
+    return;
+  }
+  skillHubStatus = 'loading';
+  try {
+    const [installed, marketplace] = await Promise.all([
+      fetch(apiUrl('/api/skills/installed')).then(r => r.json()),
+      fetch(apiUrl('/api/skills/marketplace')).then(r => r.json()),
+    ]);
+    skillHubInstalled = Array.isArray(installed.skills) ? installed.skills : [];
+    skillHubMarketplace = marketplace || null;
+    skillHubStatus = marketplace?.hub_status || 'ok';
+  } catch(e) {
+    skillHubInstalled = [];
+    skillHubMarketplace = null;
+    skillHubStatus = 'error';
+  }
+}
+
 async function loadStatus() {
   if (isFileMode) {
     document.getElementById('runtimeStatus').innerHTML = `请打开 <strong>http://127.0.0.1:8080</strong>`;
@@ -3077,13 +3103,16 @@ function toggleToolPicker() {
   btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
-function openSkillHub() {
-  renderSkillHub();
+async function openSkillHub() {
+  const body = document.getElementById('skillHubBody');
+  if (body) body.innerHTML = '<div class="skill-card is-muted"><div class="skill-name">正在加载 Skill 广场…</div><div class="skill-desc">读取本地安装状态和推荐清单。</div></div>';
   const backdrop = document.getElementById('skillHubBackdrop');
   const button = document.getElementById('skillHubBtn');
   if (!backdrop || !button) return;
   setPanelOpen(backdrop, true);
   button.setAttribute('aria-expanded', 'true');
+  await loadSkillHub();
+  renderSkillHub();
 }
 
 function closeSkillHub(event) {
@@ -3098,7 +3127,8 @@ function closeSkillHub(event) {
 function renderSkillHub() {
   const body = document.getElementById('skillHubBody');
   if (!body) return;
-  body.innerHTML = skillHubSections.map(section => `
+  const sections = skillHubSections();
+  body.innerHTML = sections.map(section => `
     <section class="skill-section">
       <div class="skill-section-title">
         <span>${escHtml(section.title)}</span>
@@ -3111,24 +3141,104 @@ function renderSkillHub() {
   `).join('');
 }
 
+function skillHubSections() {
+  if (!skillHubMarketplace) return fallbackSkillHubSections;
+  const installedIds = new Set(skillHubInstalled.map(item => String(item.id || '')));
+  const installedItems = skillHubInstalled.length ? skillHubInstalled : [{
+    name: '还没有安装任何 Skill',
+    desc: '可以先从推荐技能里安装。安装后会出现在这里，并支持启用、停用和卸载。',
+    tags: ['本地'],
+    meta: '空',
+    disabled: true,
+    placeholder: true,
+  }];
+  return [
+    {
+      title: '已安装',
+      note: '开关控制是否参与主循环',
+      items: installedItems.map(item => ({ ...item, installed: !item.placeholder, local: true })),
+    },
+    {
+      title: '官方精选',
+      note: skillHubStatus === 'disabled' ? 'SkillHub 已关闭' : '可安装',
+      items: (skillHubMarketplace.featured || []).map(item => ({ ...item, installed: installedIds.has(String(item.id || '')) })),
+    },
+    {
+      title: 'GitHub 热门',
+      note: '按推荐度排序',
+      items: (skillHubMarketplace.github || []).map(item => ({ ...item, installed: installedIds.has(String(item.id || '')) })),
+    },
+  ];
+}
+
 function skillCardHtml(item = {}) {
   const url = String(item.url || '');
+  const sourceUrl = url || String(item.source_url || '');
   const tags = Array.isArray(item.tags) ? item.tags : [];
+  const disabled = Boolean(item.disabled);
+  const installed = Boolean(item.installed);
+  const local = Boolean(item.local);
+  const enabled = item.enabled !== false;
   return `<article class="skill-card${item.disabled ? ' is-muted' : ''}">
     <div class="skill-card-head">
       <div class="skill-name">${escHtml(item.name || '未命名 Skill')}</div>
-      <span class="skill-meta">${escHtml(item.meta || '')}</span>
+      <span class="skill-meta">${escHtml(item.meta || (installed ? (enabled ? '已启用' : '已停用') : ''))}</span>
     </div>
-    <div class="skill-desc">${escHtml(item.desc || '')}</div>
+    <div class="skill-desc">${escHtml(item.desc || item.description || '')}</div>
     <div class="skill-tags">${tags.map(tag => `<span class="skill-tag">${escHtml(tag)}</span>`).join('')}</div>
     <div class="skill-card-foot">
-      <span class="skill-meta">${item.disabled ? '安装能力待接入' : '可查看来源'}</span>
+      <span class="skill-meta">${disabled ? '安装能力待接入' : (installed ? '本地已安装' : '可安装到本地状态')}</span>
       <div class="skill-actions">
-        ${url ? `<button class="skill-action-btn" type="button" onclick="copySkillLink('${escJs(url)}', this)">复制链接</button>` : ''}
-        ${url ? `<button class="skill-action-btn primary" type="button" onclick="openSkillLink('${escJs(url)}')">查看 GitHub</button>` : '<button class="skill-action-btn" type="button" disabled>待接入</button>'}
+        ${sourceUrl ? `<button class="skill-action-btn" type="button" onclick="copySkillLink('${escJs(sourceUrl)}', this)">复制链接</button>` : ''}
+        ${local && installed ? `<button class="skill-action-btn" type="button" onclick="toggleInstalledSkill('${escJs(item.id)}', ${enabled ? 'false' : 'true'}, this)">${enabled ? '停用' : '启用'}</button>` : ''}
+        ${local && installed ? `<button class="skill-action-btn" type="button" onclick="uninstallSkill('${escJs(item.id)}', this)">卸载</button>` : ''}
+        ${!local && !disabled && !installed ? `<button class="skill-action-btn primary" type="button" onclick="installSkill('${escJs(item.id)}', this)">安装</button>` : ''}
+        ${sourceUrl ? `<button class="skill-action-btn primary" type="button" onclick="openSkillLink('${escJs(sourceUrl)}')">查看 GitHub</button>` : ''}
+        ${!sourceUrl && disabled ? '<button class="skill-action-btn" type="button" disabled>待接入</button>' : ''}
       </div>
     </div>
   </article>`;
+}
+
+async function skillHubPost(path, body, button, loadingText) {
+  if (button) {
+    button.disabled = true;
+    button.dataset.oldText = button.textContent;
+    button.textContent = loadingText;
+  }
+  try {
+    const response = await fetch(apiUrl(path), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body || {}),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !(data.ok || data.success)) {
+      throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+    }
+    await loadSkillHub();
+    renderSkillHub();
+  } catch(e) {
+    if (button) button.textContent = '失败';
+    setTimeout(() => {
+      if (button) {
+        button.disabled = false;
+        button.textContent = button.dataset.oldText || '重试';
+      }
+    }, 1200);
+  }
+}
+
+function installSkill(skillId, button) {
+  return skillHubPost('/api/skills/install', { skill_id: skillId }, button, '安装中…');
+}
+
+function uninstallSkill(skillId, button) {
+  return skillHubPost('/api/skills/uninstall', { skill_id: skillId }, button, '卸载中…');
+}
+
+function toggleInstalledSkill(skillId, enabled, button) {
+  return skillHubPost('/api/skills/toggle', { skill_id: skillId, enabled: Boolean(enabled) }, button, '处理中…');
 }
 
 function openSkillLink(url) {

@@ -33,6 +33,7 @@ dist/
 
 # Local Python-agent evaluation output.
 apps/python-agent/results/
+apps/python-agent/data/skillhub/
 
 最终简历杀器.md
 interview_prep*
