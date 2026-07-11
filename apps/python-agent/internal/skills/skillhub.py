@@ -141,6 +141,9 @@ class SkillHubService:
                 "id": manifest.id,
                 "name": manifest.name,
                 "description": manifest.description,
+                "path": os.path.join(self._skill_dir(manifest.id), "SKILL.md"),
+                "matched_triggers": [t for t in manifest.triggers if t and t.lower() in query_text],
+                "content_chars": len(content),
                 "content": content[:max_chars],
             })
             if len(matches) >= max(1, max_skills):

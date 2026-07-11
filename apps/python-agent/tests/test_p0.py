@@ -2132,6 +2132,9 @@ class P0BaselineTests(unittest.TestCase):
 
             active = service.active_instructions("两数之和怎么写代码？")
             self.assertEqual(active[0]["id"], "python-style")
+            self.assertIn("代码", active[0]["matched_triggers"])
+            self.assertTrue(active[0]["path"].endswith("SKILL.md"))
+            self.assertGreater(active[0]["content_chars"], 100)
             self.assertEqual(service.active_instructions("今天天气怎么样？"), [])
 
             toggled = service.toggle("python-style", False)
@@ -2155,6 +2158,7 @@ class P0BaselineTests(unittest.TestCase):
             inf = MagicMock()
             agent = UnifiedAgent.__new__(UnifiedAgent)
             agent.cfg = cfg
+            agent._request_local = threading.local()
             agent.skillhub = SkillHubService(tmp, enabled=True)
             agent.skillhub.install("python-style")
             agent.llm = MagicMock()
@@ -2171,11 +2175,21 @@ class P0BaselineTests(unittest.TestCase):
             system_prompt = agent.llm.chat.call_args.kwargs["system_prompt"]
             self.assertIn("Python Code Style", system_prompt)
             self.assertIn("默认使用 Python", system_prompt)
+            self.assertEqual(agent._request_local.skill_traces[0]["id"], "python-style")
+            self.assertIn("代码", agent._request_local.skill_traces[0]["matched_triggers"])
 
             agent.llm.chat.reset_mock()
+            agent._request_local.skill_traces = []
             UnifiedAgent._chat_response(agent, "", [Message(role="user", content="杭州天气怎么样？")])
             system_prompt = agent.llm.chat.call_args.kwargs["system_prompt"]
             self.assertNotIn("Python Code Style", system_prompt)
+            self.assertEqual(agent._request_local.skill_traces, [])
+
+            runtime = UnifiedAgent._start_runtime(agent, "杭州天气怎么样？")
+            self.assertEqual(agent._request_local.skill_traces, [])
+            agent._request_local.skill_traces = [{"id": "stale"}]
+            UnifiedAgent._release_request_runtime(agent)
+            self.assertFalse(hasattr(agent._request_local, "skill_traces"))
 
     def test_frontend_positions_knowledge_base_as_builtin_docs_plus_uploads(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:

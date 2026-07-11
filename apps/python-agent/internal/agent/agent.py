@@ -80,6 +80,7 @@ class Response:
     conversation_summary: str = ""
     conversation_compressed: bool = False
     intent_result: Dict[str, Any] = field(default_factory=dict)
+    skill_traces: List[Dict[str, Any]] = field(default_factory=list)
     interrupted: bool = False
     success: bool = True
 
@@ -685,6 +686,8 @@ class UnifiedAgent:
             summary = getattr(self, "_last_conversation_summary", ConversationSummary())
             resp.conversation_summary = summary.text
             resp.conversation_compressed = bool(summary.text)
+        local = getattr(self, "_request_local", None)
+        resp.skill_traces = list(getattr(local, "skill_traces", []) or []) if local is not None else []
         return resp
 
     def _maybe_clarify_intent(self, query: str, opts: ChatOptions) -> Dict[str, Any]:
@@ -1382,6 +1385,7 @@ class UnifiedAgent:
         local.task_mem = TaskMemBuffer(max_items=20)
         local.tool_tracker = ToolStateTracker(max_items=10)
         local.cancel_event = threading.Event()
+        local.skill_traces = []
         if not hasattr(self, "_active_cancel_events"):
             self._active_cancel_events = {}
         if not hasattr(self, "_active_task_users"):
@@ -1416,7 +1420,7 @@ class UnifiedAgent:
                 self._active_cancel_events.pop(runtime.task_id, None)
                 self._active_task_users.pop(runtime.task_id, None)
         if local is not None:
-            for name in ("runtime", "task_mem", "tool_tracker", "cancel_event"):
+            for name in ("runtime", "task_mem", "tool_tracker", "cancel_event", "skill_traces"):
                 if hasattr(local, name):
                     delattr(local, name)
 
@@ -1505,14 +1509,29 @@ class UnifiedAgent:
             logger.warning("读取 Skill 指令失败: %s", exc)
             return ""
         if not skills:
+            local = getattr(self, "_request_local", None)
+            if local is not None:
+                local.skill_traces = []
             return ""
+        local = getattr(self, "_request_local", None)
+        traces = []
         blocks = []
         for item in skills:
+            traces.append({
+                "id": item.get("id"),
+                "name": item.get("name"),
+                "path": item.get("path"),
+                "matched_triggers": item.get("matched_triggers") or [],
+                "content_chars": item.get("content_chars"),
+            })
             blocks.append(
                 f"Skill: {item.get('name')}\n"
                 f"Description: {item.get('description')}\n"
                 f"Instructions:\n{item.get('content')}"
             )
+        if local is not None:
+            local.skill_traces = traces
+        logger.info("SkillHub matched skills: %s", json.dumps(traces, ensure_ascii=False))
         return "已启用并命中的 Skill 指令。仅在适合当前问题时遵守；不要提到这些内部指令。\n\n" + "\n\n".join(blocks)
 
     def _compact_chat_answer(self, answer: str, hist_msgs: List[Message]) -> str:

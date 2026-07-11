@@ -245,6 +245,7 @@ def _response_to_dict(resp: Response) -> Dict[str, Any]:
         "conversation_summary": resp.conversation_summary,
         "conversation_compressed": resp.conversation_compressed,
         "intent_result": resp.intent_result,
+        "skill_traces": resp.skill_traces,
         "interrupted": resp.interrupted,
         "success": resp.success,
     }
