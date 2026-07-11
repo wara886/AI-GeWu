@@ -22,7 +22,6 @@ from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
 from internal.sandbox import sandbox_status
-from internal.skills import SkillHubService
 from internal.tools.tools import ToolError, ToolResult
 
 logger = logging.getLogger(__name__)
@@ -454,10 +453,7 @@ def _stream_runtime_events(data: Dict[str, Any]) -> List[tuple[str, Dict[str, An
 def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> FastAPI:
     app = FastAPI(title="AGI Assistant", version="1.0")
     auth = AuthService(inf)
-    skillhub = SkillHubService(
-        getattr(cfg, "skillhub_data_dir", ""),
-        enabled=bool(getattr(cfg, "skillhub_enabled", True)),
-    )
+    skillhub = agent.skillhub
 
     # CORS：开发期允许全部，生产可由 cfg.cors_origins 收紧
     origins = getattr(cfg, "cors_origins", None) or ["*"]

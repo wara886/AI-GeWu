@@ -18,6 +18,7 @@ if FINAL_ROOT not in sys.path:
 from config.config import default_config
 from internal.agent.agent import ChatOptions, UnifiedAgent
 from internal.agent.intent_router import classify_intent
+from internal.llm.llm import Message
 from internal.promptctx.promptctx import (
     ContextQuery,
     StepObservation,
@@ -30,6 +31,7 @@ from internal.rag import Engine, TextSplitter
 from internal.rag.learning_import import build_learning_chunks, import_learning_chunks
 from internal.rag.meta_tags import classify_meta_tags, score_meta_tag_match
 from internal.runtime.runtime import RuntimeState
+from internal.skills import SkillHubService
 from internal.tools.tools import ToolExecutor, ToolResult, default_tools, exec_command_tool
 
 
@@ -2119,19 +2121,24 @@ class P0BaselineTests(unittest.TestCase):
             self.assertEqual(market["hub_status"], "ok")
             self.assertTrue(any(item["id"] == "rag-benchmark" for item in market["featured"]))
 
-            install = service.install("rag-benchmark")
+            install = service.install("python-style")
             self.assertTrue(install["success"])
             self.assertTrue(install["skill"]["installed"])
+            self.assertTrue(os.path.exists(os.path.join(tmp, "skills", "python-style", "SKILL.md")))
 
             installed = service.installed()["skills"]
-            self.assertEqual(installed[0]["id"], "rag-benchmark")
+            self.assertEqual(installed[0]["id"], "python-style")
             self.assertTrue(installed[0]["enabled"])
 
-            toggled = service.toggle("rag-benchmark", False)
+            active = service.active_instructions("两数之和怎么写代码？")
+            self.assertEqual(active[0]["id"], "python-style")
+            self.assertEqual(service.active_instructions("今天天气怎么样？"), [])
+
+            toggled = service.toggle("python-style", False)
             self.assertFalse(toggled["enabled"])
             self.assertFalse(service.installed()["skills"][0]["enabled"])
 
-            removed = service.uninstall("rag-benchmark")
+            removed = service.uninstall("python-style")
             self.assertTrue(removed["removed"])
             self.assertEqual(service.installed()["skills"], [])
 
@@ -2140,6 +2147,35 @@ class P0BaselineTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "未知 skill_id"):
                 service.install("not-installed")
+
+    def test_agent_injects_enabled_skill_instructions_progressively(self):
+        cfg = default_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg.skillhub_data_dir = tmp
+            inf = MagicMock()
+            agent = UnifiedAgent.__new__(UnifiedAgent)
+            agent.cfg = cfg
+            agent.skillhub = SkillHubService(tmp, enabled=True)
+            agent.skillhub.install("python-style")
+            agent.llm = MagicMock()
+            agent.llm.chat.return_value = "ok"
+            agent._identity_system_prompt = lambda: "identity"
+            agent._current_token_callback = lambda: None
+            agent._compact_chat_answer = lambda answer, _hist: answer
+            agent._is_cancelled = lambda: False
+            agent.inf = inf
+
+            answer = UnifiedAgent._chat_response(agent, "", [Message(role="user", content="两数之和怎么写代码？")])
+
+            self.assertEqual(answer, "ok")
+            system_prompt = agent.llm.chat.call_args.kwargs["system_prompt"]
+            self.assertIn("Python Code Style", system_prompt)
+            self.assertIn("默认使用 Python", system_prompt)
+
+            agent.llm.chat.reset_mock()
+            UnifiedAgent._chat_response(agent, "", [Message(role="user", content="杭州天气怎么样？")])
+            system_prompt = agent.llm.chat.call_args.kwargs["system_prompt"]
+            self.assertNotIn("Python Code Style", system_prompt)
 
     def test_frontend_positions_knowledge_base_as_builtin_docs_plus_uploads(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:

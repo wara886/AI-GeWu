@@ -30,6 +30,7 @@ from internal.promptctx.promptctx import (
 from internal.rag.rag import Engine as RAGEngine
 from internal.runtime import build_replan
 from internal.runtime.runtime import RuntimePhase, RuntimeState
+from internal.skills import SkillHubService
 from internal.tools.tools import Tool, ToolExecutor, default_tools, new_mcp_tool
 
 logger = logging.getLogger(__name__)
@@ -256,6 +257,10 @@ class UnifiedAgent:
         self._profile_lock = threading.RLock()
         self._user_locks: Dict[str, threading.RLock] = {}
         self.rag = RAGEngine(cfg, inf, self.llm)
+        self.skillhub = SkillHubService(
+            getattr(cfg, "skillhub_data_dir", ""),
+            enabled=bool(getattr(cfg, "skillhub_enabled", True)),
+        )
         self.tool_executor = ToolExecutor(default_tools(cfg))
         self._register_document_tools()
         self.max_iterations = cfg.max_iterations
@@ -1462,6 +1467,7 @@ class UnifiedAgent:
         )
 
     def _chat_response(self, mem_prefix: str, hist_msgs: List[Message]) -> str:
+        query = hist_msgs[-1].content if hist_msgs else ""
         system_prompt = (
             self._identity_system_prompt()
             + "\n\n你是一个简洁的AI助手。未进入知识库模式时，直接发挥通用模型能力回答；"
@@ -1473,6 +1479,9 @@ class UnifiedAgent:
             "当用户只是让你记住、确认、铺垫上下文或发送测试消息时，只做简短确认，不要主动扩展分析。"
             "结合你掌握的用户信息，使回答更个性化。"
         )
+        skill_prefix = self._active_skill_prompt(query)
+        if skill_prefix:
+            system_prompt = skill_prefix + "\n\n" + system_prompt
         if mem_prefix:
             system_prompt = mem_prefix + "\n\n" + system_prompt
         callback = self._current_token_callback()
@@ -1485,6 +1494,26 @@ class UnifiedAgent:
                 callback(chunk)
             return self._compact_chat_answer("".join(chunks) or "[已中断]", hist_msgs)
         return self._compact_chat_answer(self.llm.chat(hist_msgs, system_prompt=system_prompt), hist_msgs)
+
+    def _active_skill_prompt(self, query: str) -> str:
+        skillhub = getattr(self, "skillhub", None)
+        if not skillhub:
+            return ""
+        try:
+            skills = skillhub.active_instructions(query, max_skills=2, max_chars=1800)
+        except Exception as exc:
+            logger.warning("读取 Skill 指令失败: %s", exc)
+            return ""
+        if not skills:
+            return ""
+        blocks = []
+        for item in skills:
+            blocks.append(
+                f"Skill: {item.get('name')}\n"
+                f"Description: {item.get('description')}\n"
+                f"Instructions:\n{item.get('content')}"
+            )
+        return "已启用并命中的 Skill 指令。仅在适合当前问题时遵守；不要提到这些内部指令。\n\n" + "\n\n".join(blocks)
 
     def _compact_chat_answer(self, answer: str, hist_msgs: List[Message]) -> str:
         text = str(answer or "").strip()

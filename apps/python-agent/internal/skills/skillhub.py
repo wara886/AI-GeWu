@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -13,9 +14,11 @@ class SkillManifest:
     name: str
     description: str
     tags: List[str] = field(default_factory=list)
+    triggers: List[str] = field(default_factory=list)
     source_url: str = ""
     official: bool = False
     stars: int = 0
+    body: str = ""
 
     def to_dict(self, installed: bool = False, enabled: bool = False) -> Dict[str, Any]:
         return {
@@ -23,11 +26,13 @@ class SkillManifest:
             "name": self.name,
             "description": self.description,
             "tags": list(self.tags),
+            "triggers": list(self.triggers),
             "source_url": self.source_url,
             "official": self.official,
             "stars": self.stars,
             "installed": installed,
             "enabled": enabled,
+            "has_instructions": bool(self.body),
         }
 
 
@@ -43,6 +48,7 @@ class SkillHubService:
         self.enabled = bool(enabled)
         self.data_dir = os.path.abspath(os.path.expanduser(data_dir))
         self.state_path = os.path.join(self.data_dir, "installed.json")
+        self.skills_dir = os.path.join(self.data_dir, "skills")
         self.marketplace = self._default_marketplace()
 
     def installed(self) -> Dict[str, Any]:
@@ -91,7 +97,9 @@ class SkillHubService:
         state[clean_id] = {
             "enabled": True,
             "installed_at": int(state.get(clean_id, {}).get("installed_at") or time.time()),
+            "path": self._skill_dir(clean_id),
         }
+        self._write_skill_files(manifest)
         self._write_state(state)
         return {"ok": True, "success": True, "skill": manifest.to_dict(installed=True, enabled=True)}
 
@@ -113,6 +121,31 @@ class SkillHubService:
         state[clean_id]["enabled"] = bool(enabled)
         self._write_state(state)
         return {"ok": True, "success": True, "skill_id": clean_id, "enabled": bool(enabled)}
+
+    def active_instructions(self, query: str, *, max_skills: int = 2, max_chars: int = 2400) -> List[Dict[str, Any]]:
+        query_text = str(query or "").lower()
+        state = self._read_state()
+        matches: List[Dict[str, Any]] = []
+        for skill_id, item in state.items():
+            if not bool(item.get("enabled", True)):
+                continue
+            manifest = self.marketplace.get(skill_id)
+            if not manifest:
+                continue
+            if not self._matches_query(manifest, query_text):
+                continue
+            content = self._read_skill_body(manifest)
+            if not content:
+                continue
+            matches.append({
+                "id": manifest.id,
+                "name": manifest.name,
+                "description": manifest.description,
+                "content": content[:max_chars],
+            })
+            if len(matches) >= max(1, max_skills):
+                break
+        return matches
 
     def _read_state(self) -> Dict[str, Dict[str, Any]]:
         try:
@@ -137,6 +170,44 @@ class SkillHubService:
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
 
+    def _skill_dir(self, skill_id: str) -> str:
+        return os.path.join(self.skills_dir, skill_id)
+
+    def _write_skill_files(self, manifest: SkillManifest) -> None:
+        target = self._skill_dir(manifest.id)
+        os.makedirs(target, exist_ok=True)
+        body = manifest.body.strip() + "\n"
+        manifest_json = {
+            "id": manifest.id,
+            "name": manifest.name,
+            "description": manifest.description,
+            "tags": manifest.tags,
+            "triggers": manifest.triggers,
+            "source_url": manifest.source_url,
+            "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        }
+        with open(os.path.join(target, "skill.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest_json, handle, ensure_ascii=False, indent=2, sort_keys=True)
+        with open(os.path.join(target, "SKILL.md"), "w", encoding="utf-8") as handle:
+            handle.write(body)
+
+    def _read_skill_body(self, manifest: SkillManifest) -> str:
+        path = os.path.join(self._skill_dir(manifest.id), "SKILL.md")
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                content = handle.read(12000)
+        except FileNotFoundError:
+            return manifest.body.strip()
+        return content.strip()
+
+    @staticmethod
+    def _matches_query(manifest: SkillManifest, query_text: str) -> bool:
+        haystack = query_text.lower()
+        for trigger in manifest.triggers:
+            if trigger and trigger.lower() in haystack:
+                return True
+        return False
+
     @staticmethod
     def _normalize_id(skill_id: str) -> str:
         value = str(skill_id or "").strip().lower()
@@ -148,10 +219,50 @@ class SkillHubService:
     def _default_marketplace() -> Dict[str, SkillManifest]:
         items = [
             SkillManifest(
+                id="python-style",
+                name="Python Code Style",
+                description="用户没有指定语言时，代码题默认用 Python，并保留代码块、行号友好的结构。",
+                tags=["Python", "代码"],
+                triggers=["代码", "算法", "leetcode", "两数之和", "python", "函数", "实现"],
+                source_url="https://github.com/wara886/AGI-saber",
+                official=True,
+                body="""# Python Code Style
+
+Use this skill only for coding, algorithm, or implementation questions.
+
+Instructions:
+- If the user does not specify a programming language, answer with Python.
+- Keep runnable code inside fenced Markdown code blocks with language `python`.
+- For LeetCode-style questions, provide a short idea, Python solution, and complexity.
+- Preserve JSON or code structure; do not rewrite code into plain prose.
+- Avoid Java/C++/Go/JavaScript unless the user explicitly asks for them.
+""",
+            ),
+            SkillManifest(
+                id="concise-answer",
+                name="Concise Technical Answer",
+                description="普通技术问题默认短答，减少铺垫和目录式长文。",
+                tags=["简洁", "回答风格"],
+                triggers=["简洁", "短一点", "直接说", "概念", "是什么", "解释一下"],
+                source_url="https://github.com/wara886/AGI-saber",
+                official=True,
+                body="""# Concise Technical Answer
+
+Use this skill only when the user asks for a concept explanation or explicitly wants a concise answer.
+
+Instructions:
+- Start with the direct answer.
+- Prefer 2-5 sentences or 3-5 bullets.
+- Do not add long headings, tables, or background unless the user asks.
+- If the topic has tradeoffs, mention only the most important one.
+""",
+            ),
+            SkillManifest(
                 id="rag-benchmark",
                 name="RAG Benchmark",
                 description="评估知识库检索、证据覆盖和回答质量，适合持续压测学习资料库。",
                 tags=["RAG", "评测"],
+                triggers=["rag", "benchmark", "评测", "ndcg", "recall", "hitrate", "ragas"],
                 source_url="https://github.com/explodinggradients/ragas",
                 official=True,
             ),
@@ -160,6 +271,7 @@ class SkillHubService:
                 name="Docker Sandbox",
                 description="把命令执行、代码运行和外部 IO 放进受限沙箱，降低 Agent 执行风险。",
                 tags=["沙箱", "安全"],
+                triggers=["沙箱", "sandbox", "docker", "执行命令", "运行命令"],
                 source_url="https://docs.docker.com/engine/security/",
                 official=True,
             ),
@@ -168,6 +280,7 @@ class SkillHubService:
                 name="OpenAI Agents SDK",
                 description="参考 Agent 工具调用、handoff、guardrail 和 tracing 的工程化设计。",
                 tags=["Agent", "工具"],
+                triggers=["agent", "handoff", "guardrail", "tracing", "工具调用"],
                 source_url="https://github.com/openai/openai-agents-python",
                 stars=19000,
             ),
@@ -176,6 +289,7 @@ class SkillHubService:
                 name="MCP Servers",
                 description="参考 MCP 工具生态，把外部数据源和开发工具接入客户端。",
                 tags=["MCP", "生态"],
+                triggers=["mcp", "server", "工具生态"],
                 source_url="https://github.com/modelcontextprotocol/servers",
                 stars=28000,
             ),
