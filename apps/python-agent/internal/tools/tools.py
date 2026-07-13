@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
@@ -256,18 +257,14 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
         "include_answer": True,
         "max_results": int(args.get("max_results", 3) or 3),
     }
+    official_domains = _official_search_domains(query)
+    if official_domains:
+        payload["include_domains"] = official_domains
     try:
-        resp = requests.post(
-            api_url,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=20,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        data = _call_tavily(api_url, api_key, payload)
+        if official_domains and not (data.get("results") or []):
+            payload.pop("include_domains", None)
+            data = _call_tavily(api_url, api_key, payload)
     except Exception as e:
         logger.warning("Tavily 搜索失败: %s", e)
         return f"Tavily 搜索失败：{e}"
@@ -281,6 +278,38 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
         content = item.get("content", "")
         lines.append(f"{idx}. {title}\n{url}\n{content}".strip())
     return "\n\n".join(lines)
+
+
+def _call_tavily(api_url: str, api_key: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    resp = requests.post(
+        api_url,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=20,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _official_search_domains(query: str) -> List[str]:
+    text = str(query or "").lower()
+    rules = [
+        (r"\bpython\b|cpython|\bpep\s*\d+", ["docs.python.org", "peps.python.org", "python.org"]),
+        (r"\bdocker\b|buildx|compose", ["docs.docker.com"]),
+        (r"kubernetes|\bk8s\b", ["kubernetes.io"]),
+        (r"\bfastapi\b", ["fastapi.tiangolo.com"]),
+        (r"\bpostgres(?:ql)?\b", ["postgresql.org"]),
+        (r"\bmilvus\b", ["milvus.io"]),
+        (r"\bneo4j\b|\bcypher\b", ["neo4j.com"]),
+    ]
+    domains: List[str] = []
+    for pattern, candidates in rules:
+        if re.search(pattern, text):
+            domains.extend(candidates)
+    return list(dict.fromkeys(domains))[:6]
 
 
 def search_web_tool(args: Dict[str, str], cfg: Optional[Any] = None) -> ToolResult:

@@ -7,6 +7,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
+import requests
+
+
+_ANTHROPIC_SKILLS_REF = "9d2f1ae187231d8199c64b5b762e1bdf2244733d"
+_MAX_REMOTE_SKILL_BYTES = 64 * 1024
+
 
 @dataclass(frozen=True)
 class SkillManifest:
@@ -19,6 +25,8 @@ class SkillManifest:
     official: bool = False
     stars: int = 0
     body: str = ""
+    remote_skill_url: str = ""
+    source_ref: str = ""
 
     def to_dict(self, installed: bool = False, enabled: bool = False) -> Dict[str, Any]:
         return {
@@ -32,7 +40,9 @@ class SkillManifest:
             "stars": self.stars,
             "installed": installed,
             "enabled": enabled,
-            "has_instructions": bool(self.body),
+            "has_instructions": bool(self.body or self.remote_skill_url),
+            "installable": bool(self.body or self.remote_skill_url),
+            "source_ref": self.source_ref,
         }
 
 
@@ -61,6 +71,7 @@ class SkillHubService:
             skills.append({
                 **manifest.to_dict(installed=True, enabled=bool(item.get("enabled", True))),
                 "installed_at": int(item.get("installed_at") or 0),
+                "local_path": os.path.join(self._skill_dir(skill_id), "SKILL.md"),
             })
         return {"ok": True, "success": True, "skills": skills}
 
@@ -93,13 +104,16 @@ class SkillHubService:
             raise ValueError("SkillHub 已关闭")
         if not manifest:
             raise ValueError("未知 skill_id，当前只允许安装官方清单中的 Skill")
+        if not (manifest.body or manifest.remote_skill_url):
+            raise ValueError("该项目仅供参考，不包含可安装的 Skill 指令")
+        body = self._load_install_body(manifest)
         state = self._read_state()
         state[clean_id] = {
             "enabled": True,
             "installed_at": int(state.get(clean_id, {}).get("installed_at") or time.time()),
             "path": self._skill_dir(clean_id),
         }
-        self._write_skill_files(manifest)
+        self._write_skill_files(manifest, body)
         self._write_state(state)
         return {"ok": True, "success": True, "skill": manifest.to_dict(installed=True, enabled=True)}
 
@@ -176,10 +190,10 @@ class SkillHubService:
     def _skill_dir(self, skill_id: str) -> str:
         return os.path.join(self.skills_dir, skill_id)
 
-    def _write_skill_files(self, manifest: SkillManifest) -> None:
+    def _write_skill_files(self, manifest: SkillManifest, content: str) -> None:
         target = self._skill_dir(manifest.id)
         os.makedirs(target, exist_ok=True)
-        body = manifest.body.strip() + "\n"
+        body = str(content or "").strip() + "\n"
         manifest_json = {
             "id": manifest.id,
             "name": manifest.name,
@@ -187,6 +201,8 @@ class SkillHubService:
             "tags": manifest.tags,
             "triggers": manifest.triggers,
             "source_url": manifest.source_url,
+            "source_ref": manifest.source_ref,
+            "remote_skill_url": manifest.remote_skill_url,
             "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
         }
         with open(os.path.join(target, "skill.json"), "w", encoding="utf-8") as handle:
@@ -202,6 +218,26 @@ class SkillHubService:
         except FileNotFoundError:
             return manifest.body.strip()
         return content.strip()
+
+    @staticmethod
+    def _load_install_body(manifest: SkillManifest) -> str:
+        if manifest.body.strip():
+            return manifest.body.strip()
+        url = str(manifest.remote_skill_url or "").strip()
+        if not url.startswith("https://raw.githubusercontent.com/anthropics/skills/"):
+            raise ValueError("远程 Skill 来源不在允许列表中")
+        try:
+            response = requests.get(url, timeout=(3, 15))
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            raise ValueError(f"下载 Skill 失败：{exc}") from exc
+        content = response.content
+        if not content or len(content) > _MAX_REMOTE_SKILL_BYTES:
+            raise ValueError("远程 Skill 内容为空或超过 64KB 限制")
+        text = content.decode("utf-8", errors="strict").strip()
+        if "# " not in text or "name:" not in text[:1200]:
+            raise ValueError("远程文件不是有效的 SKILL.md")
+        return text
 
     @staticmethod
     def _matches_query(manifest: SkillManifest, query_text: str) -> bool:
@@ -226,7 +262,7 @@ class SkillHubService:
                 name="Python Code Style",
                 description="用户没有指定语言时，代码题默认用 Python，并保留代码块、行号友好的结构。",
                 tags=["Python", "代码"],
-                triggers=["代码", "算法", "leetcode", "两数之和", "python", "函数", "实现"],
+                triggers=["代码", "算法", "leetcode", "两数之和", "写一个函数", "实现一个"],
                 source_url="https://github.com/wara886/AGI-saber",
                 official=True,
                 body="""# Python Code Style
@@ -261,40 +297,32 @@ Instructions:
 """,
             ),
             SkillManifest(
-                id="rag-benchmark",
-                name="RAG Benchmark",
-                description="评估知识库检索、证据覆盖和回答质量，适合持续压测学习资料库。",
-                tags=["RAG", "评测"],
-                triggers=["rag", "benchmark", "评测", "ndcg", "recall", "hitrate", "ragas"],
-                source_url="https://github.com/explodinggradients/ragas",
-                official=True,
+                id="anthropic-frontend-design",
+                name="Anthropic Frontend Design",
+                description="为界面改版提供有主题依据的配色、排版、布局和自检流程，避免模板化 UI。",
+                tags=["前端", "设计"],
+                triggers=["前端设计", "界面设计", "UI设计", "优化界面", "美化页面", "视觉改版"],
+                source_url="https://github.com/anthropics/skills/tree/main/skills/frontend-design",
+                stars=0,
+                remote_skill_url=(
+                    "https://raw.githubusercontent.com/anthropics/skills/"
+                    f"{_ANTHROPIC_SKILLS_REF}/skills/frontend-design/SKILL.md"
+                ),
+                source_ref=_ANTHROPIC_SKILLS_REF,
             ),
             SkillManifest(
-                id="docker-sandbox",
-                name="Docker Sandbox",
-                description="把命令执行、代码运行和外部 IO 放进受限沙箱，降低 Agent 执行风险。",
-                tags=["沙箱", "安全"],
-                triggers=["沙箱", "sandbox", "docker", "执行命令", "运行命令"],
-                source_url="https://docs.docker.com/engine/security/",
-                official=True,
-            ),
-            SkillManifest(
-                id="openai-agents-sdk",
-                name="OpenAI Agents SDK",
-                description="参考 Agent 工具调用、handoff、guardrail 和 tracing 的工程化设计。",
-                tags=["Agent", "工具"],
-                triggers=["agent", "handoff", "guardrail", "tracing", "工具调用"],
-                source_url="https://github.com/openai/openai-agents-python",
-                stars=19000,
-            ),
-            SkillManifest(
-                id="mcp-servers",
-                name="MCP Servers",
-                description="参考 MCP 工具生态，把外部数据源和开发工具接入客户端。",
-                tags=["MCP", "生态"],
-                triggers=["mcp", "server", "工具生态"],
-                source_url="https://github.com/modelcontextprotocol/servers",
-                stars=28000,
+                id="anthropic-doc-coauthoring",
+                name="Anthropic Doc Co-authoring",
+                description="用上下文收集、分段共创和读者测试三阶段流程协作撰写技术文档。",
+                tags=["文档", "协作"],
+                triggers=["写技术文档", "撰写方案", "设计文档", "写PRD", "写RFC", "决策文档"],
+                source_url="https://github.com/anthropics/skills/tree/main/skills/doc-coauthoring",
+                stars=0,
+                remote_skill_url=(
+                    "https://raw.githubusercontent.com/anthropics/skills/"
+                    f"{_ANTHROPIC_SKILLS_REF}/skills/doc-coauthoring/SKILL.md"
+                ),
+                source_ref=_ANTHROPIC_SKILLS_REF,
             ),
         ]
         return {item.id: item for item in items}

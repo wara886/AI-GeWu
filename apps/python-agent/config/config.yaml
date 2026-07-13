@@ -136,7 +136,7 @@ sandbox:
   # Host-side Python runs use an ephemeral Docker container for every command.
   # docker-compose overrides this to local because the app is already isolated.
   backend: docker
-  image: ubuntu:22.04
+  image: python:3.11-alpine
   timeout_s: 10
   max_output: 4000
   memory_mb: 128

@@ -173,7 +173,7 @@ services:
       # The app container has no Docker CLI/socket. Keep execution inside its
       # existing container boundary by default; `mock` disables execution.
       AGI_SANDBOX_BACKEND: ${AGI_SANDBOX_BACKEND:-local}
-      AGI_SANDBOX_IMAGE: ${AGI_SANDBOX_IMAGE:-ubuntu:22.04}
+      AGI_SANDBOX_IMAGE: ${AGI_SANDBOX_IMAGE:-python:3.11-alpine}
       AGI_SANDBOX_TIMEOUT_S: ${AGI_SANDBOX_TIMEOUT_S:-10}
       AGI_SANDBOX_MAX_OUTPUT: ${AGI_SANDBOX_MAX_OUTPUT:-4000}
       AGI_SANDBOX_MEMORY_MB: ${AGI_SANDBOX_MEMORY_MB:-128}

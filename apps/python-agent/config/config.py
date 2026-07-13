@@ -196,7 +196,7 @@ class APIConfig:
 
         # Sandbox
         self.sandbox_backend = "local"
-        self.sandbox_image = "ubuntu:22.04"
+        self.sandbox_image = "python:3.11-alpine"
         self.sandbox_timeout_s = 10
         self.sandbox_max_output = 4000
         self.sandbox_memory_mb = 128

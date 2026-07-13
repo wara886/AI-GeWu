@@ -690,6 +690,17 @@ class UnifiedAgent:
             resp.conversation_summary = summary.text
             resp.conversation_compressed = bool(summary.text)
         local = getattr(self, "_request_local", None)
+        if resp.mode == "learning_plan" and local is not None:
+            learning_sources = list(getattr(local, "learning_plan_sources", []) or [])
+            if learning_sources:
+                resp.search_results = learning_sources
+                diagnostics = dict(getattr(local, "learning_plan_diagnostics", {}) or {})
+                diagnostics.setdefault("status", "ok")
+                diagnostics["result_count"] = len(learning_sources)
+                diagnostics["answer_source"] = "knowledge_base"
+                diagnostics["answer_source_label"] = "知识库辅助生成"
+                diagnostics["fallback_to_chat"] = False
+                resp.rag_diagnostics = diagnostics
         resp.skill_traces = list(getattr(local, "skill_traces", []) or []) if local is not None else []
         return resp
 
@@ -749,7 +760,7 @@ class UnifiedAgent:
 
     def _is_learning_plan_request(self, query: str) -> bool:
         compact = re.sub(r"\s+", "", str(query or "").lower())
-        return any(marker in compact for marker in ("学习计划", "制定计划", "制定一个计划", "学习路线", "路线图", "学习路径"))
+        return any(marker in compact for marker in ("学习计划", "制定计划", "制定一个计划", "周计划", "每周计划", "学习路线", "路线图", "学习路径"))
 
     def _has_resolved_learning_topic(self, query: str) -> bool:
         compact = re.sub(r"\s+", "", str(query or "").lower())
@@ -759,7 +770,7 @@ class UnifiedAgent:
         return not all(marker in compact for marker in generic if marker in compact)
 
     def _resolve_contextual_learning_query(self, query_for_response: str, original_query: str) -> str:
-        if not self._is_learning_plan_request(query_for_response):
+        if not self._is_learning_plan_request(query_for_response) and not self._is_contextual_learning_followup(query_for_response):
             return query_for_response
         if self._learning_topics(query_for_response):
             return query_for_response
@@ -767,6 +778,12 @@ class UnifiedAgent:
         if not topic:
             return query_for_response
         return f"{topic}\n\n用户后续要求：{query_for_response}"
+
+    def _is_contextual_learning_followup(self, query: str) -> bool:
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        references_prior = any(marker in compact for marker in ("它", "这个", "上面", "上述", "刚才", "前面", "原计划"))
+        refines_plan = any(marker in compact for marker in ("改成", "调整", "细化", "拆成", "每周", "周计划", "阶段", "验收标准"))
+        return references_prior and refines_plan
 
     def _infer_recent_learning_topic(self, current_query: str = "") -> str:
         current = str(current_query or "").strip()
@@ -1481,6 +1498,8 @@ class UnifiedAgent:
         local.tool_tracker = ToolStateTracker(max_items=10)
         local.cancel_event = threading.Event()
         local.skill_traces = []
+        local.learning_plan_sources = []
+        local.learning_plan_diagnostics = {}
         if not hasattr(self, "_active_cancel_events"):
             self._active_cancel_events = {}
         if not hasattr(self, "_active_task_users"):
@@ -1515,7 +1534,7 @@ class UnifiedAgent:
                 self._active_cancel_events.pop(runtime.task_id, None)
                 self._active_task_users.pop(runtime.task_id, None)
         if local is not None:
-            for name in ("runtime", "task_mem", "tool_tracker", "cancel_event", "skill_traces"):
+            for name in ("runtime", "task_mem", "tool_tracker", "cancel_event", "skill_traces", "learning_plan_sources", "learning_plan_diagnostics"):
                 if hasattr(local, name):
                     delattr(local, name)
 
@@ -1740,9 +1759,16 @@ class UnifiedAgent:
 
     def _learning_plan_response(self, query: str, hist_msgs: List[Message], *, use_rag: bool = False) -> str:
         context = ""
+        local = getattr(self, "_request_local", None)
+        if local is not None:
+            local.learning_plan_sources = []
+            local.learning_plan_diagnostics = {}
         if use_rag and getattr(self.rag, "loaded", False):
             try:
                 rows, rag_context = self.rag_retrieve(query, top_k=5)
+                if local is not None:
+                    local.learning_plan_sources = list(rows or [])
+                    local.learning_plan_diagnostics = dict(getattr(self.rag, "_last_diagnostics", {}) or {})
                 snippets = []
                 for row in (rows or [])[:5]:
                     title = row.get("title") or row.get("source_path") or "知识库资料"
@@ -1766,6 +1792,7 @@ class UnifiedAgent:
 - 如果使用了参考资料，要明确吸收资料里的阶段路径、验收标准或注意事项
 - 最后追加一个 Mermaid 学习路径图，使用 ```mermaid 代码围栏和 flowchart TD
 - 如果参考资料不足，直接说明不要伪造来源
+- 不要猜测用户的职业、技术栈或项目背景；只有用户需求、对话历史或参考资料明确出现时才能提及
 - 输出要完整可执行，不要只给 1-3 句话；控制在 4 个阶段以内，每阶段 3-4 个要点
 """
         answer = self.llm.chat(

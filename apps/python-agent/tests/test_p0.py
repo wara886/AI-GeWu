@@ -1882,6 +1882,51 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("K8s", prompts[-1])
         self.assertIn("Docker", resp.answer)
 
+    def test_pronoun_learning_followup_is_contextualized_before_retrieval(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.stm = ShortTerm(5)
+        agent.stm.add("user", "根据上传文档，Docker 和 K8s 怎么学？")
+        agent.stm.add("assistant", "建议先 Docker 后 K8s。")
+        agent.stm.add("user", "把它改成一个每周都有验收标准的 4 周计划")
+
+        resolved = agent._resolve_contextual_learning_query(
+            "把它改成一个每周都有验收标准的 4 周计划",
+            "把它改成一个每周都有验收标准的 4 周计划",
+        )
+
+        self.assertIn("Docker", resolved)
+        self.assertIn("K8s", resolved)
+        self.assertIn("用户后续要求", resolved)
+
+    def test_learning_plan_keeps_rag_sources_and_forbids_profile_guessing(self):
+        prompts = []
+
+        class FakeLLM:
+            def chat(self, messages, system_prompt=""):
+                prompts.append(messages[-1].content)
+                return "目标：先 Docker 后 K8s。\n阶段 1：容器基础。"
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = FakeLLM()
+        agent._request_local = threading.local()
+        agent.rag = SimpleNamespace(loaded=True, _last_diagnostics={"active_routes": ["milvus", "es"]})
+        agent.rag_retrieve = lambda query, top_k=5: ([{
+            "title": "容器化部署入门.pdf",
+            "content": "建议先理解镜像与容器，再进入 K8s 编排。",
+        }], "context")
+
+        agent._learning_plan_response(
+            "Docker 和 K8s 的 4 周计划",
+            [SimpleNamespace(role="user", content="Docker 和 K8s 的 4 周计划")],
+            use_rag=True,
+        )
+
+        self.assertEqual(agent._request_local.learning_plan_sources[0]["title"], "容器化部署入门.pdf")
+        self.assertEqual(agent._request_local.learning_plan_diagnostics["active_routes"], ["milvus", "es"])
+        self.assertIn("不要猜测用户的职业", prompts[-1])
+
     def test_rag_learning_query_falls_back_to_learning_plan_when_context_is_insufficient(self):
         from internal.memory.memory import ShortTerm
 
@@ -2171,7 +2216,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('id="accountPanel" aria-hidden="true" inert', html)
         self.assertIn('id="skillHubBackdrop" aria-hidden="true" inert', html)
         self.assertIn('id="kbPanel" aria-hidden="false"', html)
-        self.assertIn('id="libraryPanel" aria-hidden="false"', html)
+        self.assertIn('id="libraryPanel" aria-hidden="true" inert', html)
         self.assertIn('id="sessionList" aria-hidden="true" inert', html)
         self.assertIn('id="snapshotList" aria-hidden="true" inert', html)
         self.assertIn(".blackhole.sidebar-fold.open", html)
@@ -2253,12 +2298,13 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("fetch(apiUrl('/api/skills/marketplace'))", html)
         self.assertIn("skillHubPost('/api/skills/install'", html)
         self.assertIn("skillHubPost('/api/skills/toggle'", html)
-        self.assertIn("安装与启停接口后续接入", html)
+        self.assertIn("安装后保存为本地 SKILL.md", html)
+        self.assertIn("不执行 GitHub 仓库代码", html)
+        self.assertIn("skill_traces", html)
+        self.assertIn("本地文件：", html)
         self.assertIn("查看 GitHub", html)
         self.assertIn("复制链接", html)
-        self.assertIn("待接入", html)
-        self.assertIn("OpenAI Agents SDK", html)
-        self.assertIn("MCP Servers", html)
+        self.assertIn("GitHub 精选", html)
 
     def test_skillhub_service_installs_toggles_and_uninstalls_curated_skills(self):
         from internal.skills import SkillHubService
@@ -2268,7 +2314,9 @@ class P0BaselineTests(unittest.TestCase):
 
             market = service.marketplace_payload()
             self.assertEqual(market["hub_status"], "ok")
-            self.assertTrue(any(item["id"] == "rag-benchmark" for item in market["featured"]))
+            self.assertTrue(any(item["id"] == "python-style" for item in market["featured"]))
+            self.assertTrue(any(item["id"] == "anthropic-frontend-design" for item in market["github"]))
+            self.assertTrue(all(item["installable"] for item in market["featured"] + market["github"]))
 
             install = service.install("python-style")
             self.assertTrue(install["success"])
@@ -2285,6 +2333,7 @@ class P0BaselineTests(unittest.TestCase):
             self.assertTrue(active[0]["path"].endswith("SKILL.md"))
             self.assertGreater(active[0]["content_chars"], 100)
             self.assertEqual(service.active_instructions("今天天气怎么样？"), [])
+            self.assertEqual(service.active_instructions("搜索 Python 3.14 最新变化"), [])
 
             toggled = service.toggle("python-style", False)
             self.assertFalse(toggled["enabled"])
@@ -2299,6 +2348,25 @@ class P0BaselineTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "未知 skill_id"):
                 service.install("not-installed")
+
+    def test_skillhub_downloads_pinned_allowlisted_github_skill(self):
+        response = MagicMock()
+        response.content = b"---\nname: frontend-design\n---\n\n# Frontend Design\n\nUse deliberate visual choices."
+        response.raise_for_status.return_value = None
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "internal.skills.skillhub.requests.get", return_value=response
+        ) as request_get:
+            service = SkillHubService(tmp, enabled=True)
+            result = service.install("anthropic-frontend-design")
+
+            self.assertTrue(result["success"])
+            request_url = request_get.call_args.args[0]
+            self.assertIn("raw.githubusercontent.com/anthropics/skills/", request_url)
+            self.assertNotIn("/main/", request_url)
+            installed = service.installed()["skills"][0]
+            self.assertTrue(installed["local_path"].endswith("SKILL.md"))
+            active = service.active_instructions("请帮我优化界面设计")
+            self.assertEqual(active[0]["id"], "anthropic-frontend-design")
 
     def test_agent_injects_enabled_skill_instructions_progressively(self):
         cfg = default_config()
@@ -5538,6 +5606,15 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("32", args)
         self.assertEqual(args[-4:], ["python:3.11-alpine", "sh", "-c", "echo hello"])
 
+    def test_default_sandbox_image_matches_python_allowlist(self):
+        from internal.sandbox import SandboxConfig
+
+        cfg = SandboxConfig()
+
+        self.assertEqual(cfg.image, "python:3.11-alpine")
+        self.assertIn("python3", cfg.allowlist)
+        self.assertNotIn("node", cfg.allowlist)
+
     def test_exec_command_docker_backend_reports_unavailable_without_daemon(self):
         from internal.sandbox import exec_command_sandbox
 
@@ -6509,6 +6586,12 @@ class P0BaselineTests(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertEqual(result.error.code, "configuration")
         self.assertIn("Tavily 搜索未配置", result.error.message)
+
+    def test_web_search_prefers_official_domains_for_known_technologies(self):
+        from internal.tools.tools import _official_search_domains
+
+        self.assertIn("docs.python.org", _official_search_domains("Python 3.14 最新变化"))
+        self.assertEqual(_official_search_domains("杭州周末去哪玩"), [])
 
     def test_weather_network_failure_is_structured_retryable_error(self):
         executor = ToolExecutor(default_tools())

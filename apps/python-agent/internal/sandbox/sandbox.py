@@ -13,7 +13,6 @@ _EXEC_ALLOWLIST = {
     "echo",
     "head",
     "ls",
-    "node",
     "python",
     "python3",
     "pwd",
@@ -65,7 +64,7 @@ _EXEC_WARN_RULES = [
 @dataclass
 class SandboxConfig:
     backend: str = "local"
-    image: str = "ubuntu:22.04"
+    image: str = "python:3.11-alpine"
     timeout_s: int = 10
     max_output: int = 4000
     memory_mb: int = 128
@@ -79,7 +78,7 @@ class SandboxConfig:
     def from_obj(cls, cfg: Optional[Any] = None) -> "SandboxConfig":
         return cls(
             backend=str(getattr(cfg, "sandbox_backend", os.environ.get("AGI_SANDBOX_BACKEND", "local")) or "local"),
-            image=str(getattr(cfg, "sandbox_image", os.environ.get("AGI_SANDBOX_IMAGE", "ubuntu:22.04")) or "ubuntu:22.04"),
+            image=str(getattr(cfg, "sandbox_image", os.environ.get("AGI_SANDBOX_IMAGE", "python:3.11-alpine")) or "python:3.11-alpine"),
             timeout_s=int(getattr(cfg, "sandbox_timeout_s", os.environ.get("AGI_SANDBOX_TIMEOUT_S", 10)) or 10),
             max_output=int(getattr(cfg, "sandbox_max_output", os.environ.get("AGI_SANDBOX_MAX_OUTPUT", 4000)) or 4000),
             memory_mb=int(getattr(cfg, "sandbox_memory_mb", os.environ.get("AGI_SANDBOX_MEMORY_MB", 128)) or 128),

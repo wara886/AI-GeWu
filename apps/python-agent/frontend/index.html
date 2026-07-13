@@ -1774,14 +1774,22 @@ body {
   .controls-bar {
     padding: 8px 10px;
     gap: 8px;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  .controls-bar > * { min-width: 0; }
 
   .rag-toggle-wrap,
   .tools-btn,
   .skill-hub-btn {
     padding: 6px 10px;
+    width: 100%;
+    justify-content: center;
   }
+
+  .web-toggle-wrap { width: 100%; justify-content: center; padding: 6px 10px; }
+  .tools-btn-wrap { width: 100%; }
 
   .skill-hub-backdrop {
     padding: 12px;
@@ -1806,21 +1814,11 @@ body {
   }
 
   .controls-right {
-    margin-left: 0;
-    order: 3;
-    max-width: 45%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    display: none;
   }
 
   .runtime-status {
-    order: 4;
-    margin-left: auto;
-    max-width: 50%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    display: none;
   }
 
   .runtime-status .mobile-hide {
@@ -1828,8 +1826,11 @@ body {
   }
 
   .account-wrap {
-    margin-left: auto;
+    margin-left: 0;
   }
+
+  .theme-toggle,
+  .account-btn { width: 100%; justify-content: center; }
 
   .account-panel {
     right: -2px;
@@ -1840,10 +1841,10 @@ body {
     position: fixed;
     left: 10px;
     right: 10px;
-    top: 210px;
+    top: 212px;
     min-width: 0;
     max-width: none;
-    max-height: calc(100vh - 220px);
+    max-height: calc(100vh - 222px);
   }
 
   .messages {
@@ -1923,8 +1924,8 @@ body {
     <div class="doc-list" id="docList"></div>
   </div>
 
-  <div class="sec-label library-label foldable open" id="libraryToggle" onclick="toggleSidebarFold('libraryPanel', 'libraryToggle')">技术文档库</div>
-  <div class="blackhole library-section sidebar-fold open" id="libraryPanel" aria-hidden="false">
+  <div class="sec-label library-label foldable" id="libraryToggle" onclick="toggleSidebarFold('libraryPanel', 'libraryToggle')">技术文档库</div>
+  <div class="blackhole library-section sidebar-fold" id="libraryPanel" aria-hidden="true" inert>
     <div class="section-helper in-panel">内置技术资料，已用于知识库检索</div>
     <div class="doc-list" id="libraryDocList">
       <div class="doc-empty">暂无文档库记录</div>
@@ -2063,7 +2064,7 @@ body {
       <div>
         <div class="skill-hub-kicker">Skill Hub</div>
         <div class="skill-hub-title" id="skillHubTitle">Skill 广场</div>
-        <div class="skill-hub-subtitle">把常用能力整理成可复用技能。当前 Python 客户端先提供浏览入口，安装与启停接口后续接入。</div>
+        <div class="skill-hub-subtitle">安装后保存为本地 SKILL.md；启用时仅在命中当前问题后加载指令，不执行 GitHub 仓库代码。</div>
       </div>
       <button class="skill-hub-close" type="button" onclick="closeSkillHub()" aria-label="关闭 Skill 广场">×</button>
     </div>
@@ -3182,20 +3183,24 @@ function skillHubSections() {
   return [
     {
       title: '已安装',
-      note: '开关控制是否参与主循环',
+      note: '启用后按触发词渐进加载',
       items: installedItems.map(item => ({ ...item, installed: !item.placeholder, local: true })),
     },
     {
       title: '官方精选',
       note: skillHubStatus === 'disabled' ? 'SkillHub 已关闭' : '可安装',
-      items: (skillHubMarketplace.featured || []).map(item => ({ ...item, installed: installedIds.has(String(item.id || '')) })),
+      items: (skillHubMarketplace.featured || [])
+        .filter(item => !installedIds.has(String(item.id || '')))
+        .map(item => ({ ...item, installed: false })),
     },
     {
-      title: 'GitHub 热门',
-      note: '按推荐度排序',
-      items: (skillHubMarketplace.github || []).map(item => ({ ...item, installed: installedIds.has(String(item.id || '')) })),
+      title: 'GitHub 精选',
+      note: '固定来源与提交，安装时下载 SKILL.md',
+      items: (skillHubMarketplace.github || [])
+        .filter(item => !installedIds.has(String(item.id || '')))
+        .map(item => ({ ...item, installed: false })),
     },
-  ];
+  ].filter(section => (section.items || []).length > 0);
 }
 
 function skillCardHtml(item = {}) {
@@ -3206,20 +3211,25 @@ function skillCardHtml(item = {}) {
   const installed = Boolean(item.installed);
   const local = Boolean(item.local);
   const enabled = item.enabled !== false;
+  const sourceRef = String(item.source_ref || '');
+  const installable = item.installable !== false;
+  const locationText = item.local_path ? `本地：${item.local_path}` : '';
   return `<article class="skill-card${item.disabled ? ' is-muted' : ''}">
     <div class="skill-card-head">
       <div class="skill-name">${escHtml(item.name || '未命名 Skill')}</div>
       <span class="skill-meta">${escHtml(item.meta || (installed ? (enabled ? '已启用' : '已停用') : ''))}</span>
     </div>
     <div class="skill-desc">${escHtml(item.desc || item.description || '')}</div>
+    ${sourceRef ? `<div class="skill-meta">固定版本 ${escHtml(sourceRef.slice(0, 8))}</div>` : ''}
+    ${locationText ? `<div class="skill-meta" title="${escAttr(locationText)}">已保存到本地 SKILL.md</div>` : ''}
     <div class="skill-tags">${tags.map(tag => `<span class="skill-tag">${escHtml(tag)}</span>`).join('')}</div>
     <div class="skill-card-foot">
-      <span class="skill-meta">${disabled ? '安装能力待接入' : (installed ? '本地已安装' : '可安装到本地状态')}</span>
+      <span class="skill-meta">${disabled ? '从下方选择一个 Skill' : (installed ? '已安装 · 命中后自动加载' : (installable ? '可安全安装到本地' : '仅供参考'))}</span>
       <div class="skill-actions">
         ${sourceUrl ? `<button class="skill-action-btn" type="button" onclick="copySkillLink('${escJs(sourceUrl)}', this)">复制链接</button>` : ''}
         ${local && installed ? `<button class="skill-action-btn" type="button" onclick="toggleInstalledSkill('${escJs(item.id)}', ${enabled ? 'false' : 'true'}, this)">${enabled ? '停用' : '启用'}</button>` : ''}
         ${local && installed ? `<button class="skill-action-btn" type="button" onclick="uninstallSkill('${escJs(item.id)}', this)">卸载</button>` : ''}
-        ${!local && !disabled && !installed ? `<button class="skill-action-btn primary" type="button" onclick="installSkill('${escJs(item.id)}', this)">安装</button>` : ''}
+        ${!local && !disabled && !installed && installable ? `<button class="skill-action-btn primary" type="button" onclick="installSkill('${escJs(item.id)}', this)">安装</button>` : ''}
         ${sourceUrl ? `<button class="skill-action-btn primary" type="button" onclick="openSkillLink('${escJs(sourceUrl)}')">查看 GitHub</button>` : ''}
         ${!sourceUrl && disabled ? '<button class="skill-action-btn" type="button" disabled>待接入</button>' : ''}
       </div>
@@ -3554,6 +3564,7 @@ function processStepHtml(type, title, content = '', meta = '') {
     retrieval: ['step-retrieval', '检索'],
     memory: ['step-memory', '记忆'],
     route: ['step-route', '模式'],
+    skill: ['step-action', 'Skill'],
   };
   const [cls, label] = typeMap[type] || ['step-thought', type || '步骤'];
   const titleHtml = title ? `<div class="step-title">${escHtml(title)}</div>` : '';
@@ -3576,6 +3587,7 @@ function processRowsFromData(data) {
   const toolCall = data?.tool_call || null;
   const sources = Array.isArray(data?.search_results) ? data.search_results : [];
   const diagnostics = data?.rag_diagnostics || data?.diagnostics || {};
+  const skillTraces = Array.isArray(data?.skill_traces) ? data.skill_traces : [];
   const routes = Array.isArray(diagnostics?.active_routes) ? diagnostics.active_routes : [];
   const fallbackToChat = Boolean(diagnostics?.fallback_to_chat);
 
@@ -3617,6 +3629,15 @@ function processRowsFromData(data) {
     if (toolCall.tool_result && !sandboxHtml) {
       rows.push(processStepHtml('observation', '工具结果', String(toolCall.tool_result).slice(0, 1200)));
     }
+  }
+
+  for (const skill of skillTraces) {
+    const triggers = Array.isArray(skill?.matched_triggers) ? skill.matched_triggers.filter(Boolean) : [];
+    const detail = triggers.length ? `命中：${triggers.join('、')}` : '已按当前任务加载';
+    const path = String(skill?.path || '');
+    const projectMarker = '/apps/python-agent/';
+    const pathLabel = path.includes(projectMarker) ? path.split(projectMarker).pop() : path;
+    rows.push(processStepHtml('skill', skill?.name || skill?.id || '本地 Skill', detail, pathLabel ? `本地文件：${pathLabel}` : ''));
   }
 
   if (sources.length && !fallbackToChat) {
