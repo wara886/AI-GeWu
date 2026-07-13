@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "release_date": "2026-07-13",
+  "product": "AGI-Saber Python Agent",
+  "branch": "main",
+  "quality_gates": {
+    "minimum_unit_tests": 283,
+    "require_client_smoke": true,
+    "require_release_acceptance": true
+  },
+  "rag_benchmark": {
+    "scope": "retrieval-only",
+    "experiment": "v2.19-metadata-final-score",
+    "documents": 1500,
+    "chunks": 18307,
+    "queries": 150,
+    "reviewed_queries": 49,
+    "artifact": "benchmarks/rag-benchmark/results/experiments/v2-19-metadata-final-score/retrieval_bge_candidate_grid_formal.json",
+    "metrics": {
+      "ndcg@10": 0.7246,
+      "recall@10": 0.6480,
+      "hit_rate@10": 0.9800,
+      "hit_rate@1": 0.8600
+    }
+  }
+}
