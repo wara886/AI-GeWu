@@ -6,6 +6,7 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
 
 import requests
 from internal.sandbox import ExecResult, exec_command_sandbox, sandbox_status
@@ -251,11 +252,14 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
     if not api_key:
         return "Tavily 搜索未配置：请设置 AGI_SEARCH_API_KEY 或 TAVILY_API_KEY。"
 
+    requested_results = max(1, min(int(args.get("max_results", 3) or 3), 8))
     payload = {
-        "query": query,
+        "query": _expand_web_search_query(query),
         "search_depth": "basic",
-        "include_answer": True,
-        "max_results": int(args.get("max_results", 3) or 3),
+        # Tavily's generated answer can merge unrelated claims. The product
+        # model must synthesize only from inspectable source snippets.
+        "include_answer": False,
+        "max_results": min(10, max(6, requested_results * 2)),
     }
     official_domains = _official_search_domains(query)
     if official_domains:
@@ -269,13 +273,14 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
         logger.warning("Tavily 搜索失败: %s", e)
         return f"Tavily 搜索失败：{e}"
 
+    results = _filter_web_results(data.get("results") or [], limit=requested_results)
     lines = [f"Tavily 搜索结果：{query}"]
-    if data.get("answer"):
-        lines.append(f"摘要：{data['answer']}")
-    for idx, item in enumerate(data.get("results") or [], 1):
+    if not results:
+        lines.append("没有找到可核验的非社交媒体来源。")
+    for idx, item in enumerate(results, 1):
         title = item.get("title") or item.get("url") or f"结果 {idx}"
         url = item.get("url", "")
-        content = item.get("content", "")
+        content = _sanitize_web_snippet(item.get("content", ""))
         lines.append(f"{idx}. {title}\n{url}\n{content}".strip())
     return "\n\n".join(lines)
 
@@ -304,12 +309,75 @@ def _official_search_domains(query: str) -> List[str]:
         (r"\bpostgres(?:ql)?\b", ["postgresql.org"]),
         (r"\bmilvus\b", ["milvus.io"]),
         (r"\bneo4j\b|\bcypher\b", ["neo4j.com"]),
+        (r"周杰伦|jay\s*chou", ["jvrmusic.com", "youtube.com", "music.apple.com", "open.spotify.com"]),
+        (r"梅西|lionel\s*messi|世界杯|world\s*cup", ["fifa.com", "afa.com.ar", "intermiamicf.com", "reuters.com", "espn.com"]),
     ]
     domains: List[str] = []
     for pattern, candidates in rules:
         if re.search(pattern, text):
             domains.extend(candidates)
     return list(dict.fromkeys(domains))[:6]
+
+
+def _expand_web_search_query(query: str) -> str:
+    text = str(query or "").strip()
+    lowered = text.lower()
+    additions: List[str] = []
+    aliases = (
+        (("周杰伦", "jay chou"), "Jay Chou JVR Music"),
+        (("梅西", "lionel messi"), "Lionel Messi"),
+        (("世界杯", "world cup"), "FIFA World Cup"),
+    )
+    for markers, alias in aliases:
+        if any(marker in lowered for marker in markers) and alias.lower() not in lowered:
+            additions.append(alias)
+    dynamic_markers = ("最新", "现在", "目前", "今年", "参赛", "还在", "latest", "current", "today")
+    if any(marker in lowered for marker in dynamic_markers):
+        additions.extend([time.strftime("%Y"), "official latest"])
+    return " ".join([text, *dict.fromkeys(additions)]).strip()
+
+
+def _filter_web_results(results: List[Dict[str, Any]], *, limit: int) -> List[Dict[str, Any]]:
+    blocked_hosts = {
+        "facebook.com",
+        "instagram.com",
+        "tiktok.com",
+        "threads.net",
+        "x.com",
+    }
+    filtered: List[Dict[str, Any]] = []
+    seen_urls = set()
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        try:
+            host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+        except ValueError:
+            host = ""
+        if not url or any(host == blocked or host.endswith("." + blocked) for blocked in blocked_hosts):
+            continue
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+        filtered.append(item)
+        if len(filtered) >= max(1, int(limit or 1)):
+            break
+    return filtered
+
+
+def _sanitize_web_snippet(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    injection_patterns = (
+        r"ignore\s+(all\s+)?previous\s+instructions?",
+        r"system\s+prompt",
+        r"developer\s+message",
+        r"忽略(以上|之前|所有)指令",
+        r"系统提示词",
+    )
+    for pattern in injection_patterns:
+        text = re.sub(pattern, "[已过滤网页指令]", text, flags=re.I)
+    return text[:1600]
 
 
 def search_web_tool(args: Dict[str, str], cfg: Optional[Any] = None) -> ToolResult:

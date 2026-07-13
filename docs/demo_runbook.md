@@ -80,7 +80,7 @@ cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
   --rag-quality
 ```
 
-该命令覆盖编译、289 个单测、冻结 benchmark、客户端 smoke、trace/recovery、
+该命令覆盖编译、295 个单测、冻结 benchmark、客户端 smoke、trace/recovery、
 Skill 生命周期、光学科研工作流、49 题 RAG 体验门禁和完整产品验收。
 
 ## 科研工作流验收

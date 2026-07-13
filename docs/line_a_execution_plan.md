@@ -6,7 +6,7 @@ set of isolated features. Each stage has its own verification, commit, and push.
 ## Current Baseline
 
 - Branch: `main`, synchronized with `origin/main` before A0.
-- Python unit suite: 289 tests passing on 2026-07-13.
+- Python unit suite: 295 tests passing on 2026-07-13.
 - Infrastructure available locally: PostgreSQL, Milvus, Elasticsearch, Neo4j,
   Kafka, and Docker sandbox.
 - RAG benchmark source of truth: v2.19 retrieval-only, `NDCG@10=0.7246`,

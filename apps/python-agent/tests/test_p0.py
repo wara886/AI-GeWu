@@ -8,6 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import requests
 import yaml
 
 
@@ -32,7 +33,15 @@ from internal.rag.learning_import import build_learning_chunks, import_learning_
 from internal.rag.meta_tags import classify_meta_tags, score_meta_tag_match
 from internal.runtime.runtime import RuntimeState
 from internal.skills import SkillHubService
-from internal.tools.tools import ToolExecutor, ToolResult, default_tools, exec_command_tool
+from internal.tools.tools import (
+    ToolExecutor,
+    ToolResult,
+    _expand_web_search_query,
+    _filter_web_results,
+    default_tools,
+    exec_command_tool,
+    search_web,
+)
 
 
 def build_learning_chunks_from_text_for_test(text: str):
@@ -2093,11 +2102,16 @@ class P0BaselineTests(unittest.TestCase):
                 calls.append((tool_name, args))
                 return ToolResult(success=True, payload="Tavily 搜索结果：FastAPI\n摘要：FastAPI 最新资料")
 
+        class FakeLLM:
+            def chat(self, messages, system_prompt=""):
+                return system_prompt
+
         agent = UnifiedAgent.__new__(UnifiedAgent)
         agent.tool_executor = FakeExecutor()
+        agent.llm = FakeLLM()
         agent._record_tool_trace = lambda tool_name, result: None
         agent._current_runtime = lambda: None
-        agent._chat_response = lambda mem_prefix, hist_msgs: mem_prefix
+        agent._compact_chat_answer = lambda answer, messages: answer
 
         answer, tool_call = agent._chat_with_web_search(
             "FastAPI 最新版本有什么变化？",
@@ -2108,6 +2122,109 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("FastAPI 最新版本有什么变化？", calls[0][1]["query"])
         self.assertIn("Tavily 搜索结果", answer)
         self.assertTrue(tool_call["success"])
+
+    def test_web_enhanced_chat_splits_compound_query(self):
+        calls = []
+
+        class FakeExecutor:
+            def call_structured(self, tool_name, args):
+                calls.append(args["query"])
+                return ToolResult(
+                    success=True,
+                    payload=f"Tavily 搜索结果：{args['query']}\n\n1. 官方来源\nhttps://example.com/source\n证据",
+                )
+
+        class FakeLLM:
+            def chat(self, messages, system_prompt=""):
+                self.system_prompt = system_prompt
+                return "1. 歌曲信息待来源确认。\n2. 参赛信息待来源确认。"
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = FakeExecutor()
+        agent.llm = FakeLLM()
+        agent._record_tool_trace = lambda tool_name, result: None
+        agent._current_runtime = lambda: None
+        agent._compact_chat_answer = lambda answer, messages: answer
+
+        answer, tool_call = agent._chat_with_web_search(
+            "周杰伦最新的歌是什么？梅西会参加世界杯吗？",
+            [SimpleNamespace(role="user", content="周杰伦最新的歌是什么？梅西会参加世界杯吗？")],
+        )
+
+        self.assertEqual(calls, ["周杰伦最新的歌是什么？", "梅西会参加世界杯吗？"])
+        self.assertEqual(tool_call["metadata"]["query_count"], "2")
+        self.assertIn("来源", answer)
+
+    def test_web_enhanced_chat_retries_provider_high_risk_false_positive(self):
+        class FakeExecutor:
+            def call_structured(self, tool_name, args):
+                return ToolResult(
+                    success=True,
+                    payload="Tavily 搜索结果：周杰伦\n\n1. 官方来源\nhttps://example.com/jay\n最新发行信息",
+                )
+
+        class FakeLLM:
+            def __init__(self):
+                self.calls = 0
+
+            def chat(self, messages, system_prompt=""):
+                self.calls += 1
+                if self.calls == 1:
+                    return "The request was rejected because it was considered high risk"
+                return "目前可核验的最新发行信息见官方来源。"
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = FakeExecutor()
+        agent.llm = FakeLLM()
+        agent._record_tool_trace = lambda tool_name, result: None
+        agent._current_runtime = lambda: None
+        agent._compact_chat_answer = lambda answer, messages: answer
+
+        answer, _tool_call = agent._chat_with_web_search(
+            "周杰伦最新的歌是什么？",
+            [SimpleNamespace(role="user", content="周杰伦最新的歌是什么？")],
+        )
+
+        self.assertEqual(agent.llm.calls, 2)
+        self.assertNotIn("high risk", answer.lower())
+        self.assertIn("官方来源", answer)
+
+    def test_tavily_disables_generated_answer_and_filters_social_results(self):
+        cfg = SimpleNamespace(search_api_key="key", search_api_url="https://api.tavily.com/search")
+        response = {
+            "answer": "不要使用这个自动摘要",
+            "results": [
+                {"title": "社交传闻", "url": "https://www.instagram.com/p/rumor", "content": "传闻"},
+                {"title": "官方资料", "url": "https://www.fifa.com/story", "content": "官方说明"},
+            ],
+        }
+        with patch("internal.tools.tools._call_tavily", return_value=response) as mocked:
+            result = search_web({"query": "梅西世界杯", "max_results": "4"}, cfg)
+
+        payload = mocked.call_args.args[2]
+        self.assertFalse(payload["include_answer"])
+        self.assertNotIn("不要使用这个自动摘要", result)
+        self.assertNotIn("instagram.com", result)
+        self.assertIn("fifa.com", result)
+
+    def test_web_result_filter_deduplicates_and_removes_social_hosts(self):
+        rows = _filter_web_results(
+            [
+                {"url": "https://facebook.com/post/1"},
+                {"url": "https://example.com/a"},
+                {"url": "https://example.com/a"},
+            ],
+            limit=4,
+        )
+        self.assertEqual([item["url"] for item in rows], ["https://example.com/a"])
+
+    def test_web_search_query_adds_bilingual_dynamic_context(self):
+        expanded = _expand_web_search_query("梅西现在还在26年世界杯踢球吗？")
+
+        self.assertIn("Lionel Messi", expanded)
+        self.assertIn("FIFA World Cup", expanded)
+        self.assertIn(time.strftime("%Y"), expanded)
+        self.assertIn("official latest", expanded)
 
     def test_chat_compaction_preserves_code_and_json_answers(self):
         class FakeLLM:
@@ -6739,6 +6856,22 @@ class P0BaselineTests(unittest.TestCase):
 
             self.assertTrue(result["removed"])
             self.assertFalse(os.path.exists(skill_dir))
+
+    def test_remote_skill_install_retries_transient_download_failure(self):
+        response = MagicMock()
+        response.content = b"---\nname: doc-coauthoring\n---\n# Doc Co-authoring\nInstructions.\n"
+        response.ok = True
+        response.raise_for_status.return_value = None
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+            with patch(
+                "internal.skills.skillhub.requests.get",
+                side_effect=[requests.Timeout("temporary"), response],
+            ) as mocked:
+                result = service.install("anthropic-doc-coauthoring")
+
+        self.assertTrue(result["success"])
+        self.assertEqual(mocked.call_count, 2)
 
     def test_weather_network_failure_is_structured_retryable_error(self):
         executor = ToolExecutor(default_tools())

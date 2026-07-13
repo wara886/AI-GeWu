@@ -13,6 +13,7 @@ import requests
 
 _ANTHROPIC_SKILLS_REF = "9d2f1ae187231d8199c64b5b762e1bdf2244733d"
 _MAX_REMOTE_SKILL_BYTES = 64 * 1024
+_REMOTE_DOWNLOAD_ATTEMPTS = 3
 
 
 @dataclass(frozen=True)
@@ -230,11 +231,20 @@ class SkillHubService:
         url = str(manifest.remote_skill_url or "").strip()
         if not url.startswith("https://raw.githubusercontent.com/anthropics/skills/"):
             raise ValueError("远程 Skill 来源不在允许列表中")
-        try:
-            response = requests.get(url, timeout=(3, 15))
-            response.raise_for_status()
-        except requests.RequestException as exc:
-            raise ValueError(f"下载 Skill 失败：{exc}") from exc
+        response = None
+        last_error: requests.RequestException | None = None
+        for attempt in range(_REMOTE_DOWNLOAD_ATTEMPTS):
+            try:
+                response = requests.get(url, timeout=(3, 15))
+                response.raise_for_status()
+                last_error = None
+                break
+            except requests.RequestException as exc:
+                last_error = exc
+                if attempt + 1 < _REMOTE_DOWNLOAD_ATTEMPTS:
+                    time.sleep(0.25 * (attempt + 1))
+        if response is None or last_error is not None:
+            raise ValueError(f"下载 Skill 失败：{last_error}") from last_error
         content = response.content
         if not content or len(content) > _MAX_REMOTE_SKILL_BYTES:
             raise ValueError("远程 Skill 内容为空或超过 64KB 限制")

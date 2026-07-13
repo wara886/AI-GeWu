@@ -42,7 +42,7 @@ cd apps/python-agent
 
 Final gate passed against the live client on 2026-07-13:
 
-- Python unit tests: 289 passed
+- Python unit tests: 295 passed after web-search and Skill download regression additions
 - Frozen v2.19 retrieval artifact: `NDCG@10=0.7246`,
   `Recall@10=0.6480`, `Hit@10=0.9800`
 - Client smoke: passed
