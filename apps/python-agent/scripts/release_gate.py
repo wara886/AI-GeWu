@@ -53,6 +53,13 @@ def main() -> int:
         _run("whitespace", ["git", "diff", "--check"], REPO_ROOT)
         if args.base_url:
             _run("client-smoke", [python, "scripts/client_smoke.py", "--base-url", args.base_url], APP_ROOT)
+            trace_smoke = APP_ROOT / "scripts" / "trace_recovery_smoke.py"
+            if trace_smoke.exists():
+                _run(
+                    "trace-recovery",
+                    [python, str(trace_smoke), "--base-url", args.base_url],
+                    APP_ROOT,
+                )
             if args.rag_quality:
                 _run(
                     "rag-quality",

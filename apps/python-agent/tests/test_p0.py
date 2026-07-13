@@ -2547,6 +2547,47 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(len(replay["timeline"]), 2)
         self.assertEqual(replay["timeline"][1]["tool"], "get_weather")
 
+    def test_snapshot_trace_payload_normalizes_runtime_state(self):
+        from internal.handler.handler import _snapshot_trace_payload
+
+        trace = _snapshot_trace_payload({
+            "task_id": "task-trace",
+            "created_at": "2026-07-13T00:00:00",
+            "state": {
+                "task_id": "task-trace",
+                "user_id": "trace-user",
+                "query": "执行命令",
+                "mode": "tool",
+                "status": "failed",
+                "phase": "failed",
+                "started_at": 10.0,
+                "updated_at": 12.5,
+                "error": "blocked",
+                "events": [{"event": "start", "ts": 10.0}, {"event": "fail", "ts": 12.5}],
+                "graph": {"nodes": [{"id": "start"}], "edges": []},
+                "tool_call": {"tool_name": "exec_command", "success": False},
+            },
+        })
+
+        self.assertEqual(trace["task_id"], "task-trace")
+        self.assertEqual(trace["user_id"], "trace-user")
+        self.assertEqual(trace["duration_ms"], 2500)
+        self.assertEqual(trace["status"], "failed")
+        self.assertFalse(trace["tool_call"]["success"])
+        self.assertTrue(trace["recovery"]["replayable"])
+        self.assertTrue(trace["recovery"]["resumable"])
+
+    def test_snapshot_ownership_isolated_and_legacy_defaults_safe(self):
+        from internal.handler.handler import _snapshot_owned_by
+
+        owned = {"state": {"user_id": "user-a"}}
+        legacy = {"state": {"query": "old task"}}
+
+        self.assertTrue(_snapshot_owned_by(owned, "user-a"))
+        self.assertFalse(_snapshot_owned_by(owned, "user-b"))
+        self.assertTrue(_snapshot_owned_by(legacy, "default_user"))
+        self.assertFalse(_snapshot_owned_by(legacy, "user-a"))
+
     def test_snapshot_detail_and_replay_routes_exist(self):
         import inspect
         from internal.handler.handler import setup_routes
@@ -2556,6 +2597,7 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertIn('@app.get("/api/snapshots/{task_id}")', source)
         self.assertIn('@app.post("/api/snapshots/{task_id}/replay")', source)
+        self.assertIn('@app.get("/api/tasks/{task_id}/trace")', source)
         self.assertTrue(hasattr(Infrastructure, "get_snapshot"))
 
     def test_agent_resume_from_snapshot_builds_continuation_request(self):

@@ -2643,7 +2643,9 @@ async function loadSnapshots() {
     return;
   }
   try {
-    const data = await fetch(apiUrl('/api/snapshots?limit=5')).then(r => r.json());
+    const data = await fetch(apiUrl(`/api/snapshots?limit=5&user_id=${encodeURIComponent(currentUserId)}`), {
+      headers: authHeaders()
+    }).then(r => r.json());
     const rawSnapshots = Array.isArray(data) ? data : (data.snapshots || []);
     snapshots = rawSnapshots.filter(s => {
       const state = s.state || {};
@@ -2743,8 +2745,9 @@ function renderSnapshots(errorText = '') {
 async function replaySnapshot(taskId) {
   if (!taskId || isFileMode) return;
   try {
-    const data = await fetch(apiUrl(`/api/snapshots/${encodeURIComponent(taskId)}/replay`), {
-      method: 'POST'
+    const data = await fetch(apiUrl(`/api/snapshots/${encodeURIComponent(taskId)}/replay?user_id=${encodeURIComponent(currentUserId)}`), {
+      method: 'POST',
+      headers: authHeaders()
     }).then(async r => {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);

@@ -395,6 +395,54 @@ def _is_user_visible_snapshot(snapshot: Dict[str, Any]) -> bool:
     return not any(marker in value for marker in hidden_markers for value in values)
 
 
+def _snapshot_owner(snapshot: Dict[str, Any]) -> str:
+    state = snapshot.get("state") if isinstance(snapshot.get("state"), dict) else {}
+    return str(state.get("user_id") or snapshot.get("user_id") or "").strip()
+
+
+def _snapshot_owned_by(snapshot: Dict[str, Any], user_id: str) -> bool:
+    owner = _snapshot_owner(snapshot)
+    if owner:
+        return owner == str(user_id or "default_user")
+    # Legacy snapshots predate ownership metadata. Keep them visible only to
+    # the legacy default user instead of leaking them to every guest profile.
+    return str(user_id or "default_user") == "default_user"
+
+
+def _snapshot_trace_payload(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    state = snapshot.get("state") if isinstance(snapshot.get("state"), dict) else {}
+    replay = _snapshot_replay_payload(snapshot)
+    started_at = float(state.get("started_at") or 0)
+    finished_at = float(state.get("completed_at") or state.get("interrupted_at") or state.get("updated_at") or 0)
+    duration_ms = max(0, int((finished_at - started_at) * 1000)) if started_at and finished_at else 0
+    status = str(state.get("status") or "saved")
+    return {
+        "success": True,
+        "task_id": replay.get("task_id", ""),
+        "user_id": _snapshot_owner(snapshot),
+        "query": replay.get("query", ""),
+        "mode": replay.get("mode", ""),
+        "status": status,
+        "phase": state.get("phase", ""),
+        "duration_ms": duration_ms,
+        "started_at": state.get("started_at"),
+        "completed_at": state.get("completed_at"),
+        "interrupted_at": state.get("interrupted_at"),
+        "error": state.get("error", ""),
+        "interrupted": bool(state.get("interrupted", False)),
+        "timeline": replay.get("timeline", []),
+        "graph": state.get("graph") if isinstance(state.get("graph"), dict) else {"nodes": [], "edges": []},
+        "steps": state.get("steps") if isinstance(state.get("steps"), list) else [],
+        "tool_call": state.get("tool_call") if isinstance(state.get("tool_call"), dict) else None,
+        "replan": state.get("replan") if isinstance(state.get("replan"), dict) else None,
+        "recovery": {
+            "replayable": bool(replay.get("timeline")),
+            "resumable": status.lower() in {"failed", "interrupted", "completed"},
+        },
+        "created_at": snapshot.get("created_at"),
+    }
+
+
 def _stream_stage_plan(req: ChatRequest) -> List[Dict[str, str]]:
     if req.selected_tools:
         return [
@@ -1167,29 +1215,44 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return {"ok": True, "id": req.id, "success": True}
 
     @app.get("/api/snapshots")
-    async def snapshots(limit: int = 50):
+    async def snapshots(limit: int = 50, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         try:
+            scoped_user_id = _user_id_from_auth(authorization, user_id)
             requested = max(1, min(int(limit or 50), 200))
             raw = inf.list_snapshots(limit=max(requested * 3, 50))
-            visible = [item for item in raw if _is_user_visible_snapshot(item)]
+            visible = [
+                item
+                for item in raw
+                if _is_user_visible_snapshot(item) and _snapshot_owned_by(item, scoped_user_id)
+            ]
             return {"snapshots": visible[:requested], "success": True}
         except Exception as e:
             logger.error("加载快照失败: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.get("/api/snapshots/{task_id}")
-    async def snapshot_detail(task_id: str):
+    async def snapshot_detail(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         snapshot = inf.get_snapshot(task_id)
-        if not snapshot:
+        scoped_user_id = _user_id_from_auth(authorization, user_id)
+        if not snapshot or not _snapshot_owned_by(snapshot, scoped_user_id):
             raise HTTPException(status_code=404, detail="任务快照不存在")
         return {**snapshot, "success": True}
 
     @app.post("/api/snapshots/{task_id}/replay")
-    async def snapshot_replay(task_id: str):
+    async def snapshot_replay(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         snapshot = inf.get_snapshot(task_id)
-        if not snapshot:
+        scoped_user_id = _user_id_from_auth(authorization, user_id)
+        if not snapshot or not _snapshot_owned_by(snapshot, scoped_user_id):
             raise HTTPException(status_code=404, detail="任务快照不存在")
         return _snapshot_replay_payload(snapshot)
+
+    @app.get("/api/tasks/{task_id}/trace")
+    async def task_trace(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        snapshot = inf.get_snapshot(task_id)
+        scoped_user_id = _user_id_from_auth(authorization, user_id)
+        if not snapshot or not _snapshot_owned_by(snapshot, scoped_user_id):
+            raise HTTPException(status_code=404, detail="任务轨迹不存在")
+        return _snapshot_trace_payload(snapshot)
 
     @app.post("/api/snapshots/{task_id}/resume")
     async def snapshot_resume(task_id: str, req: ResumeRequest, authorization: Optional[str] = Header(default=None)):
@@ -1197,6 +1260,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if not snapshot:
             raise HTTPException(status_code=404, detail="任务快照不存在")
         user_id = _user_id_from_auth(authorization, req.user_id)
+        if not _snapshot_owned_by(snapshot, user_id):
+            raise HTTPException(status_code=404, detail="任务快照不存在")
         opts = ChatOptions(
             use_rag=req.use_rag,
             use_web=req.use_web,

@@ -2451,6 +2451,7 @@ class UnifiedAgent:
     def _save_snapshot(self, task_id: str, steps: List[ReActStep]):
         snapshot = {
             "task_id": task_id,
+            "user_id": self.user_id,
             "steps": [{"type": s.type, "content": s.content, "tool": s.tool, "params": s.params} for s in steps],
             "timestamp": time.time(),
         }
@@ -2461,6 +2462,7 @@ class UnifiedAgent:
             return
         snapshot = runtime.snapshot()
         snapshot["type"] = "runtime"
+        snapshot["user_id"] = self.user_id
         if resp:
             snapshot["response_mode"] = resp.mode
             snapshot["interrupted"] = resp.interrupted
