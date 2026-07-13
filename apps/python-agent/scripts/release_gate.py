@@ -60,6 +60,13 @@ def main() -> int:
                     [python, str(trace_smoke), "--base-url", args.base_url],
                     APP_ROOT,
                 )
+            skill_smoke = APP_ROOT / "scripts" / "skill_lifecycle_smoke.py"
+            if skill_smoke.exists():
+                _run(
+                    "skill-lifecycle",
+                    [python, str(skill_smoke), "--base-url", args.base_url],
+                    APP_ROOT,
+                )
             if args.rag_quality:
                 _run(
                     "rag-quality",

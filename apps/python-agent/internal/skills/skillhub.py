@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -123,6 +124,9 @@ class SkillHubService:
         removed = clean_id in state
         state.pop(clean_id, None)
         self._write_state(state)
+        target = self._skill_dir(clean_id)
+        if os.path.isdir(target):
+            shutil.rmtree(target)
         return {"ok": True, "success": True, "removed": removed, "skill_id": clean_id}
 
     def toggle(self, skill_id: str, enabled: bool) -> Dict[str, Any]:

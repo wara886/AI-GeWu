@@ -6728,6 +6728,18 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("docs.python.org", _official_search_domains("Python 3.14 最新变化"))
         self.assertEqual(_official_search_domains("杭州周末去哪玩"), [])
 
+    def test_skill_uninstall_removes_local_instruction_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+            service.install("python-style")
+            skill_dir = os.path.join(tmp, "skills", "python-style")
+            self.assertTrue(os.path.isfile(os.path.join(skill_dir, "SKILL.md")))
+
+            result = service.uninstall("python-style")
+
+            self.assertTrue(result["removed"])
+            self.assertFalse(os.path.exists(skill_dir))
+
     def test_weather_network_failure_is_structured_retryable_error(self):
         executor = ToolExecutor(default_tools())
         with patch("internal.tools.tools.requests.get", side_effect=OSError("offline")):
