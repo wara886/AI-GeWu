@@ -28,11 +28,18 @@ http://127.0.0.1:8080
 
 ```bash
 cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
+cp .env.example .env
+docker compose up -d postgres elasticsearch etcd minio milvus kafka neo4j
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 python main.py
 ```
+
+这是完整功能推荐路径：基础设施运行在 Docker，Python 进程运行在宿主机，
+`exec_command` 每次调用独立的 Docker 沙箱。全量 `docker compose up --build`
+也可启动客户端，但应用容器内的命令工具默认使用受限 local 后端，避免挂载宿主机
+Docker socket。
 
 ## API 快检
 
@@ -63,6 +70,28 @@ python scripts/client_smoke.py --base-url http://127.0.0.1:8080
 ```
 
 通过标准：输出 `CLIENT_SMOKE_OK`。脚本默认走沙箱 `exec_command` 工具路径，不触发普通 LLM 对话生成。
+
+## 完整发布门禁
+
+```bash
+cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
+.venv/bin/python scripts/release_gate.py \
+  --base-url http://127.0.0.1:8080 \
+  --rag-quality
+```
+
+该命令覆盖编译、289 个单测、冻结 benchmark、客户端 smoke、trace/recovery、
+Skill 生命周期、光学科研工作流、49 题 RAG 体验门禁和完整产品验收。
+
+## 科研工作流验收
+
+```bash
+.venv/bin/python scripts/research_workflow_smoke.py \
+  --base-url http://127.0.0.1:8080
+```
+
+通过标准：输出 `RESEARCH_WORKFLOW_OK`，报告可在技术文档库重新打开，临时入库
+切片被清理，重复运行只增加报告版本。
 
 ## 用户演示路径
 

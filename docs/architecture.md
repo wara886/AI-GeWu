@@ -1,31 +1,112 @@
 # Architecture
 
-AGI-saber is organized as a practical Agent system rather than a single prompt wrapper.
+AGI-Saber is split into explicit product, decision, knowledge, execution,
+memory, and quality layers. The LLM generates language; it does not own routing,
+security policy, persistence, or release truth.
 
-## Logical Flow
+## Request path
 
-```text
-User Request
-  -> Router
-  -> Chat / RAG / Tool / ReAct mode
-  -> Memory context assembly
-  -> Retrieval or tool execution
-  -> LLM generation
-  -> State update and observable result
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as Web client
+    participant API as FastAPI / SSE
+    participant Router as Intent router
+    participant Context as Context assembly
+    participant Runtime as Agent runtime
+    participant Store as PostgreSQL
+
+    User->>UI: message and optional mode
+    UI->>API: chat or stream request
+    API->>Router: rules, mode state, history, confidence
+    alt ambiguous intent
+        Router-->>UI: three candidates plus custom input
+    else executable request
+        Router->>Context: recent turns, summary, memory, skills
+        Context->>Runtime: bounded execution context
+        Runtime->>Runtime: chat, RAG, tool, ReAct, or subagents
+        Runtime->>Store: snapshot and user-owned trace
+        Runtime-->>UI: structured events and final answer
+    end
 ```
 
-## Main Layers
+Unambiguous time, weather, web, and command requests keep their direct tool
+route even when the knowledge switch is enabled. Explicit knowledge selection
+forces RAG. A RAG miss falls back to the general model instead of refusing an
+answer, while diagnostics preserve that the answer is not library-grounded.
 
-1. Interface layer: frontend demo, HTTP handlers, and request/response contracts.
-2. Agent layer: router, planner, executor, generator, and tool orchestration.
-3. Knowledge layer: document chunks, vector retrieval, BM25 retrieval, graph recall, and ranking fusion.
-4. Memory layer: short-term session state, long-term memory, preference memory, and graph memory.
-5. Runtime layer: timeout, retry, fallback, sandbox execution, and state snapshots.
-6. Evaluation layer: Golden Queries, exact chunk metrics, doc-level auxiliary metrics, retrieval diagnostics, and RAGAS.
+## Hybrid RAG
 
-## Why This Architecture
+```mermaid
+flowchart LR
+    Q[Query] --> META[Rule-based metadata tags]
+    META --> VARIANTS[Bounded query variants]
+    VARIANTS --> M[Milvus dense]
+    VARIANTS --> E[Elasticsearch BM25]
+    VARIANTS --> G[Neo4j graph recall]
+    M --> RRF[RRF fusion]
+    E --> RRF
+    G --> RRF
+    RRF --> BOOST[Upload and metadata boost]
+    BOOST --> RERANK[Local reranker]
+    RERANK --> GATE[Answer admission]
+    GATE --> CONTEXT[Bounded cited context]
+    CONTEXT --> LLM[Answer generation]
+```
 
-General LLMs are strong at language generation but weak at private knowledge, reproducible sourcing, long-running tool workflows, and measurable quality. AGI-saber adds explicit knowledge grounding, managed memory, controlled tool execution, and benchmark feedback loops.
+PostgreSQL is the source of chunk content and document metadata. Milvus, ES,
+and Neo4j are retrieval indexes. Route failures are reported independently;
+available routes continue and the answer gate decides whether evidence is
+sufficient.
 
-The current benchmark shows that hybrid retrieval should be evaluated rather than assumed. BGE-M3 Dense is the current best formal retriever because the query set is Chinese while most official documents are English. BM25(mixed) improves keyword matching, but it remains weaker than multilingual Dense retrieval under this cross-language setting.
+## Runtime and recovery
 
+Each non-trivial request receives a task ID. Runtime state records mode, phase,
+graph nodes and edges, steps, tool result, error, replan decision, and timeline.
+Snapshots are scoped by `user_id`; list, detail, trace, replay, and resume all
+enforce ownership. Status-only resume never repeats a side-effecting tool call.
+
+SSE sends typed events such as `stage`, `graph_ready`, `node_start`, `step`,
+`node_done`, `tool_call`, `rag_result`, `token`, and `done`. The client renders
+these into one collapsible process panel rather than mixing internal events into
+the final answer.
+
+## Memory and context
+
+- Short-term turns keep immediate conversational continuity.
+- Automatic summaries compress older conversation after the configured trigger.
+- Long-term facts and preferences are stored per user and consolidated by
+  similarity, importance, and lifecycle rules.
+- Metadata tags preserve memory category and slot hints; graph-memory evolution
+  remains a Go-reference capability, not a Python release claim.
+- Quarantine controls exclude suspect memories without deleting audit history.
+- Runtime context assembly has explicit budgets for history, memory, tools, and
+  skills to prevent unbounded prompt growth.
+
+## Tool and Skill security
+
+The command tool validates input before selecting a backend. Blocked rules do
+not execute; warning-level commands require confirmation. The Docker backend
+uses no network, read-only root, temporary writable storage, dropped
+capabilities, no-new-privileges, and CPU/memory/PID/time/output limits.
+
+SkillHub is curated, not an arbitrary clone-and-run interface. Remote content is
+pinned by commit, verified by SHA-256 and manifest rules, stored under an
+isolated root, and disclosed to the prompt only after a deterministic match.
+
+## Persistence
+
+| Store | Responsibility |
+| --- | --- |
+| PostgreSQL | documents, versions, RAG chunks, user memory, snapshots |
+| Milvus | dense vector index |
+| Elasticsearch | BM25 index |
+| Neo4j | knowledge and memory graph |
+| Kafka | structured audit events |
+
+## Quality gates
+
+The project keeps offline retrieval, live retrieval, answer behavior, and UI
+acceptance separate. `scripts/release_gate.py` is the local release authority;
+it verifies the frozen metric artifact and then exercises the running product.
+See `docs/rag_quality_policy.md` for exact boundaries.

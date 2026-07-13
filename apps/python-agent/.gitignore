@@ -39,3 +39,4 @@ Thumbs.db
 config/config.local.yaml
 .env
 .env.*
+!.env.example

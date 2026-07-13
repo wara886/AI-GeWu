@@ -6,7 +6,7 @@ set of isolated features. Each stage has its own verification, commit, and push.
 ## Current Baseline
 
 - Branch: `main`, synchronized with `origin/main` before A0.
-- Python unit suite: 283 tests passing on 2026-07-13.
+- Python unit suite: 289 tests passing on 2026-07-13.
 - Infrastructure available locally: PostgreSQL, Milvus, Elasticsearch, Neo4j,
   Kafka, and Docker sandbox.
 - RAG benchmark source of truth: v2.19 retrieval-only, `NDCG@10=0.7246`,
@@ -25,6 +25,18 @@ set of isolated features. Each stage has its own verification, commit, and push.
 | A4 | Prove SkillHub lifecycle and progressive disclosure | Install, enable, match, trace, disable, uninstall | Skill lifecycle report |
 | A5 | Demonstrate a real research workflow | Document ingest, evidence retrieval, sandbox calculation, report artifact | Non-imaging optics research demo |
 | A6 | Ship the release package | Fresh-start runbook, screenshots, final release gate | Updated README and release report |
+
+## Completion status
+
+| Stage | Status | Commit |
+| --- | --- | --- |
+| A0 | Complete | `583a64e` |
+| A1 | Complete | `6073461` |
+| A2 | Complete | `8aaf586` |
+| A3 | Complete | `1ed32b3` |
+| A4 | Complete | `25c94bc` |
+| A5 | Complete | `07a5d2e` |
+| A6 | Complete | final release commit |
 
 ## Dynamic Adjustment Rule
 
