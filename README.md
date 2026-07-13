@@ -29,17 +29,14 @@ AI 时代的个人学习与科研智能助手。
 - **文档库**：支持版本化 Markdown 文档、读取、重新入库 RAG 和报告保存。
 - **工具系统**：内置时间、天气、联网搜索、知识库搜索、文档操作和受限命令执行，
   支持注册 HTTP MCP 工具。
-- **Skill 广场**：内置 Python 代码风格和简洁技术回答 Skill；可安装两个固定 commit
-  的 Anthropic 开源 Skill。Skill 只注入匹配到的 `SKILL.md`，不会执行仓库代码。
+- **Skill 广场**：提供光学科研分析、RAG 质量审计、Agent 运行诊断和模型实验设计四个
+  项目专属 Skill；只在命中任务时渐进式加载对应 `SKILL.md`。
 - **可恢复运行时**：任务保存状态、步骤、图、工具结果和时间线；支持用户隔离的 trace、
   replay、状态恢复、取消、重试和失败后 replan。
 - **沙箱执行**：Docker / local / mock 三种后端；Docker 模式启用网络隔离、只读根文件
   系统、能力移除、no-new-privileges 和 CPU/内存/PID/超时限制。
 - **基础设施降级**：PostgreSQL、Milvus、Elasticsearch、Kafka、Neo4j 按连接状态
   降级，不会因为单个检索后端失效而让整个服务无法启动。
-
-> Python 版当前没有照搬 Go 版的 `RaceGroup` 首胜竞速调度和 Neo4j GraphMemory。
-> 已实现任务图轨迹、恢复和知识图谱 RAG，但不会把尚未实现的内部深度写成已对齐功能。
 
 ## 架构概览
 
@@ -71,8 +68,7 @@ flowchart TB
   API --> Kafka["Kafka Audit"]
 ```
 
-更详细的边界见 [架构文档](docs/architecture.md) 和
-[Go 对齐状态](docs/go_alignment_status.md)。
+更详细的组件职责和边界见 [架构文档](docs/architecture.md)。
 
 ## 技术栈
 
@@ -81,7 +77,6 @@ flowchart TB
 - Runtime：SSE、线程隔离、任务快照、Docker Sandbox、Kafka。
 - Frontend：原生 HTML / CSS / JavaScript、Markdown、代码高亮、Mermaid。
 - LLM API：OpenAI-compatible Chat Completions，当前支持 MiMo、DeepSeek 或自定义服务。
-- Evaluation：Golden Queries、NDCG / Recall / HitRate、49 题产品 RAG 门禁和真实客户端验收。
 
 ## 快速开始
 
@@ -169,30 +164,6 @@ docker compose up -d --build
 应用容器已处于隔离边界内，因此命令工具默认使用受限 local 后端。不要为了嵌套 Docker
 而把宿主机 Docker socket 挂载给应用容器。
 
-## 常用命令
-
-```bash
-cd apps/python-agent
-
-# 单元测试
-.venv/bin/python -m pytest tests -q
-
-# 快速客户端 smoke
-.venv/bin/python scripts/client_smoke.py --base-url http://127.0.0.1:8080
-
-# 完整发布门禁
-.venv/bin/python scripts/release_gate.py \
-  --base-url http://127.0.0.1:8080 \
-  --rag-quality
-
-# 光学科研闭环
-.venv/bin/python scripts/research_workflow_smoke.py \
-  --base-url http://127.0.0.1:8080
-
-# 停止基础设施
-docker compose down
-```
-
 ## 使用流程
 
 1. 打开 `http://127.0.0.1:8080`，可直接免登录使用；需要跨会话用户隔离时再注册登录。
@@ -210,10 +181,10 @@ SkillHub 位于 `apps/python-agent/internal/skills/skillhub.py`。当前清单�
 
 | Skill | 作用 | 典型触发词 | 来源 |
 | --- | --- | --- | --- |
-| Python Code Style | 未指定语言时默认 Python，保留代码块与结构 | 代码、算法、LeetCode、两数之和 | 本项目内置 |
-| Concise Technical Answer | 技术概念默认短而直接 | 简洁、短一点、是什么、解释一下 | 本项目内置 |
-| Anthropic Frontend Design | 界面设计、配色、布局和视觉自检 | 前端设计、UI设计、优化界面 | [Anthropic Skills](https://github.com/anthropics/skills/tree/main/skills/frontend-design) |
-| Anthropic Doc Co-authoring | 上下文收集、分段共创、读者测试 | 写技术文档、PRD、RFC、设计文档 | [Anthropic Skills](https://github.com/anthropics/skills/tree/main/skills/doc-coauthoring) |
+| 光学科研分析 | 公式假设、量纲、计算、仿真与实验验证 | CPC、接受角、集光比、光线追迹 | 本项目内置 |
+| RAG 质量审计 | 定位语料、索引、召回、融合、重排与生成故障 | NDCG、HitRate、答非所问、reranker | 本项目内置 |
+| Agent 运行诊断 | 用 SSE、trace、snapshot 和工具结果定位运行故障 | 状态串扰、取消污染、节点重试、沙箱故障 | 本项目内置 |
+| 模型实验设计 | 数据切分、H100 训练、基线、消融与复现 | 多卡训练、LoRA、光学模型、消融实验 | 本项目内置 |
 
 调用链：
 
@@ -222,7 +193,7 @@ sequenceDiagram
   participant UI as Skill 广场
   participant API as /api/skills
   participant Hub as SkillHubService
-  participant Disk as isolated skill directory
+  participant Disk as Skill 隔离目录
   participant Agent as UnifiedAgent
   participant LLM as LLM
 
@@ -235,17 +206,9 @@ sequenceDiagram
   Agent-->>UI: answer + skill_traces
 ```
 
-边界说明：
-
-- 远程 Skill 固定到 commit `9d2f1ae187231d8199c64b5b762e1bdf2244733d`。
-- 只允许 `raw.githubusercontent.com/anthropics/skills`，单文件不超过 64 KB。
-- 安装时验证 `SKILL.md`、保存 SHA-256；不会 clone 仓库，也不会执行代码。
-- 只有已安装、已启用且命中触发词的 Skill 才进入上下文，单次最多加载 2 个、每个最多
-  1,800 字符。
-- `skill_traces` 会记录命中 Skill、触发词、本地路径和内容长度，便于确认是否真的调用。
-- 停用后立即停止加载；卸载会同时删除状态和本地目录。
-
-详细说明和验证命令见 [SkillHub 文档](docs/skillhub.md)。
+只有已安装、已启用且命中触发词的 Skill 才进入上下文，单次最多加载 2 个、每个最多
+1,800 字符。安装时保存 SHA-256 manifest；`skill_traces` 记录命中项、触发词、本地路径
+和内容长度。Skill 不会获得额外工具权限，也不会绕过 RAG、联网或沙箱安全边界。
 
 ## API 摘要
 
@@ -299,10 +262,9 @@ SSE 事件主要包括：`start`、`stage`、`route`、`memory`、`graph_ready`�
 │   │   ├── tools/               # 时间、天气、联网、MCP、命令
 │   │   ├── infra/               # PostgreSQL、Milvus、ES、Kafka、Neo4j
 │   │   └── handler/             # FastAPI 路由和 SSE 协议
-│   ├── scripts/                 # 导入、benchmark、smoke、发布门禁
+│   ├── scripts/                 # 导入、smoke、发布门禁
 │   └── docker-compose.yml       # 本地基础设施与应用容器
-├── benchmarks/rag-benchmark/    # 1,500 文档与 Golden Queries
-└── docs/                        # 架构、运行手册、质量策略、验收报告
+└── docs/                        # 架构与运行手册
 ```
 
 ## 数据与持久化
@@ -310,7 +272,7 @@ SSE 事件主要包括：`start`、`stage`、`route`、`memory`、`graph_ready`�
 - PostgreSQL：用户、聊天历史、长期记忆、偏好、RAG chunks、版本化文档和任务快照。
 - Milvus：BGE-M3 向量索引。
 - Elasticsearch：BM25 关键词索引。
-- Neo4j：技术知识图谱；Python 版当前不宣称已实现 Go GraphMemory。
+- Neo4j：技术知识图谱和图召回。
 - Kafka：结构化审计事件。
 - 本地 Skill 目录：安装状态、`SKILL.md` 和 SHA-256 manifest，不提交 Git。
 
@@ -328,19 +290,6 @@ SSE 事件主要包括：`start`、`stage`、`route`、`memory`、`graph_ready`�
 | `sandbox.backend` | `docker` / `local` / `mock` |
 | `search.api_key` | Tavily 联网增强密钥 |
 | `server.port` | 服务端口，默认 `8080` |
-
-## RAG 评测状态
-
-不同层指标严格分开，不把离线检索结果写成客户端回答正确率：
-
-| 范围 | 数据 | 结果 |
-| --- | --- | --- |
-| v2.19 离线 retrieval-only | 1,500 文档、18,307 chunks、150 queries | `NDCG@10=0.7246`、`Recall@10=0.6480`、`Hit@10=0.9800` |
-| 当前线上产品检索 | 150 条真实 API query | `NDCG@10=0.6604`、`Recall@10=0.5640`、`Hit@10=0.9867` |
-| 产品 RAG 体验门禁 | 49 条技术、越界和混合问题 | `49/49` 通过 |
-
-详情见 [RAG 质量策略](docs/rag_quality_policy.md) 和
-[Benchmark 报告](docs/benchmark_report.md)。
 
 ## 部署说明
 
@@ -367,11 +316,6 @@ SSE 事件主要包括：`start`、`stage`、`route`、`memory`、`graph_ready`�
 Skill 必须处于启用状态，且 query 命中其触发词。最终响应中的 `skill_traces` 和过程面板
 会显示是否加载；未命中时不会把整份 Skill 塞进上下文。
 
-**GitHub Skill 会运行远程代码吗？**
-
-不会。Python 版只下载固定 commit 的 `SKILL.md`，校验大小、格式和 SHA-256，不 clone
-仓库、不安装依赖、不执行脚本。
-
 **Milvus 报维度错误？**
 
 确认 `rag.rag_milvus_dim`、embedding 模型输出和现有 collection 维度一致。更换向量模型
@@ -381,22 +325,6 @@ Skill 必须处于启用状态，且 query 命中其触发词。最终响应中�
 
 这是产品设计：知识库没有直接证据时使用通用模型回答，并在诊断中标记来源；不会伪装成
 知识库结论。
-
-## 测试状态
-
-当前发布门禁包括：
-
-- 295 个 Python 单元测试。
-- 客户端 smoke、任务 trace/recovery、Skill 生命周期和光学科研闭环。
-- 49 条产品 RAG 体验题。
-- 8 条完整用户验收路径。
-
-```bash
-cd apps/python-agent
-.venv/bin/python scripts/release_gate.py \
-  --base-url http://127.0.0.1:8080 \
-  --rag-quality
-```
 
 ## 许可证
 

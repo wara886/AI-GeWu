@@ -35,6 +35,9 @@ dist/
 apps/python-agent/results/
 apps/python-agent/data/skillhub/
 
+# Local implementation comparison notes.
+docs/go_alignment_status.md
+
 最终简历杀器.md
 interview_prep*
 *面试*

@@ -240,7 +240,8 @@ class AcceptanceRun:
     def skill_catalog(self) -> str:
         _code, market = _request_json(self.base_url, "GET", "/api/skills/marketplace")
         skill_ids = {item.get("id") for section in ("featured", "github") for item in market.get(section) or []}
-        _require({"python-style", "anthropic-frontend-design", "anthropic-doc-coauthoring"}.issubset(skill_ids), "SkillHub catalog incomplete")
+        expected = {"optics-research", "rag-quality-audit", "agent-runtime-diagnostics", "ml-experiment-design"}
+        _require(skill_ids == expected, "SkillHub catalog incomplete")
         return f"catalog_skills={len(skill_ids)}"
 
     def cleanup(self) -> None:

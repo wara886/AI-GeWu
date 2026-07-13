@@ -77,8 +77,8 @@ the final answer.
 - Automatic summaries compress older conversation after the configured trigger.
 - Long-term facts and preferences are stored per user and consolidated by
   similarity, importance, and lifecycle rules.
-- Metadata tags preserve memory category and slot hints; graph-memory evolution
-  remains a Go-reference capability, not a Python release claim.
+- Metadata tags preserve memory category and slot hints for deterministic
+  filtering and context assembly.
 - Quarantine controls exclude suspect memories without deleting audit history.
 - Runtime context assembly has explicit budgets for history, memory, tools, and
   skills to prevent unbounded prompt growth.

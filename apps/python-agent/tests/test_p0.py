@@ -1684,6 +1684,13 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("source.replace(/^#{1,4}\\s+/", html)
         self.assertIn("String.fromCharCode(0xe000 + placeholders.length)", html)
         self.assertNotIn("@@CODE_TOKEN_", html)
+        self.assertIn("target=\"_blank\" rel=\"noopener noreferrer\"", html)
+        self.assertIn("new URL(url)", html)
+        self.assertIn("function renderMarkdownTable", html)
+        self.assertIn("function isMarkdownTableDelimiter", html)
+        self.assertIn("function isMarkdownDivider", html)
+        self.assertIn("class=\"md-table-wrap\"", html)
+        self.assertIn("class=\"md-divider\"", html)
 
     def test_frontend_renders_mermaid_report_blocks(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -2155,6 +2162,55 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(tool_call["metadata"]["query_count"], "2")
         self.assertIn("来源", answer)
 
+    def test_web_sources_remove_numeric_footnotes_and_use_evidence_titles(self):
+        answer = "最新歌曲信息见官方页面。[1]\n\n参赛状态目前无法确认。[2][3][4]"
+        evidence = (
+            "Tavily 搜索结果：示例\n\n"
+            "1. 官方音乐视频\nhttps://example.com/music\n发行信息\n\n"
+            "2. FIFA 官方新闻\nhttps://example.com/football\n赛事信息"
+        )
+
+        rendered = UnifiedAgent._ensure_web_sources(answer, evidence)
+
+        self.assertNotIn("[1]", rendered)
+        self.assertNotIn("[2][3][4]", rendered)
+        self.assertIn("[官方音乐视频](https://example.com/music)", rendered)
+        self.assertIn("[FIFA 官方新闻](https://example.com/football)", rendered)
+        self.assertNotIn("[来源 1]", rendered)
+
+    def test_web_sources_replace_existing_generic_source_block_and_timestamp(self):
+        answer = (
+            "结论。[1:25:36]\n\n来源：\n"
+            "- [来源 1](https://example.com/old)\n"
+            "- [来源 2](https://example.com/old-2)"
+        )
+        evidence = "1. 权威来源\nhttps://example.com/new\n证据"
+
+        rendered = UnifiedAgent._ensure_web_sources(answer, evidence)
+
+        self.assertNotIn("1:25:36", rendered)
+        self.assertNotIn("来源 1", rendered)
+        self.assertNotIn("example.com/old", rendered)
+        self.assertEqual(rendered.count("来源："), 1)
+        self.assertIn("[权威来源](https://example.com/new)", rendered)
+
+    def test_web_sources_balance_compound_query_groups_and_prefer_authority(self):
+        evidence = (
+            "## 子问题：歌曲\n"
+            "1. 普通结果 A\nhttps://example.com/a\n证据\n\n"
+            "2. 普通结果 B\nhttps://example.com/b\n证据\n\n"
+            "3. 普通结果 C\nhttps://example.com/c\n证据\n\n"
+            "## 子问题：世界杯\n"
+            "1. 聚合新闻\nhttps://sports.example.com/story\n证据\n\n"
+            "2. FIFA 官方名单\nhttps://www.fifa.com/squad\n证据"
+        )
+
+        rendered = UnifiedAgent._ensure_web_sources("结论", evidence)
+
+        self.assertIn("[普通结果 A](https://example.com/a)", rendered)
+        self.assertIn("[FIFA 官方名单](https://www.fifa.com/squad)", rendered)
+        self.assertLess(rendered.index("FIFA 官方名单"), rendered.index("聚合新闻"))
+
     def test_web_enhanced_chat_retries_provider_high_risk_false_positive(self):
         class FakeExecutor:
             def call_structured(self, tool_name, args):
@@ -2211,12 +2267,41 @@ class P0BaselineTests(unittest.TestCase):
         rows = _filter_web_results(
             [
                 {"url": "https://facebook.com/post/1"},
+                {"url": "https://www.bilibili.com/video/BV123"},
                 {"url": "https://example.com/a"},
                 {"url": "https://example.com/a"},
             ],
             limit=4,
         )
         self.assertEqual([item["url"] for item in rows], ["https://example.com/a"])
+
+    def test_web_result_filter_rejects_old_music_pages_for_latest_query(self):
+        rows = _filter_web_results(
+            [
+                {"title": "爱在西元前 Official MV", "url": "https://youtube.com/watch?v=old"},
+                {"title": f"周杰伦 {time.strftime('%Y')} 新专辑发布", "url": "https://music.apple.com/new"},
+                {"title": "网友猜测", "url": "https://zhihu.com/question/1"},
+            ],
+            limit=4,
+            query="周杰伦最新歌曲是什么？",
+        )
+
+        self.assertEqual([item["url"] for item in rows], ["https://music.apple.com/new"])
+
+    def test_web_search_fallback_still_filters_low_quality_results(self):
+        cfg = SimpleNamespace(search_api_key="key", search_api_url="https://api.tavily.com/search")
+        with patch(
+            "internal.tools.tools._call_tavily",
+            side_effect=[
+                {"results": []},
+                {"results": [{"title": "用户转载", "url": "https://www.bilibili.com/video/BV123", "content": "传闻"}]},
+            ],
+        ) as mocked:
+            result = search_web({"query": "周杰伦最新歌曲", "max_results": "4"}, cfg)
+
+        self.assertEqual(mocked.call_count, 2)
+        self.assertIn("没有找到可核验", result)
+        self.assertNotIn("bilibili", result)
 
     def test_web_search_query_adds_bilingual_dynamic_context(self):
         expanded = _expand_web_search_query("梅西现在还在26年世界杯踢球吗？")
@@ -2431,32 +2516,35 @@ class P0BaselineTests(unittest.TestCase):
 
             market = service.marketplace_payload()
             self.assertEqual(market["hub_status"], "ok")
-            self.assertTrue(any(item["id"] == "python-style" for item in market["featured"]))
-            self.assertTrue(any(item["id"] == "anthropic-frontend-design" for item in market["github"]))
+            self.assertEqual(
+                {item["id"] for item in market["featured"]},
+                {"optics-research", "rag-quality-audit", "agent-runtime-diagnostics", "ml-experiment-design"},
+            )
+            self.assertEqual(market["github"], [])
             self.assertTrue(all(item["installable"] for item in market["featured"] + market["github"]))
 
-            install = service.install("python-style")
+            install = service.install("optics-research")
             self.assertTrue(install["success"])
             self.assertTrue(install["skill"]["installed"])
-            self.assertTrue(os.path.exists(os.path.join(tmp, "skills", "python-style", "SKILL.md")))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "skills", "optics-research", "SKILL.md")))
 
             installed = service.installed()["skills"]
-            self.assertEqual(installed[0]["id"], "python-style")
+            self.assertEqual(installed[0]["id"], "optics-research")
             self.assertTrue(installed[0]["enabled"])
 
-            active = service.active_instructions("两数之和怎么写代码？")
-            self.assertEqual(active[0]["id"], "python-style")
-            self.assertIn("代码", active[0]["matched_triggers"])
+            active = service.active_instructions("请检查 CPC 接受角与集光比公式")
+            self.assertEqual(active[0]["id"], "optics-research")
+            self.assertIn("cpc", active[0]["matched_triggers"])
             self.assertTrue(active[0]["path"].endswith("SKILL.md"))
-            self.assertGreater(active[0]["content_chars"], 100)
+            self.assertGreater(active[0]["content_chars"], 500)
             self.assertEqual(service.active_instructions("今天天气怎么样？"), [])
             self.assertEqual(service.active_instructions("搜索 Python 3.14 最新变化"), [])
 
-            toggled = service.toggle("python-style", False)
+            toggled = service.toggle("optics-research", False)
             self.assertFalse(toggled["enabled"])
             self.assertFalse(service.installed()["skills"][0]["enabled"])
 
-            removed = service.uninstall("python-style")
+            removed = service.uninstall("optics-research")
             self.assertTrue(removed["removed"])
             self.assertEqual(service.installed()["skills"], [])
 
@@ -2466,7 +2554,9 @@ class P0BaselineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "未知 skill_id"):
                 service.install("not-installed")
 
-    def test_skillhub_downloads_pinned_allowlisted_github_skill(self):
+    def test_skillhub_download_helper_accepts_only_pinned_allowlisted_skill(self):
+        from internal.skills.skillhub import SkillManifest
+
         response = MagicMock()
         response.content = b"---\nname: frontend-design\n---\n\n# Frontend Design\n\nUse deliberate visual choices."
         response.raise_for_status.return_value = None
@@ -2474,16 +2564,21 @@ class P0BaselineTests(unittest.TestCase):
             "internal.skills.skillhub.requests.get", return_value=response
         ) as request_get:
             service = SkillHubService(tmp, enabled=True)
-            result = service.install("anthropic-frontend-design")
+            manifest = SkillManifest(
+                id="remote-test",
+                name="Remote Test",
+                description="test",
+                remote_skill_url=(
+                    "https://raw.githubusercontent.com/anthropics/skills/"
+                    "9d2f1ae187231d8199c64b5b762e1bdf2244733d/skills/frontend-design/SKILL.md"
+                ),
+            )
+            result = service._load_install_body(manifest)
 
-            self.assertTrue(result["success"])
+            self.assertIn("Frontend Design", result)
             request_url = request_get.call_args.args[0]
             self.assertIn("raw.githubusercontent.com/anthropics/skills/", request_url)
             self.assertNotIn("/main/", request_url)
-            installed = service.installed()["skills"][0]
-            self.assertTrue(installed["local_path"].endswith("SKILL.md"))
-            active = service.active_instructions("请帮我优化界面设计")
-            self.assertEqual(active[0]["id"], "anthropic-frontend-design")
 
     def test_agent_injects_enabled_skill_instructions_progressively(self):
         cfg = default_config()
@@ -2494,7 +2589,7 @@ class P0BaselineTests(unittest.TestCase):
             agent.cfg = cfg
             agent._request_local = threading.local()
             agent.skillhub = SkillHubService(tmp, enabled=True)
-            agent.skillhub.install("python-style")
+            agent.skillhub.install("rag-quality-audit")
             agent.llm = MagicMock()
             agent.llm.chat.return_value = "ok"
             agent._identity_system_prompt = lambda: "identity"
@@ -2503,20 +2598,20 @@ class P0BaselineTests(unittest.TestCase):
             agent._is_cancelled = lambda: False
             agent.inf = inf
 
-            answer = UnifiedAgent._chat_response(agent, "", [Message(role="user", content="两数之和怎么写代码？")])
+            answer = UnifiedAgent._chat_response(agent, "", [Message(role="user", content="请做 RAG 质量审计，分析 NDCG 下降")])
 
             self.assertEqual(answer, "ok")
             system_prompt = agent.llm.chat.call_args.kwargs["system_prompt"]
-            self.assertIn("Python Code Style", system_prompt)
-            self.assertIn("默认使用 Python", system_prompt)
-            self.assertEqual(agent._request_local.skill_traces[0]["id"], "python-style")
-            self.assertIn("代码", agent._request_local.skill_traces[0]["matched_triggers"])
+            self.assertIn("RAG 质量审计", system_prompt)
+            self.assertIn("诊断顺序", system_prompt)
+            self.assertEqual(agent._request_local.skill_traces[0]["id"], "rag-quality-audit")
+            self.assertIn("rag 质量", agent._request_local.skill_traces[0]["matched_triggers"])
 
             agent.llm.chat.reset_mock()
             agent._request_local.skill_traces = []
             UnifiedAgent._chat_response(agent, "", [Message(role="user", content="杭州天气怎么样？")])
             system_prompt = agent.llm.chat.call_args.kwargs["system_prompt"]
-            self.assertNotIn("Python Code Style", system_prompt)
+            self.assertNotIn("RAG 质量审计", system_prompt)
             self.assertEqual(agent._request_local.skill_traces, [])
 
             runtime = UnifiedAgent._start_runtime(agent, "杭州天气怎么样？")
@@ -6848,29 +6943,40 @@ class P0BaselineTests(unittest.TestCase):
     def test_skill_uninstall_removes_local_instruction_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             service = SkillHubService(tmp, enabled=True)
-            service.install("python-style")
-            skill_dir = os.path.join(tmp, "skills", "python-style")
+            service.install("agent-runtime-diagnostics")
+            skill_dir = os.path.join(tmp, "skills", "agent-runtime-diagnostics")
             self.assertTrue(os.path.isfile(os.path.join(skill_dir, "SKILL.md")))
 
-            result = service.uninstall("python-style")
+            result = service.uninstall("agent-runtime-diagnostics")
 
             self.assertTrue(result["removed"])
             self.assertFalse(os.path.exists(skill_dir))
 
     def test_remote_skill_install_retries_transient_download_failure(self):
+        from internal.skills.skillhub import SkillManifest
+
         response = MagicMock()
         response.content = b"---\nname: doc-coauthoring\n---\n# Doc Co-authoring\nInstructions.\n"
         response.ok = True
         response.raise_for_status.return_value = None
         with tempfile.TemporaryDirectory() as tmp:
             service = SkillHubService(tmp, enabled=True)
+            manifest = SkillManifest(
+                id="remote-retry-test",
+                name="Remote Retry Test",
+                description="test",
+                remote_skill_url=(
+                    "https://raw.githubusercontent.com/anthropics/skills/"
+                    "9d2f1ae187231d8199c64b5b762e1bdf2244733d/skills/doc-coauthoring/SKILL.md"
+                ),
+            )
             with patch(
                 "internal.skills.skillhub.requests.get",
                 side_effect=[requests.Timeout("temporary"), response],
             ) as mocked:
-                result = service.install("anthropic-doc-coauthoring")
+                result = service._load_install_body(manifest)
 
-        self.assertTrue(result["success"])
+        self.assertIn("Doc Co-authoring", result)
         self.assertEqual(mocked.call_count, 2)
 
     def test_weather_network_failure_is_structured_retryable_error(self):

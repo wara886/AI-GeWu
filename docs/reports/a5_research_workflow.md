@@ -40,5 +40,5 @@ Verified against `http://127.0.0.1:8080` on 2026-07-13:
 - Task trace events: 3; final status: completed
 - Persisted report: `doc_bff9b30b9b61965b`, version 3
 - Temporary RAG cleanup: 10 chunks deleted
-- Full release gate: 289 unit tests plus client, trace, SkillHub, research,
+- Full release gate: 300 unit tests plus client, trace, SkillHub, research,
   and release acceptance checks passed

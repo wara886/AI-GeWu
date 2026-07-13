@@ -1424,8 +1424,54 @@ body {
 .md-list li {
   margin: 0 0 6px;
 }
+.md-divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+.md-table-wrap {
+  width: 100%;
+  margin: 8px 0 12px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 420px;
+  font-size: 13px;
+}
+.md-table th,
+.md-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border2);
+  text-align: left;
+  vertical-align: top;
+}
+.md-table th {
+  background: var(--surface2);
+  color: var(--text);
+  font-weight: 700;
+}
+.md-table td {
+  color: var(--text2);
+}
+.md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
 .answer-text strong {
   font-weight: 700;
+}
+.answer-text a {
+  color: var(--primary);
+  font-weight: 650;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--primary) 35%, transparent);
+  text-underline-offset: 3px;
+}
+.answer-text a:hover {
+  text-decoration-color: currentColor;
 }
 .inline-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -3433,10 +3479,16 @@ function renderTextSegment(text) {
 function renderMarkdownBlock(block) {
   const source = String(block || '').trim();
   if (!source) return '';
+  if (isMarkdownDivider(source)) {
+    return '<hr class="md-divider">';
+  }
   if (/^#{1,4}\s+/.test(source)) {
     return `<p class="md-heading">${renderInlineMarkdown(source.replace(/^#{1,4}\s+/, ''))}</p>`;
   }
   const lines = source.split('\n');
+  if (lines.length >= 2 && isMarkdownTableDelimiter(lines[1])) {
+    return renderMarkdownTable(lines);
+  }
   const listItems = [];
   let isBulletList = true;
   let isOrderedList = true;
@@ -3459,14 +3511,64 @@ function renderMarkdownBlock(block) {
     return `<ol class="md-list">${listItems.map(item => `<li>${renderInlineMarkdown(item.text)}</li>`).join('')}</ol>`;
   }
   return lines.length > 1
-    ? lines.map(line => `<p>${renderInlineMarkdown(line)}</p>`).join('')
+    ? lines.map(line => isMarkdownDivider(line.trim())
+      ? '<hr class="md-divider">'
+      : `<p>${renderInlineMarkdown(line)}</p>`).join('')
     : `<p>${renderInlineMarkdown(source)}</p>`;
 }
 
+function isMarkdownDivider(line) {
+  return /^(?:-{3,}|\*{3,}|_{3,})$/.test(String(line || '').trim());
+}
+
+function splitMarkdownTableRow(line) {
+  return String(line || '')
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map(cell => cell.trim());
+}
+
+function isMarkdownTableDelimiter(line) {
+  const cells = splitMarkdownTableRow(line);
+  return cells.length > 0 && cells.every(cell => /^:?-{3,}:?$/.test(cell));
+}
+
+function renderMarkdownTable(lines) {
+  const headers = splitMarkdownTableRow(lines[0]);
+  const rows = lines.slice(2)
+    .filter(line => String(line || '').trim())
+    .map(splitMarkdownTableRow);
+  const head = headers.map(cell => `<th>${renderInlineMarkdown(cell)}</th>`).join('');
+  const body = rows.map(row => {
+    const cells = headers.map((_, index) => `<td>${renderInlineMarkdown(row[index] || '')}</td>`).join('');
+    return `<tr>${cells}</tr>`;
+  }).join('');
+  return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
 function renderInlineMarkdown(text) {
-  let html = escRawHtml(text).replace(/\n/g, '<br>');
-  html = html.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+  const placeholders = [];
+  const hold = html => {
+    const key = String.fromCharCode(0xe100 + placeholders.length);
+    placeholders.push([key, html]);
+    return key;
+  };
+  let source = String(text ?? '');
+  source = source.replace(/`([^`\n]+)`/g, (_, code) => hold(`<code class="inline-code">${escRawHtml(code)}</code>`));
+  source = source.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+    try {
+      const parsed = new URL(url);
+      if (!['http:', 'https:'].includes(parsed.protocol)) return escRawHtml(label);
+      return hold(`<a href="${escAttr(parsed.href)}" target="_blank" rel="noopener noreferrer">${escRawHtml(label)}</a>`);
+    } catch (_) {
+      return escRawHtml(label);
+    }
+  });
+  let html = escRawHtml(source).replace(/\n/g, '<br>');
   html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  for (const [key, value] of placeholders) html = html.replaceAll(key, value);
   return html;
 }
 

@@ -49,12 +49,7 @@ class SkillManifest:
 
 
 class SkillHubService:
-    """Small local SkillHub registry.
-
-    It mirrors the Go API shape, but intentionally avoids arbitrary remote
-    installation. A skill_id must exist in the curated marketplace before it can
-    be installed into local state.
-    """
+    """Curated local SkillHub registry with isolated installation state."""
 
     def __init__(self, data_dir: str, enabled: bool = True):
         self.enabled = bool(enabled)
@@ -272,71 +267,133 @@ class SkillHubService:
     def _default_marketplace() -> Dict[str, SkillManifest]:
         items = [
             SkillManifest(
-                id="python-style",
-                name="Python Code Style",
-                description="用户没有指定语言时，代码题默认用 Python，并保留代码块、行号友好的结构。",
-                tags=["Python", "代码"],
-                triggers=["代码", "算法", "leetcode", "两数之和", "写一个函数", "实现一个"],
+                id="optics-research",
+                name="光学科研分析",
+                description="面向非成像光学、CPC、光学扩展量和复杂公式，完成假设审计、推导、计算与仿真验证。",
+                tags=["光学", "科研", "公式审计"],
+                triggers=[
+                    "非成像光学", "光学设计", "cpc", "复合抛物面", "光学扩展量", "etendue",
+                    "接受角", "集光比", "光学公式", "照度", "辐亮度", "光线追迹",
+                ],
                 source_url="https://github.com/wara886/AGI-saber",
                 official=True,
-                body="""# Python Code Style
+                body="""---
+name: optics-research
+description: Audit and solve non-imaging optics research questions with explicit assumptions, units, evidence, calculations, and validation.
+---
 
-Use this skill only for coding, algorithm, or implementation questions.
+# 光学科研分析
 
-Instructions:
-- If the user does not specify a programming language, answer with Python.
-- Keep runnable code inside fenced Markdown code blocks with language `python`.
-- For LeetCode-style questions, provide a short idea, Python solution, and complexity.
-- Preserve JSON or code structure; do not rewrite code into plain prose.
-- Avoid Java/C++/Go/JavaScript unless the user explicitly asks for them.
+用于非成像光学、CPC、光学扩展量、接受角、集光比、照度/辐亮度和光线追迹问题。
+
+## 工作流
+1. 先明确目标量、几何维度（2D/3D）、介质折射率、波段、角度定义和单位；缺失信息用“待确认假设”列出，不静默补齐。
+2. 将结论分成“文献证据 / 物理定律 / 本次计算 / 工程假设”。用户上传论文时优先引用文档，不把模型常识伪装成文献原句。
+3. 对每个公式给出符号表、适用边界和量纲检查。涉及最大集光比时先确认二维或三维及折射率约定，再选公式。
+4. 数值题使用沙箱或可复核计算；展示代入值、单位、关键中间量，并做极限情况和数量级检查。
+5. 设计验证：至少给出一个解析基线、一个光线追迹/仿真方案和一个可测指标；说明误差来源与容差。
+
+## 输出
+按“结论、已知与假设、推导/计算、验证方案、仍需信息”组织。证据不足时明确边界，不编造论文、公式编号或实验结果。
 """,
             ),
             SkillManifest(
-                id="concise-answer",
-                name="Concise Technical Answer",
-                description="普通技术问题默认短答，减少铺垫和目录式长文。",
-                tags=["简洁", "回答风格"],
-                triggers=["简洁", "短一点", "直接说", "概念", "是什么", "解释一下"],
+                id="rag-quality-audit",
+                name="RAG 质量审计",
+                description="从语料、索引、召回、融合、重排、准入到生成，定位 RAG 失败并设计防回退实验。",
+                tags=["RAG", "Benchmark", "根因分析"],
+                triggers=[
+                    "rag质量", "rag 质量", "rag评测", "rag 评测", "召回率", "ndcg", "mrr",
+                    "hitrate", "golden query", "答非所问", "检索失败", "召回失败", "reranker",
+                ],
                 source_url="https://github.com/wara886/AGI-saber",
                 official=True,
-                body="""# Concise Technical Answer
+                body="""---
+name: rag-quality-audit
+description: Diagnose hybrid RAG failures across corpus, indexing, retrieval, fusion, reranking, gating, generation, and citations.
+---
 
-Use this skill only when the user asks for a concept explanation or explicitly wants a concise answer.
+# RAG 质量审计
 
-Instructions:
-- Start with the direct answer.
-- Prefer 2-5 sentences or 3-5 bullets.
-- Do not add long headings, tables, or background unless the user asks.
-- If the topic has tradeoffs, mention only the most important one.
+## 输入
+收集 query、gold doc/chunk、Top-K 内容与分数、Dense/BM25/KG/RRF 诊断、reranker 输入、answer gate 和最终答案。缺少哪层数据就标记哪层不可判定。
+
+## 诊断顺序
+1. Corpus：gold 是否真实存在，版本和文档 ID 是否一致。
+2. Index：chunk 是否进入 PostgreSQL、Milvus、ES、Neo4j，向量维度和元标签是否匹配。
+3. Recall：分别看 Dense/BM25/KG 是否命中，不用融合指标掩盖单路故障。
+4. Fusion/Rerank：检查 RRF 后名次、重复 chunk、metadata boost 和 reranker 是否把直接证据降权。
+5. Gate/Generation：证据已命中却拒答属于准入问题；证据正确但答案错误属于生成/引用问题。
+
+## 评估规则
+- NDCG/Recall/Hit 只描述检索，不等于答案正确率。
+- 每个修复先跑失败 query，再跑 10/50 条防回退，最后跑完整集；固定语料、参数、模型和随机性。
+- 每次只改变一个主要变量，记录基线、假设、diff、指标和副作用。
+
+## 输出
+给出失败层级、可核验证据、最小修复、单题验证、回归矩阵和是否可发布。禁止为了提分修改 gold 迎合当前结果。
 """,
             ),
             SkillManifest(
-                id="anthropic-frontend-design",
-                name="Anthropic Frontend Design",
-                description="为界面改版提供有主题依据的配色、排版、布局和自检流程，避免模板化 UI。",
-                tags=["前端", "设计"],
-                triggers=["前端设计", "界面设计", "UI设计", "优化界面", "美化页面", "视觉改版"],
-                source_url="https://github.com/anthropics/skills/tree/main/skills/frontend-design",
-                stars=0,
-                remote_skill_url=(
-                    "https://raw.githubusercontent.com/anthropics/skills/"
-                    f"{_ANTHROPIC_SKILLS_REF}/skills/frontend-design/SKILL.md"
-                ),
-                source_ref=_ANTHROPIC_SKILLS_REF,
+                id="agent-runtime-diagnostics",
+                name="Agent 运行诊断",
+                description="依据 SSE、trace、snapshot、工具结果和沙箱策略定位取消、重试、串扰与恢复问题。",
+                tags=["Agent", "Runtime", "可观测性"],
+                triggers=[
+                    "agent诊断", "agent 诊断", "运行诊断", "sse", "trace", "任务快照", "取消污染",
+                    "状态串扰", "工具超时", "节点重试", "replan", "sandbox", "沙箱故障", "恢复失败",
+                ],
+                source_url="https://github.com/wara886/AGI-saber",
+                official=True,
+                body="""---
+name: agent-runtime-diagnostics
+description: Diagnose stateful Agent failures from SSE events, task traces, snapshots, structured tool results, retries, and sandbox policy.
+---
+
+# Agent 运行诊断
+
+## 工作流
+1. 固定最小复现：user_id、task_id、输入、开关、工具、开始/结束时间和预期行为。
+2. 按时间线对齐 route、graph_ready、node_start、step、tool_call、token、final、done；区分“后端未发事件”和“前端未渲染事件”。
+3. 检查状态边界：取消信号、短期记忆、偏好、snapshot、tool state 必须按用户和任务隔离；用第二用户并发请求验证串扰。
+4. 检查 ToolResult：success、error_code、retryable、duration、payload schema 必须一致。只有幂等节点允许自动重试；外部写入和命令执行先确认副作用。
+5. 沙箱失败按风险分类、镜像/后端、超时、资源限制、网络、只读文件系统逐层定位，不用放宽安全策略掩盖故障。
+6. 恢复测试必须覆盖取消后新请求、节点超时、软失败 fallback、snapshot resume 和 SSE 断线。
+
+## 输出
+提供复现步骤、事件时间线、证据指向的根因、最小修复、回归用例和剩余风险。没有 trace 证据时只给调查假设，不宣称已定位。
+""",
             ),
             SkillManifest(
-                id="anthropic-doc-coauthoring",
-                name="Anthropic Doc Co-authoring",
-                description="用上下文收集、分段共创和读者测试三阶段流程协作撰写技术文档。",
-                tags=["文档", "协作"],
-                triggers=["写技术文档", "撰写方案", "设计文档", "写PRD", "写RFC", "决策文档"],
-                source_url="https://github.com/anthropics/skills/tree/main/skills/doc-coauthoring",
-                stars=0,
-                remote_skill_url=(
-                    "https://raw.githubusercontent.com/anthropics/skills/"
-                    f"{_ANTHROPIC_SKILLS_REF}/skills/doc-coauthoring/SKILL.md"
-                ),
-                source_ref=_ANTHROPIC_SKILLS_REF,
+                id="ml-experiment-design",
+                name="模型实验设计",
+                description="为光学与通用 AI 模型训练设计数据切分、基线、H100 训练、消融和可复现实验。",
+                tags=["模型训练", "H100", "实验设计"],
+                triggers=[
+                    "模型训练", "训练实验", "实验设计", "h100", "多卡训练", "数据集切分",
+                    "消融实验", "超参数", "微调", "lora", "grpo", "光学模型", "物理约束网络",
+                ],
+                source_url="https://github.com/wara886/AGI-saber",
+                official=True,
+                body="""---
+name: ml-experiment-design
+description: Design reproducible optical and general ML experiments with leakage-safe data splits, baselines, H100 execution, ablations, and decision criteria.
+---
+
+# 模型实验设计
+
+## 工作流
+1. 将研究问题写成可证伪假设，明确输入、输出、约束、主指标、次指标和成功阈值。
+2. 数据审计：样本来源、标注一致性、重复/近重复、类别与设备分布；按主体、时间或设备分组切分，避免同源泄漏。
+3. 建立最低可用基线、公开强基线和拟议方法；先用小规模 overfit/smoke 验证数据与损失，再扩到正式训练。
+4. H100 计划需说明 GPU 数、精度、DDP/FSDP/DeepSpeed、global batch、梯度累积、显存预算、checkpoint、失败恢复和预计 GPU-hours。
+5. 光学任务同时报告数据指标与物理一致性指标；模型结论不能替代光学守恒、量纲或实验测量。
+6. 消融只改变一个关键因素，至少覆盖数据、损失、结构和训练策略；多次随机种子报告均值与方差。
+7. 保存代码版本、配置、数据版本、环境、seed、日志、权重和评估脚本，定义提前停止及发布门槛。
+
+## 输出
+给出假设、数据表、基线、训练配置、评估矩阵、消融、资源预算、风险与停止条件；信息不足时列待确认项，不虚构训练结果。
+""",
             ),
         ]
         return {item.id: item for item in items}

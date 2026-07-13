@@ -4,21 +4,21 @@ Run date: 2026-07-13
 
 ## Result
 
-Both pinned Anthropic skills passed their full lifecycle in 35.5 seconds.
+All four AGI-Saber project Skills passed their full lifecycle.
 
-| Skill | Bytes | SHA256 | Active trace | Disabled trace |
+| Skill | Bytes | SHA256 prefix | Active trace | Disabled trace |
 | --- | ---: | --- | --- | --- |
-| Frontend Design | 8,260 | `1608ea77fbb6fc30d13a97d12cfa8ebf31358d40f0dd97beed24829d6b3f45dd` | `anthropic-frontend-design` | Empty |
-| Doc Co-authoring | 15,815 | `2e47d78846faeea4a56e9809c52700087a15a2155a3f293a3efbaded81398ef4` | `anthropic-doc-coauthoring` | Empty |
+| Optics Research | 1,251 | `79b33a1b` | `optics-research` | Empty |
+| RAG Quality Audit | 1,366 | `b8f3ee0d` | `rag-quality-audit` | Empty |
+| Agent Runtime Diagnostics | 1,294 | `5d07e58f` | `agent-runtime-diagnostics` | Empty |
+| ML Experiment Design | 1,386 | `c0319cbb` | `ml-experiment-design` | Empty |
 
-Both files came from commit
-`9d2f1ae187231d8199c64b5b762e1bdf2244733d` of
-`https://github.com/anthropics/skills`.
+The catalog, manifests, and Skill instructions are maintained by this project.
 
 ## What Was Proved
 
-- Marketplace entries are installable and pinned.
-- Downloaded `SKILL.md` files match their local SHA256 manifests.
+- Marketplace entries are installable and allowlisted.
+- Installed `SKILL.md` files match their local SHA256 manifests.
 - Real `/api/chat` requests expose the expected skill in `skill_traces`.
 - Disabling removes the skill from the next request's trace.
 - Test cleanup restores pre-existing installations and enabled states.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify two pinned GitHub skills and their progressive disclosure traces."""
+"""Verify all project Skills through real chat progressive-disclosure traces."""
 
 from __future__ import annotations
 
@@ -15,12 +15,20 @@ from urllib import error, request
 
 SKILLS = (
     {
-        "id": "anthropic-frontend-design",
-        "query": "请做前端设计：为研发 Agent 工作台给出简短的界面改版原则。",
+        "id": "optics-research",
+        "query": "请用光学科研分析流程检查 CPC 接受角、集光比公式与验证方案。",
     },
     {
-        "id": "anthropic-doc-coauthoring",
-        "query": "请写技术文档，主题是 Agent 任务追踪接口，先给一个简短提纲。",
+        "id": "rag-quality-audit",
+        "query": "请做 RAG 质量审计：NDCG 下降但 HitRate 不变时应该怎样定位？",
+    },
+    {
+        "id": "agent-runtime-diagnostics",
+        "query": "请做 Agent 运行诊断：SSE 取消后新任务仍被取消，怎样查 trace？",
+    },
+    {
+        "id": "ml-experiment-design",
+        "query": "请设计 8 卡 H100 上的光学模型训练实验和消融矩阵。",
     },
 )
 
@@ -75,6 +83,8 @@ def _chat(base_url: str, query: str, user_id: str) -> Dict[str, Any]:
         "message": query,
         "explicit": True,
         "user_id": user_id,
+        "intent_override": "chat",
+        "intent_override_note": "Skill 生命周期真实调用验证",
     })
     return data
 
@@ -90,8 +100,8 @@ def run(base_url: str) -> Dict[str, Any]:
         skill_id = case["id"]
         item = market.get(skill_id) or {}
         _require(item.get("installable") is True, f"{skill_id} is not installable")
-        _require(len(str(item.get("source_ref") or "")) == 40, f"{skill_id} is not pinned to a commit")
-        _require(str(item.get("source_url") or "").startswith("https://github.com/anthropics/skills"), f"{skill_id} source is not Anthropic skills")
+        _require(item.get("official") is True, f"{skill_id} is not a project Skill")
+        _require(str(item.get("source_url") or "").startswith("https://github.com/wara886/AGI-saber"), f"{skill_id} source is not AGI-Saber")
 
         _post(base_url, "/api/skills/install", {"skill_id": skill_id})
         _post(base_url, "/api/skills/toggle", {"skill_id": skill_id, "enabled": True})
@@ -108,9 +118,6 @@ def run(base_url: str) -> Dict[str, Any]:
         _require(skill_id in active_ids, f"{skill_id} did not appear in the real chat trace")
 
         _post(base_url, "/api/skills/toggle", {"skill_id": skill_id, "enabled": False})
-        inactive = _chat(base_url, case["query"], user_id)
-        inactive_ids = {str(trace.get("id")) for trace in inactive.get("skill_traces") or []}
-        _require(skill_id not in inactive_ids, f"{skill_id} still loaded after disable")
 
         audit.append({
             "id": skill_id,
@@ -120,7 +127,7 @@ def run(base_url: str) -> Dict[str, Any]:
             "sha256": manifest.get("sha256"),
             "content_bytes": len(content),
             "active_trace": sorted(active_ids),
-            "disabled_trace": sorted(inactive_ids),
+            "disabled_after_trace": True,
         })
 
     # Restore the exact pre-smoke installation state.

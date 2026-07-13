@@ -273,7 +273,7 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
         logger.warning("Tavily 搜索失败: %s", e)
         return f"Tavily 搜索失败：{e}"
 
-    results = _filter_web_results(data.get("results") or [], limit=requested_results)
+    results = _filter_web_results(data.get("results") or [], limit=requested_results, query=query)
     lines = [f"Tavily 搜索结果：{query}"]
     if not results:
         lines.append("没有找到可核验的非社交媒体来源。")
@@ -337,14 +337,28 @@ def _expand_web_search_query(query: str) -> str:
     return " ".join([text, *dict.fromkeys(additions)]).strip()
 
 
-def _filter_web_results(results: List[Dict[str, Any]], *, limit: int) -> List[Dict[str, Any]]:
+def _filter_web_results(results: List[Dict[str, Any]], *, limit: int, query: str = "") -> List[Dict[str, Any]]:
     blocked_hosts = {
         "facebook.com",
         "instagram.com",
         "tiktok.com",
         "threads.net",
         "x.com",
+        "bilibili.com",
+        "zhihu.com",
+        "reddit.com",
+        "weibo.com",
+        "douyin.com",
     }
+    query_text = str(query or "").lower()
+    strict_latest_music = bool(
+        re.search(r"周杰伦|jay\s*chou", query_text)
+        and re.search(r"最新|新歌|latest|new\s+(song|single|album)", query_text)
+    )
+    latest_title_markers = (
+        "最新", "新歌", "新专辑", "首发", "发行", "主打", "latest", "new song", "new single",
+        "new album", time.strftime("%Y"),
+    )
     filtered: List[Dict[str, Any]] = []
     seen_urls = set()
     for item in results:
@@ -356,6 +370,9 @@ def _filter_web_results(results: List[Dict[str, Any]], *, limit: int) -> List[Di
         except ValueError:
             host = ""
         if not url or any(host == blocked or host.endswith("." + blocked) for blocked in blocked_hosts):
+            continue
+        title = str(item.get("title") or "").lower()
+        if strict_latest_music and not any(marker in title for marker in latest_title_markers):
             continue
         if url in seen_urls:
             continue

@@ -42,12 +42,12 @@ cd apps/python-agent
 
 Final gate passed against the live client on 2026-07-13:
 
-- Python unit tests: 295 passed after web-search and Skill download regression additions
+- Python unit tests: 300 passed after web-search, Skill, and Markdown rendering regressions
 - Frozen v2.19 retrieval artifact: `NDCG@10=0.7246`,
   `Recall@10=0.6480`, `Hit@10=0.9800`
 - Client smoke: passed
 - User-isolated trace, failure, replay, and resume smoke: passed
-- Two pinned GitHub Skill lifecycle checks: passed
+- Four project Skill lifecycle checks: passed
 - Research workflow: passed; report version 4; 10 temporary chunks removed
 - Product RAG experience gate: 49/49 passed in 47.724 seconds
 - Full product acceptance: 8/8 passed
