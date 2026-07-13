@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Evaluate user-facing RAG answer quality against small curated cases."""
+"""Evaluate the direct RAG retrieval/gate layer against curated cases.
+
+This script intentionally calls /api/rag/query. Product chat behavior is a
+separate layer: /api/chat may answer a RAG miss with the general model or route
+an unambiguous real-time request to a tool.
+"""
 
 from __future__ import annotations
 
@@ -570,6 +575,7 @@ def main() -> int:
     }
     output = {
         "schema_version": 1,
+        "evaluation_layer": "rag_only",
         "base_url": args.base_url,
         "retrieve_only": bool(args.retrieve_only),
         "summary": summary,

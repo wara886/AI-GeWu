@@ -537,6 +537,8 @@ class UnifiedAgent:
         hist_msgs = self._build_history_messages(query)
         query_for_response = self._resolve_contextual_learning_query(query_for_response, query)
         hist_msgs = self._history_with_intent_note(hist_msgs, query_for_response)
+        force_rag = bool(getattr(opts, "explicit", False) and getattr(opts, "use_rag", False))
+        priority_direct_tools = {} if force_rag else self._priority_direct_tools(query)
         intent_result = self._maybe_clarify_intent(query, opts)
         if intent_result:
             resp.mode = "clarify"
@@ -585,6 +587,10 @@ class UnifiedAgent:
                     resp.mode = "learning_plan"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer = self._learning_plan_response(query_for_response, hist_msgs, use_rag=bool(getattr(opts, "use_rag", False)))
+                elif priority_direct_tools:
+                    resp.mode = "tool"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.tool_call = self._run_fast_tool(query, priority_direct_tools)
                 elif opts.use_web and not self._is_identity_question(query):
                     resp.mode = "web"
                     self._activate_runtime(runtime, resp.mode)
@@ -621,6 +627,10 @@ class UnifiedAgent:
                     resp.mode = "learning_plan"
                     self._activate_runtime(runtime, resp.mode)
                     resp.answer = self._learning_plan_response(query_for_response, hist_msgs, use_rag=bool(getattr(opts, "use_rag", False)))
+                elif priority_direct_tools:
+                    resp.mode = "tool"
+                    self._activate_runtime(runtime, resp.mode)
+                    resp.answer, resp.tool_call = self._run_fast_tool(query, priority_direct_tools)
                 elif opts.use_web and not self._is_identity_question(query):
                     resp.mode = "web"
                     self._activate_runtime(runtime, resp.mode)
@@ -1852,6 +1862,17 @@ class UnifiedAgent:
     def _need_direct_tool(self, query: str) -> bool:
         tool_name = self._detect_tool(query, self.tool_executor._tool_map)
         return tool_name in _DIRECT_TOOL_NAMES
+
+    def _priority_direct_tools(self, query: str) -> Dict[str, Tool]:
+        """Return one unambiguous real-time/action tool before RAG routing."""
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        if any(marker in compact for marker in ("另外", "顺便", "同时", "以及", "还有")):
+            return {}
+        tools_map = getattr(getattr(self, "tool_executor", None), "_tool_map", {})
+        for name in ("get_time", "get_weather", "search_web", "exec_command"):
+            if name in tools_map and self._is_direct_tool_intent(name, query):
+                return {name: tools_map[name]}
+        return {}
 
     def _need_document_tool(self, query: str) -> bool:
         tool_name = self._detect_tool(query, self.tool_executor._tool_map)

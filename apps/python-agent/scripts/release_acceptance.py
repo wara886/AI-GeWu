@@ -222,14 +222,13 @@ class AcceptanceRun:
 
     def external_tools(self) -> str:
         tool_results = []
-        for tool, message, required in (
-            ("get_weather", "杭州天气怎么样？", "杭州"),
-            ("search_web", "搜索 FastAPI 官方文档中的 Depends。", "FastAPI"),
+        for tool, message, required, extra in (
+            ("get_weather", "杭州天气怎么样？", "杭州", {"use_rag": True}),
+            ("search_web", "帮我联网搜索 FastAPI 官方文档中的 Depends。", "FastAPI", {"use_rag": True}),
         ):
             _code, data = _request_json(self.base_url, "POST", "/api/chat", payload={
                 "message": message,
-                "selected_tools": [tool],
-                "explicit": True,
+                **extra,
                 "user_id": f"release_external_{self.run_id}",
             })
             call = data.get("tool_call") or {}

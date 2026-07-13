@@ -31,9 +31,22 @@ def chunk_doc_id(chunk_id: str) -> str:
     return str(chunk_id or "")
 
 
-def call_rag(base_url: str, question: str, timeout_s: float, *, retrieve_only: bool, top_k: int) -> dict:
+def call_rag(
+    base_url: str,
+    question: str,
+    timeout_s: float,
+    *,
+    retrieve_only: bool,
+    top_k: int,
+    candidate_top_k: int,
+) -> dict:
     payload = json.dumps(
-        {"question": question, "retrieve_only": retrieve_only, "top_k": top_k},
+        {
+            "question": question,
+            "retrieve_only": retrieve_only,
+            "top_k": top_k,
+            "candidate_top_k": max(0, int(candidate_top_k or 0)),
+        },
         ensure_ascii=False,
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -190,6 +203,12 @@ def main() -> None:
     parser.add_argument("--timeout-s", type=float, default=120.0)
     parser.add_argument("--with-generation", action="store_true")
     parser.add_argument("--top-k", type=int, default=10)
+    parser.add_argument(
+        "--candidate-top-k",
+        type=int,
+        default=0,
+        help="Override the online candidate pool; use 200 for v2.19 parity checks.",
+    )
     args = parser.parse_args()
 
     script_dir = Path(__file__).resolve().parent
@@ -216,6 +235,7 @@ def main() -> None:
                 args.timeout_s,
                 retrieve_only=not args.with_generation,
                 top_k=args.top_k,
+                candidate_top_k=args.candidate_top_k,
             )
             elapsed_ms = int((time.time() - t0) * 1000)
             per_query.append(evaluate_one(query, payload, elapsed_ms))
@@ -234,6 +254,7 @@ def main() -> None:
         "base_url": args.base_url,
         "query_path": str(query_path),
         "limit": int(args.limit or 0),
+        "candidate_top_k": int(args.candidate_top_k or 0),
         "query_count": len(queries),
         "evaluated_count": len(per_query),
         "failure_count": len(failures),

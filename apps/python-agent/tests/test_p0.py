@@ -6725,6 +6725,40 @@ class P0BaselineTests(unittest.TestCase):
         self.assertNotIn("工具调用失败", resp.answer)
         self.assertNotIn("HTTPSConnectionPool", resp.answer)
 
+    def test_rag_toggle_does_not_swallow_unambiguous_weather_tool(self):
+        from internal.memory.memory import ShortTerm
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._cancel_event = SimpleNamespace(is_set=lambda: False, clear=lambda: None)
+        agent.stm = ShortTerm(5)
+        agent.inf = SimpleNamespace(
+            save_chat_history=lambda role, content, user_id="default_user": None,
+            publish_event=lambda event_type, payload: None,
+            save_snapshot=lambda task_id, state_json: None,
+        )
+        agent.preference = SimpleNamespace(get_all=lambda: {})
+        agent.rag = SimpleNamespace(loaded=True)
+        agent.ltm = SimpleNamespace(items=[], recall=lambda query, top_k: [])
+        agent.tool_executor = ToolExecutor(default_tools())
+        agent._async_update_memory = lambda query, resp: None
+        agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
+        agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+        agent.rag_query_with_diagnostics = lambda _query: self.fail("weather request entered RAG")
+
+        with patch("internal.tools.tools.requests.get", side_effect=OSError("offline")):
+            resp = agent.process_with_options("杭州今天天气怎么样？", ChatOptions(use_rag=True))
+
+        self.assertEqual(resp.mode, "tool")
+        self.assertEqual((resp.tool_call or {}).get("tool_name"), "get_weather")
+
+    def test_mixed_weather_question_is_not_reduced_to_weather_tool_only(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = ToolExecutor(default_tools())
+
+        tools = agent._priority_direct_tools("RRF 是什么？另外杭州天气怎么样？")
+
+        self.assertEqual(tools, {})
+
     def test_mcp_endpoint_blocks_private_network_by_default(self):
         from internal.handler.handler import _validate_mcp_endpoint
 

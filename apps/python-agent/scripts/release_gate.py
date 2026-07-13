@@ -32,6 +32,7 @@ def _run(name: str, command: List[str], cwd: Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run AGI-Saber local release gates.")
     parser.add_argument("--base-url", default="", help="Also run live client checks against this URL.")
+    parser.add_argument("--rag-quality", action="store_true", help="Run the 49-case direct RAG gate suite.")
     args = parser.parse_args()
 
     baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
@@ -52,6 +53,19 @@ def main() -> int:
         _run("whitespace", ["git", "diff", "--check"], REPO_ROOT)
         if args.base_url:
             _run("client-smoke", [python, "scripts/client_smoke.py", "--base-url", args.base_url], APP_ROOT)
+            if args.rag_quality:
+                _run(
+                    "rag-quality",
+                    [
+                        python,
+                        "scripts/eval_user_experience_rag.py",
+                        "--base-url",
+                        args.base_url,
+                        "--retrieve-only",
+                        "--fast-retrieve",
+                    ],
+                    APP_ROOT,
+                )
             acceptance = APP_ROOT / "scripts" / "release_acceptance.py"
             if acceptance.exists():
                 _run(
