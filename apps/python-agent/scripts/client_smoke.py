@@ -100,6 +100,9 @@ def run(base_url: str) -> None:
     status_code, health = _request_json(base_url, "GET", "/health")
     _assert(status_code == 200 and health.get("status") == "ok", "health endpoint failed")
 
+    ready_code, ready_text = _request_text(base_url, "/readyz")
+    _assert(ready_code == 200 and ready_text.strip() == "ready", "readiness endpoint failed")
+
     status_code, html = _request_text(base_url, "/")
     _assert(status_code == 200, "frontend did not load")
     for marker in ("技术知识库", "handleSendBtn", "streamChat", "ragToggle", "uploadZone"):
@@ -115,6 +118,18 @@ def run(base_url: str) -> None:
     status_code, tools = _request_json(base_url, "GET", "/api/tools")
     tool_names = {tool.get("name") for tool in tools.get("tools", [])}
     _assert({"get_time", "exec_command"}.issubset(tool_names), f"missing core tools: {tool_names}")
+
+    status_code, skills = _request_json(base_url, "GET", "/api/skills/marketplace")
+    _assert(status_code == 200 and skills.get("success") is True, "SkillHub marketplace failed")
+
+    # A no-op cancel must not poison the next request.
+    status_code, cancel = _request_json(
+        base_url,
+        "POST",
+        "/api/chat/cancel",
+        payload={"user_id": "client_smoke"},
+    )
+    _assert(status_code == 200 and cancel.get("success") is True, "pre-chat cancel endpoint failed")
 
     chat_payload = {
         "message": "执行命令: echo client-smoke-ok",
@@ -135,7 +150,12 @@ def run(base_url: str) -> None:
     _assert(status_code == 200 and docs.get("success") is True, "documents endpoint failed")
     _assert(isinstance(docs.get("documents"), list), "documents endpoint returned invalid shape")
 
-    status_code, cancel = _request_json(base_url, "POST", "/api/chat/cancel", payload={})
+    status_code, cancel = _request_json(
+        base_url,
+        "POST",
+        "/api/chat/cancel",
+        payload={"user_id": "client_smoke"},
+    )
     _assert(status_code == 200 and cancel.get("success") is True, "cancel endpoint failed")
 
 

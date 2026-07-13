@@ -2472,11 +2472,15 @@ class UnifiedAgent:
 
         def update():
             try:
+                # Persist the explicit memory before the slower LLM preference
+                # extraction. The user must be able to recall a confirmed
+                # "remember this" request even while extraction is still running.
                 with self._memory_lock:
-                    extracted = filter_memory_kvs(self.llm.extract_preferences(user_input))
+                    ltm.add(user_input)
+                extracted = filter_memory_kvs(self.llm.extract_preferences(user_input))
+                with self._memory_lock:
                     if extracted:
                         preference.save_batch(extracted)
-                ltm.add(user_input)
             except Exception as e:
                 logger.warning("异步更新记忆失败: %s", e)
 

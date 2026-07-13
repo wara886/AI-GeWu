@@ -44,7 +44,7 @@ def main() -> int:
             [python, "-m", "compileall", "-q", "config", "internal", "main.py", "scripts"],
             APP_ROOT,
         )
-        unit_output = _run("unit-tests", [python, "-m", "pytest", "tests/test_p0.py", "-q"], APP_ROOT)
+        unit_output = _run("unit-tests", [python, "-m", "pytest", "tests", "-q"], APP_ROOT)
         matched = re.search(r"(\d+) passed", unit_output)
         if not matched or int(matched.group(1)) < minimum_tests:
             raise RuntimeError(f"unit test count is below frozen minimum {minimum_tests}")

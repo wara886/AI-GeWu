@@ -6562,13 +6562,17 @@ class P0BaselineTests(unittest.TestCase):
     def test_async_memory_update_keeps_original_user_objects(self):
         release = threading.Event()
         finished = threading.Event()
+        preference_finished = threading.Event()
 
         class FakePreference:
-            def __init__(self):
+            def __init__(self, saved_event=None):
                 self.saved = []
+                self.saved_event = saved_event
 
             def save_batch(self, values):
                 self.saved.append(dict(values))
+                if self.saved_event:
+                    self.saved_event.set()
 
         class FakeLTM:
             def __init__(self):
@@ -6578,7 +6582,7 @@ class P0BaselineTests(unittest.TestCase):
                 self.saved.append(value)
                 finished.set()
 
-        original_pref = FakePreference()
+        original_pref = FakePreference(preference_finished)
         original_ltm = FakeLTM()
         other_pref = FakePreference()
         other_ltm = FakeLTM()
@@ -6596,11 +6600,43 @@ class P0BaselineTests(unittest.TestCase):
         agent.ltm = other_ltm
         release.set()
         self.assertTrue(finished.wait(1))
+        self.assertTrue(preference_finished.wait(1))
 
         self.assertTrue(original_pref.saved)
         self.assertEqual(original_ltm.saved, ["请记住我的编辑器是 Neovim"])
         self.assertEqual(other_pref.saved, [])
         self.assertEqual(other_ltm.saved, [])
+
+    def test_explicit_memory_is_persisted_before_slow_preference_extraction(self):
+        extraction_started = threading.Event()
+        release_extraction = threading.Event()
+        memory_saved = threading.Event()
+
+        class FakePreference:
+            def save_batch(self, _values):
+                return None
+
+        class FakeLTM:
+            def add(self, _value):
+                memory_saved.set()
+
+        def extract(_text):
+            extraction_started.set()
+            release_extraction.wait(1)
+            return {}
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.preference = FakePreference()
+        agent.ltm = FakeLTM()
+        agent._memory_lock = threading.Lock()
+        agent.llm = SimpleNamespace(extract_preferences=extract)
+        response = SimpleNamespace(extracted_info="")
+
+        agent._async_update_memory("请记住我的验收代号", response)
+
+        self.assertTrue(memory_saved.wait(0.5))
+        self.assertTrue(extraction_started.wait(0.5))
+        release_extraction.set()
 
     def test_rag_tool_calls_real_rag_pipeline(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
