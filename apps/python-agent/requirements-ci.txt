@@ -1,0 +1,6 @@
+fastapi==0.110.0
+pydantic==2.6.4
+python-multipart==0.0.9
+requests==2.31.0
+pyyaml==6.0.1
+pytest>=8.0,<9.0

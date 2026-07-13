@@ -26,6 +26,54 @@ from internal.tools.tools import ToolError, ToolResult
 
 logger = logging.getLogger(__name__)
 
+_DEPENDENCY_NAMES = ("postgresql", "milvus", "elasticsearch", "kafka", "neo4j")
+
+
+def _dependency_health(inf: Infrastructure, cfg: APIConfig) -> Dict[str, Any]:
+    states = {name: str(getattr(inf.ready, name, "unknown") or "unknown") for name in _DEPENDENCY_NAMES}
+    configured = {
+        "postgresql": bool(getattr(cfg, "pg_host", "")),
+        "milvus": bool(getattr(cfg, "milvus_host", "")),
+        "elasticsearch": bool(getattr(cfg, "es_addresses", [])),
+        "kafka": bool(getattr(cfg, "kafka_brokers", [])),
+        "neo4j": bool(getattr(cfg, "neo4j_enabled", False)),
+    }
+    degraded = [name for name in _DEPENDENCY_NAMES if configured[name] and states[name] != "connected"]
+    return {"states": states, "configured": configured, "degraded": degraded}
+
+
+def _required_dependencies(cfg: APIConfig) -> List[str]:
+    configured = os.environ.get("AGI_READY_REQUIRED")
+    if configured is None:
+        return ["postgresql"] if getattr(cfg, "pg_host", "") else []
+    requested = [item.strip().lower() for item in configured.split(",") if item.strip()]
+    return list(dict.fromkeys(item for item in requested if item in _DEPENDENCY_NAMES))
+
+
+def _postgres_is_live(inf: Infrastructure) -> bool:
+    if str(getattr(inf.ready, "postgresql", "")) != "connected":
+        return False
+    connection = getattr(inf, "_pg", None)
+    if connection is None:
+        return False
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            return cursor.fetchone()[0] == 1
+    except Exception:
+        return False
+
+
+def _readiness_health(inf: Infrastructure, cfg: APIConfig) -> Dict[str, Any]:
+    health = _dependency_health(inf, cfg)
+    required = _required_dependencies(cfg)
+    unavailable = []
+    for name in required:
+        available = _postgres_is_live(inf) if name == "postgresql" else health["states"][name] == "connected"
+        if not available:
+            unavailable.append(name)
+    return {**health, "required": required, "unavailable": unavailable, "ready": not unavailable}
+
 
 def _private_mcp_endpoints_allowed() -> bool:
     return str(os.environ.get("AGI_MCP_ALLOW_PRIVATE_ENDPOINTS", "")).strip().lower() in {"1", "true", "yes", "on"}
@@ -468,13 +516,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/health")
     async def health():
+        dependency_health = _dependency_health(inf, cfg)
         return {
-            "status": "ok",
-            "milvus": inf.ready.milvus,
-            "postgresql": inf.ready.postgresql,
-            "elasticsearch": inf.ready.elasticsearch,
-            "kafka": inf.ready.kafka,
-            "neo4j": inf.ready.neo4j,
+            "status": "degraded" if dependency_health["degraded"] else "ok",
+            **dependency_health["states"],
+            "configured": dependency_health["configured"],
+            "degraded_dependencies": dependency_health["degraded"],
         }
 
     @app.get("/healthz", response_class=PlainTextResponse)
@@ -483,7 +530,11 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/readyz", response_class=PlainTextResponse)
     async def readyz():
-        return "ok"
+        readiness = _readiness_health(inf, cfg)
+        if readiness["ready"]:
+            return PlainTextResponse("ready", status_code=200)
+        missing = ",".join(readiness["unavailable"])
+        return PlainTextResponse(f"not ready: {missing}", status_code=503)
 
     @app.get("/api/sandbox/status")
     async def api_sandbox_status():

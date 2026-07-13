@@ -2812,6 +2812,63 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("agent.ltm.quarantine", source)
         self.assertIn("agent.ltm.unquarantine", source)
 
+    def test_readiness_checks_live_required_postgres(self):
+        from internal.handler.handler import _dependency_health, _readiness_health
+
+        class FakeCursor:
+            def __init__(self, value=1):
+                self.value = value
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, query):
+                self.query = query
+
+            def fetchone(self):
+                return (self.value,)
+
+        class FakePostgres:
+            def __init__(self, value=1):
+                self.value = value
+
+            def cursor(self):
+                return FakeCursor(self.value)
+
+        cfg = default_config()
+        cfg.pg_host = "postgres"
+        cfg.milvus_host = "milvus"
+        cfg.es_addresses = []
+        cfg.kafka_brokers = []
+        cfg.neo4j_enabled = False
+        inf = SimpleNamespace(
+            ready=SimpleNamespace(
+                postgresql="connected",
+                milvus="memory-mode",
+                elasticsearch="disconnected",
+                kafka="disconnected",
+                neo4j="disabled",
+            ),
+            _pg=FakePostgres(),
+        )
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGI_READY_REQUIRED", None)
+            ready = _readiness_health(inf, cfg)
+        self.assertTrue(ready["ready"])
+        self.assertEqual(ready["required"], ["postgresql"])
+        self.assertEqual(_dependency_health(inf, cfg)["degraded"], ["milvus"])
+
+        inf._pg = FakePostgres(value=0)
+        self.assertFalse(_readiness_health(inf, cfg)["ready"])
+
+        with patch.dict(os.environ, {"AGI_READY_REQUIRED": "postgresql,milvus"}):
+            report = _readiness_health(inf, cfg)
+        self.assertEqual(report["unavailable"], ["postgresql", "milvus"])
+
     def test_sse_helpers_emit_json_events_and_chunk_text(self):
         from internal.handler.handler import (
             _chunk_text,
