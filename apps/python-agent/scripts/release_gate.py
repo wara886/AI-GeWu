@@ -67,6 +67,13 @@ def main() -> int:
                     [python, str(skill_smoke), "--base-url", args.base_url],
                     APP_ROOT,
                 )
+            research_smoke = APP_ROOT / "scripts" / "research_workflow_smoke.py"
+            if research_smoke.exists():
+                _run(
+                    "research-workflow",
+                    [python, str(research_smoke), "--base-url", args.base_url],
+                    APP_ROOT,
+                )
             if args.rag_quality:
                 _run(
                     "rag-quality",
