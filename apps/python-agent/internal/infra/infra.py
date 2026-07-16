@@ -491,6 +491,7 @@ class Infrastructure:
         self._connect_kafka()
         self._connect_milvus()
         self._connect_neo4j()
+        self.retry_rag_consistency_jobs(limit=20)
 
     # ─────────────────────────────── PostgreSQL ───────────────────────────────
 
@@ -544,6 +545,58 @@ class Infrastructure:
                 content    TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT NOW()
             )""",
+            """CREATE TABLE IF NOT EXISTS conversation_summaries (
+                user_id       TEXT NOT NULL,
+                session_id    TEXT NOT NULL DEFAULT 'default',
+                version       INT NOT NULL,
+                covered_until INT NOT NULL DEFAULT 0,
+                summary       TEXT NOT NULL,
+                token_count   INT NOT NULL DEFAULT 0,
+                coverage_mode TEXT NOT NULL DEFAULT 'legacy',
+                compression_count INT NOT NULL DEFAULT 0,
+                trigger_reason TEXT NOT NULL DEFAULT '',
+                compressed_message_count INT NOT NULL DEFAULT 0,
+                tokens_before INT NOT NULL DEFAULT 0,
+                tokens_after INT NOT NULL DEFAULT 0,
+                created_at    TIMESTAMP DEFAULT NOW(),
+                PRIMARY KEY (user_id, session_id, version)
+            )""",
+            """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS compression_count INT NOT NULL DEFAULT 0""",
+            """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS trigger_reason TEXT NOT NULL DEFAULT ''""",
+            """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS compressed_message_count INT NOT NULL DEFAULT 0""",
+            """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS tokens_before INT NOT NULL DEFAULT 0""",
+            """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS tokens_after INT NOT NULL DEFAULT 0""",
+            """CREATE TABLE IF NOT EXISTS rag_consistency_jobs (
+                id          TEXT PRIMARY KEY,
+                operation   TEXT NOT NULL,
+                doc_id      TEXT NOT NULL,
+                payload     JSONB NOT NULL DEFAULT '{}'::jsonb,
+                status      TEXT NOT NULL DEFAULT 'pending',
+                attempts    INT NOT NULL DEFAULT 0,
+                last_error  TEXT,
+                created_at  TIMESTAMP DEFAULT NOW(),
+                updated_at  TIMESTAMP DEFAULT NOW()
+            )""",
+            """CREATE TABLE IF NOT EXISTS usage_events (
+                id            BIGSERIAL PRIMARY KEY,
+                user_id       TEXT NOT NULL,
+                kind          TEXT NOT NULL,
+                input_tokens  BIGINT NOT NULL DEFAULT 0,
+                output_tokens BIGINT NOT NULL DEFAULT 0,
+                units         BIGINT NOT NULL DEFAULT 0,
+                cost          DOUBLE PRECISION NOT NULL DEFAULT 0,
+                metadata      JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at    TIMESTAMP DEFAULT NOW()
+            )""",
+            """CREATE TABLE IF NOT EXISTS user_skills (
+                user_id     TEXT NOT NULL,
+                skill_id    TEXT NOT NULL,
+                enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+                version     TEXT NOT NULL DEFAULT '1.0.0',
+                installed_at BIGINT NOT NULL,
+                path        TEXT,
+                PRIMARY KEY (user_id, skill_id)
+            )""",
             """CREATE TABLE IF NOT EXISTS long_term_memory (
                 id          SERIAL PRIMARY KEY,
                 user_id     TEXT NOT NULL DEFAULT 'default_user',
@@ -583,6 +636,7 @@ class Infrastructure:
         ]
         rag_chunk_alters = [
             "ALTER TABLE chat_history ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default_user'",
+            "ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS coverage_mode TEXT NOT NULL DEFAULT 'legacy'",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default_user'",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS superseded BOOLEAN NOT NULL DEFAULT FALSE",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS superseded_by INT",
@@ -595,6 +649,10 @@ class Infrastructure:
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS slot_hint TEXT",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS last_accessed TIMESTAMP",
             "CREATE INDEX IF NOT EXISTS chat_history_user_created_idx ON chat_history (user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS conversation_summaries_user_version_idx ON conversation_summaries (user_id, session_id, version DESC)",
+            "CREATE INDEX IF NOT EXISTS rag_consistency_jobs_status_idx ON rag_consistency_jobs (status, updated_at)",
+            "CREATE INDEX IF NOT EXISTS usage_events_user_day_idx ON usage_events (user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS user_skills_user_idx ON user_skills (user_id, installed_at DESC)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_id_idx ON long_term_memory (user_id, id)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_category_idx ON long_term_memory (user_id, category, id)",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS external_chunk_id TEXT",
@@ -607,9 +665,13 @@ class Infrastructure:
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS parent_content TEXT",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS parent_chunk_idx INT",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS metadata JSONB",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT 'shared'",
+            "CREATE INDEX IF NOT EXISTS rag_chunks_owner_idx ON rag_chunks (owner_id, id)",
             "CREATE UNIQUE INDEX IF NOT EXISTS rag_chunks_external_chunk_id_uidx ON rag_chunks (external_chunk_id)",
             "CREATE INDEX IF NOT EXISTS rag_chunks_source_created_idx ON rag_chunks (source_path, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS rag_chunks_doc_chunk_idx ON rag_chunks (doc_id, chunk_idx)",
+            "CREATE INDEX IF NOT EXISTS rag_chunks_logical_source_idx ON rag_chunks ((metadata->>'logical_source_id'))",
+            "CREATE INDEX IF NOT EXISTS rag_chunks_section_path_idx ON rag_chunks USING GIN ((metadata->'section_title_path'))",
             "CREATE INDEX IF NOT EXISTS document_versions_document_idx ON document_versions (document_id, version DESC)",
         ]
         with self._pg.cursor() as cur:
@@ -731,6 +793,204 @@ class Infrastructure:
                 )
         except Exception as e:
             logger.warning("⚠️  聊天历史保存失败: %s", e)
+
+    def count_chat_history(self, user_id: str = "default_user") -> int:
+        if not self._pg:
+            return 0
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM chat_history WHERE user_id = %s", (user_id or "default_user",))
+                row = cur.fetchone()
+                return int((row or [0])[0] or 0)
+        except Exception as e:
+            logger.warning("⚠️  聊天历史计数失败: %s", e)
+            return 0
+
+    def record_usage_event(
+        self,
+        user_id: str,
+        kind: str,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        units: int = 0,
+        cost: float = 0.0,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        if not self._pg:
+            return
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO usage_events
+                           (user_id, kind, input_tokens, output_tokens, units, cost, metadata)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                    (
+                        user_id or "default_user", str(kind or "unknown"), max(0, int(input_tokens)),
+                        max(0, int(output_tokens)), max(0, int(units)), max(0.0, float(cost)),
+                        json.dumps(metadata or {}, ensure_ascii=False),
+                    ),
+                )
+        except Exception as e:
+            logger.warning("⚠️  用量事件保存失败: %s", e)
+
+    def daily_usage(self, user_id: str) -> Dict[str, Any]:
+        empty = {"input_tokens": 0, "output_tokens": 0, "upload_bytes": 0, "estimated_cost": 0.0}
+        if not self._pg:
+            return empty
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                              COALESCE(SUM(CASE WHEN kind = 'upload' THEN units ELSE 0 END), 0),
+                              COALESCE(SUM(cost), 0)
+                       FROM usage_events
+                       WHERE user_id = %s AND created_at >= CURRENT_DATE""",
+                    (user_id or "default_user",),
+                )
+                row = cur.fetchone() or (0, 0, 0, 0.0)
+                return {
+                    "input_tokens": int(row[0] or 0), "output_tokens": int(row[1] or 0),
+                    "upload_bytes": int(row[2] or 0), "estimated_cost": float(row[3] or 0.0),
+                }
+        except Exception as e:
+            logger.warning("⚠️  每日用量查询失败: %s", e)
+            return empty
+    def save_conversation_summary(
+        self,
+        user_id: str,
+        session_id: str,
+        version: int,
+        covered_until: int,
+        summary: str,
+        token_count: int,
+        coverage_mode: str = "absolute_v2",
+        compression_count: int = 0,
+        trigger_reason: str = "",
+        compressed_message_count: int = 0,
+        tokens_before: int = 0,
+        tokens_after: int = 0,
+    ) -> None:
+        if not self._pg or not summary:
+            return
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO conversation_summaries
+                           (user_id, session_id, version, covered_until, summary, token_count, coverage_mode,
+                            compression_count, trigger_reason, compressed_message_count, tokens_before, tokens_after)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (user_id, session_id, version)
+                       DO UPDATE SET covered_until = EXCLUDED.covered_until,
+                                     summary = EXCLUDED.summary,
+                                     token_count = EXCLUDED.token_count,
+                                     coverage_mode = EXCLUDED.coverage_mode,
+                                     compression_count = EXCLUDED.compression_count,
+                                     trigger_reason = EXCLUDED.trigger_reason,
+                                     compressed_message_count = EXCLUDED.compressed_message_count,
+                                     tokens_before = EXCLUDED.tokens_before,
+                                     tokens_after = EXCLUDED.tokens_after,
+                                     created_at = NOW()""",
+                    (
+                        user_id or "default_user",
+                        session_id or "default",
+                        version,
+                        covered_until,
+                        summary,
+                        token_count,
+                        coverage_mode or "absolute_v2",
+                        max(0, int(compression_count or version or 0)),
+                        str(trigger_reason or ""),
+                        max(0, int(compressed_message_count or 0)),
+                        max(0, int(tokens_before or 0)),
+                        max(0, int(tokens_after or 0)),
+                    ),
+                )
+        except Exception as e:
+            logger.warning("⚠️  会话摘要保存失败: %s", e)
+
+    def load_latest_conversation_summary(self, user_id: str, session_id: str = "default") -> Optional[dict]:
+        if not self._pg:
+            return None
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT version, covered_until, summary, token_count, coverage_mode,
+                              compression_count, trigger_reason, compressed_message_count,
+                              tokens_before, tokens_after, created_at
+                       FROM conversation_summaries
+                       WHERE user_id = %s AND session_id = %s
+                       ORDER BY version DESC LIMIT 1""",
+                    (user_id or "default_user", session_id or "default"),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return None
+                (
+                    version, covered_until, summary, token_count, coverage_mode,
+                    compression_count, trigger_reason, compressed_message_count,
+                    tokens_before, tokens_after, created_at,
+                ) = row
+                return {
+                    "version": int(version or 0),
+                    "covered_until": int(covered_until or 0),
+                    "summary": str(summary or ""),
+                    "token_count": int(token_count or 0),
+                    "coverage_mode": str(coverage_mode or "legacy"),
+                    "compression_count": int(compression_count or version or 0),
+                    "trigger_reason": str(trigger_reason or ""),
+                    "compressed_message_count": int(compressed_message_count or 0),
+                    "tokens_before": int(tokens_before or 0),
+                    "tokens_after": int(tokens_after or 0),
+                    "created_at": created_at.isoformat() if created_at else None,
+                }
+        except Exception as e:
+            logger.warning("⚠️  会话摘要加载失败: %s", e)
+            return None
+
+    def load_skill_state(self, user_id: str) -> Dict[str, dict]:
+        if not self._pg:
+            return {}
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    "SELECT skill_id, enabled, version, installed_at, path FROM user_skills WHERE user_id = %s",
+                    (user_id or "default_user",),
+                )
+                return {
+                    str(skill_id): {
+                        "enabled": bool(enabled),
+                        "version": str(version or "1.0.0"),
+                        "installed_at": int(installed_at or 0),
+                        "path": str(path or ""),
+                    }
+                    for skill_id, enabled, version, installed_at, path in cur.fetchall()
+                }
+        except Exception as e:
+            logger.warning("⚠️  Skill 状态加载失败: %s", e)
+            return {}
+
+    def replace_skill_state(self, user_id: str, state: Dict[str, dict]) -> None:
+        if not self._pg:
+            return
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute("DELETE FROM user_skills WHERE user_id = %s", (user_id or "default_user",))
+                for skill_id, item in state.items():
+                    cur.execute(
+                        """INSERT INTO user_skills (user_id, skill_id, enabled, version, installed_at, path)
+                           VALUES (%s, %s, %s, %s, %s, %s)""",
+                        (
+                            user_id or "default_user",
+                            skill_id,
+                            bool(item.get("enabled", True)),
+                            str(item.get("version") or "1.0.0"),
+                            int(item.get("installed_at") or 0),
+                            str(item.get("path") or ""),
+                        ),
+                    )
+        except Exception as e:
+            logger.warning("⚠️  Skill 状态保存失败: %s", e)
 
     def list_snapshots(self, limit: int = 50) -> List[dict]:
         if not self._pg:
@@ -1028,6 +1288,7 @@ class Infrastructure:
         parent_content: str = "",
         parent_chunk_idx: Optional[int] = None,
         metadata_json: str = "{}",
+        owner_id: str = "shared",
     ) -> int:
         if not self._pg:
             return -1
@@ -1039,9 +1300,9 @@ class Infrastructure:
                                doc_hash, chunk_idx, content, embedding,
                                external_chunk_id, doc_id, title, source_path,
                                source_url, language, domain,
-                               parent_content, parent_chunk_idx, metadata
+                               parent_content, parent_chunk_idx, metadata, owner_id
                            )
-                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                            ON CONFLICT (external_chunk_id) DO UPDATE SET
                                doc_hash = EXCLUDED.doc_hash,
                                chunk_idx = EXCLUDED.chunk_idx,
@@ -1055,7 +1316,8 @@ class Infrastructure:
                                domain = EXCLUDED.domain,
                                parent_content = EXCLUDED.parent_content,
                                parent_chunk_idx = EXCLUDED.parent_chunk_idx,
-                               metadata = EXCLUDED.metadata
+                               metadata = EXCLUDED.metadata,
+                               owner_id = EXCLUDED.owner_id
                            RETURNING id""",
                         (
                             doc_hash,
@@ -1072,14 +1334,15 @@ class Infrastructure:
                             parent_content,
                             parent_chunk_idx,
                             metadata_json,
+                            owner_id or "shared",
                         ),
                     )
                 else:
                     cur.execute(
                         """INSERT INTO rag_chunks
-                              (doc_hash, chunk_idx, content, embedding, parent_content, parent_chunk_idx)
-                           VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
-                        (doc_hash, chunk_idx, content, embedding_json, parent_content, parent_chunk_idx),
+                              (doc_hash, chunk_idx, content, embedding, parent_content, parent_chunk_idx, owner_id)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                        (doc_hash, chunk_idx, content, embedding_json, parent_content, parent_chunk_idx, owner_id or "shared"),
                     )
                 row = cur.fetchone()
                 return row[0] if row else -1
@@ -1332,27 +1595,45 @@ class Infrastructure:
             logger.warning("⚠️  加载 RAG chunks 失败: %s", e)
             return []
 
-    def load_recent_upload_doc_ids(self, limit: int = 3) -> List[str]:
+    def load_recent_upload_doc_ids(self, limit: int = 3, owner_id: Optional[str] = None) -> List[str]:
         if not self._pg:
             return []
         try:
             with self._pg.cursor() as cur:
-                cur.execute(
-                    """SELECT doc_id
-                       FROM rag_chunks
-                       WHERE source_path = 'upload'
-                         AND NULLIF(doc_id, '') IS NOT NULL
-                       GROUP BY doc_id
-                       ORDER BY MAX(created_at) DESC
-                       LIMIT %s""",
-                    (max(1, int(limit)),),
-                )
+                if owner_id is None:
+                    cur.execute(
+                        """SELECT doc_id
+                           FROM rag_chunks
+                           WHERE source_path = 'upload'
+                             AND NULLIF(doc_id, '') IS NOT NULL
+                           GROUP BY doc_id
+                           ORDER BY MAX(created_at) DESC
+                           LIMIT %s""",
+                        (max(1, int(limit)),),
+                    )
+                else:
+                    cur.execute(
+                        """SELECT doc_id
+                           FROM rag_chunks
+                           WHERE source_path = 'upload'
+                             AND owner_id = %s
+                             AND NULLIF(doc_id, '') IS NOT NULL
+                           GROUP BY doc_id
+                           ORDER BY MAX(created_at) DESC
+                           LIMIT %s""",
+                        (str(owner_id or "shared"), max(1, int(limit))),
+                    )
                 return [str(row[0]) for row in cur.fetchall() if row and row[0]]
         except Exception as e:
             logger.warning("⚠️  加载最近上传文档失败: %s", e)
             return []
 
-    def load_rag_chunks_by_doc_ids(self, doc_ids: List[str], limit: int = 20) -> List[dict]:
+    def load_rag_chunks_by_doc_ids(
+        self,
+        doc_ids: List[str],
+        limit: int = 20,
+        owner_id: Optional[str] = None,
+    ) -> List[dict]:
         if not self._pg or not doc_ids:
             return []
         clean_doc_ids = [str(doc_id) for doc_id in doc_ids if str(doc_id or "").strip()]
@@ -1361,6 +1642,11 @@ class Infrastructure:
         try:
             with self._pg.cursor() as cur:
                 placeholders = ",".join(["%s"] * len(clean_doc_ids))
+                owner_clause = "" if owner_id is None else " AND owner_id = %s"
+                params = tuple(clean_doc_ids)
+                if owner_id is not None:
+                    params += (str(owner_id or "shared"),)
+                params += (max(1, int(limit)),)
                 cur.execute(
                     f"""SELECT id, content, external_chunk_id, doc_id, title,
                                source_path, source_url, language, domain,
@@ -1368,9 +1654,10 @@ class Infrastructure:
                         FROM rag_chunks
                         WHERE doc_id IN ({placeholders})
                           AND NULLIF(external_chunk_id, '') IS NOT NULL
+                          {owner_clause}
                         ORDER BY created_at DESC, chunk_idx
                         LIMIT %s""",
-                    tuple(clean_doc_ids) + (max(1, int(limit)),),
+                    params,
                 )
                 rows = []
                 doc_order = {doc_id: idx for idx, doc_id in enumerate(clean_doc_ids)}
@@ -1415,7 +1702,7 @@ class Infrastructure:
             logger.warning("⚠️  按 doc_id 加载 RAG chunks 失败: %s", e)
             return []
 
-    def list_uploaded_documents(self, limit: int = 50) -> List[dict]:
+    def list_uploaded_documents(self, limit: int = 50, owner_id: str = "default_user") -> List[dict]:
         if not self._pg:
             return []
         try:
@@ -1430,11 +1717,11 @@ class Infrastructure:
                            MIN(created_at) AS created_at,
                            MAX(created_at) AS updated_at
                        FROM rag_chunks
-                       WHERE source_path = 'upload'
+                       WHERE source_path = 'upload' AND owner_id IN ('shared', %s)
                        GROUP BY COALESCE(NULLIF(doc_id, ''), doc_hash), doc_hash
                        ORDER BY MAX(created_at) DESC
                        LIMIT %s""",
-                    (max(1, int(limit)),),
+                    (str(owner_id or "default_user"), max(1, int(limit))),
                 )
                 docs = []
                 for doc_id, doc_hash, title, source_path, chunk_count, created_at, updated_at in cur.fetchall():
@@ -1490,18 +1777,455 @@ class Infrastructure:
             return []
 
     def delete_uploaded_document(self, doc_id: str) -> int:
+        # Preserve the lightweight legacy path used by disconnected/test
+        # infrastructures. Connected production instances use the durable job.
+        if not getattr(self, "_pg", None):
+            pg_ids = self.delete_rag_chunks_by_doc_id(str(doc_id or "").strip(), source_path="upload")
+            if pg_ids:
+                self.delete_rag_chunks_from_es(pg_ids)
+                self.delete_rag_chunks_from_milvus(pg_ids)
+                self.delete_rag_chunks_from_neo4j(pg_ids)
+            self.publish_event("rag.document.delete", json.dumps({"doc_id": doc_id, "chunk_count": len(pg_ids)}, ensure_ascii=False))
+            return len(pg_ids)
+        result = self.delete_uploaded_document_status(doc_id)
+        if result.get("status") != "completed":
+            raise RuntimeError(f"文档删除已进入一致性重试队列：job={result.get('job_id')}, error={result.get('error')}")
+        return int(result.get("deleted_chunks") or 0)
+
+    def delete_uploaded_document_status(self, doc_id: str, owner_id: str = "default_user") -> Dict[str, Any]:
         doc_id = str(doc_id or "").strip()
         if not doc_id:
+            return {"status": "completed", "deleted_chunks": 0, "doc_id": ""}
+        rows = self.load_rag_chunks_by_doc_ids([doc_id], limit=100000)
+        all_ids = [int(row.get("pg_id")) for row in rows if row.get("pg_id")]
+        allowed_ids = self.allowed_rag_pg_ids(all_ids, owner_id)
+        pg_ids = [value for value in all_ids if value in allowed_ids]
+        if not pg_ids:
+            return {"status": "completed", "deleted_chunks": 0, "doc_id": doc_id}
+        job_id = self._enqueue_consistency_job("delete", doc_id, {"pg_ids": pg_ids, "source_path": "upload", "owner_id": owner_id})
+        result = self._process_delete_consistency_job(job_id, doc_id, pg_ids, owner_id=owner_id)
+        self.publish_event("rag.document.delete", json.dumps(result, ensure_ascii=False))
+        return result
+
+    def _enqueue_consistency_job(self, operation: str, doc_id: str, payload: Dict[str, Any]) -> str:
+        if not self._pg:
+            return ""
+        job_id = f"ragjob_{secrets.token_hex(12)}"
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """INSERT INTO rag_consistency_jobs (id, operation, doc_id, payload, status)
+                   VALUES (%s, %s, %s, %s, 'pending')""",
+                (job_id, operation, doc_id, json.dumps(payload, ensure_ascii=False)),
+            )
+        return job_id
+
+    def _update_consistency_job(self, job_id: str, status: str, error: str = "") -> None:
+        if not self._pg or not job_id:
+            return
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """UPDATE rag_consistency_jobs
+                   SET status = %s, attempts = attempts + 1, last_error = NULLIF(%s, ''), updated_at = NOW()
+                   WHERE id = %s""",
+                (status, error[:2000], job_id),
+            )
+
+    def _backend_configured(self, backend: str) -> bool:
+        cfg = getattr(self, "cfg", None)
+        if backend == "elasticsearch":
+            return bool(getattr(cfg, "es_addresses", []))
+        if backend == "milvus":
+            return bool(getattr(cfg, "milvus_host", ""))
+        if backend == "neo4j":
+            return bool(getattr(cfg, "neo4j_enabled", False))
+        return False
+
+    def _delete_external_strict(self, backend: str, pg_ids: List[int]) -> str:
+        if backend == "elasticsearch":
+            if not self._backend_configured(backend):
+                return "disabled"
+            if not self._es:
+                raise RuntimeError("Elasticsearch configured but unavailable")
+            for pg_id in pg_ids:
+                try:
+                    self._es.delete(index="rag_chunks", id=pg_id)
+                except Exception as exc:
+                    if "404" not in str(exc) and "not_found" not in str(exc).lower():
+                        raise
+            return "deleted"
+        if backend == "milvus":
+            if not self._backend_configured(backend):
+                return "disabled"
+            if not self._milvus:
+                raise RuntimeError("Milvus configured but unavailable")
+            for pg_id in pg_ids:
+                self._milvus.delete(collection_name="rag_embeddings", filter=f"pg_id == {pg_id}")
+            return "deleted"
+        if backend == "neo4j":
+            if not self._backend_configured(backend):
+                return "disabled"
+            if not self.neo4j_available():
+                raise RuntimeError("Neo4j configured but unavailable")
+            with self.neo4j_session() as session:
+                session.run("MATCH (c:Chunk) WHERE c.pg_id IN $pg_ids DETACH DELETE c", pg_ids=pg_ids).consume()
+            return "deleted"
+        raise ValueError(f"unknown backend: {backend}")
+
+    def _process_delete_consistency_job(self, job_id: str, doc_id: str, pg_ids: List[int], owner_id: str = "default_user") -> Dict[str, Any]:
+        steps: Dict[str, str] = {"elasticsearch": "pending", "milvus": "pending", "neo4j": "pending", "postgresql": "pending"}
+        try:
+            for backend in ("elasticsearch", "milvus", "neo4j"):
+                steps[backend] = self._delete_external_strict(backend, pg_ids)
+            deleted_ids = self.delete_rag_chunks_by_doc_id(doc_id, source_path="upload", owner_id=owner_id)
+            if set(deleted_ids) != set(pg_ids):
+                raise RuntimeError(f"PostgreSQL delete mismatch: expected {len(pg_ids)}, got {len(deleted_ids)}")
+            steps["postgresql"] = "deleted"
+            self._update_consistency_job(job_id, "completed")
+            return {"status": "completed", "job_id": job_id, "doc_id": doc_id, "deleted_chunks": len(pg_ids), "steps": steps, "error": ""}
+        except Exception as exc:
+            self._update_consistency_job(job_id, "pending", str(exc))
+            return {"status": "pending_retry", "job_id": job_id, "doc_id": doc_id, "deleted_chunks": 0, "steps": steps, "error": str(exc)}
+
+    def _process_metadata_consistency_job(self, job_id: str, payload: Dict[str, Any]) -> bool:
+        pg_ids = [int(value) for value in payload.get("pg_ids") or []]
+        allowed = dict(payload.get("allowed") or {})
+        metadata_patch = dict(payload.get("metadata_patch") or {})
+        try:
+            if self._backend_configured("elasticsearch"):
+                if not self._es:
+                    raise RuntimeError("Elasticsearch configured but unavailable")
+                document = {key: value for key, value in allowed.items() if key in {"title", "source_url", "language", "domain"}}
+                for pg_id in pg_ids:
+                    if document:
+                        self._es.update(index="rag_chunks", id=pg_id, body={"doc": document})
+            if self._backend_configured("neo4j"):
+                if not self.neo4j_available():
+                    raise RuntimeError("Neo4j configured but unavailable")
+                with self.neo4j_session() as session:
+                    session.run(
+                        """MATCH (c:Chunk) WHERE c.pg_id IN $pg_ids
+                           SET c.title = coalesce($title, c.title),
+                               c.source_url = coalesce($source_url, c.source_url),
+                               c.language = coalesce($language, c.language),
+                               c.domain = coalesce($domain, c.domain),
+                               c.metadata_json = $metadata_json""",
+                        pg_ids=pg_ids, title=allowed.get("title"), source_url=allowed.get("source_url"),
+                        language=allowed.get("language"), domain=allowed.get("domain"),
+                        metadata_json=json.dumps(metadata_patch, ensure_ascii=False),
+                    ).consume()
+            self._update_consistency_job(job_id, "completed")
+            return True
+        except Exception as exc:
+            self._update_consistency_job(job_id, "pending", str(exc))
+            return False
+
+    def retry_rag_consistency_jobs(self, limit: int = 50) -> Dict[str, int]:
+        if not self._pg:
+            return {"processed": 0, "completed": 0, "pending": 0}
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """SELECT id, operation, doc_id, payload FROM rag_consistency_jobs
+                   WHERE status = 'pending' ORDER BY updated_at ASC LIMIT %s""",
+                (max(1, int(limit)),),
+            )
+            jobs = list(cur.fetchall())
+        completed = 0
+        for job_id, operation, doc_id, payload in jobs:
+            if isinstance(payload, str):
+                payload = json.loads(payload or "{}")
+            if operation == "delete":
+                result = self._process_delete_consistency_job(
+                    str(job_id), str(doc_id), [int(value) for value in (payload or {}).get("pg_ids") or []],
+                    owner_id=str((payload or {}).get("owner_id") or "default_user"),
+                )
+                completed += int(result.get("status") == "completed")
+            elif operation == "metadata":
+                completed += int(self._process_metadata_consistency_job(str(job_id), dict(payload or {})))
+        return {"processed": len(jobs), "completed": completed, "pending": len(jobs) - completed}
+
+    def list_rag_consistency_jobs(self, limit: int = 50) -> List[Dict[str, Any]]:
+        if not self._pg:
+            return []
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """SELECT id, operation, doc_id, status, attempts, last_error, created_at, updated_at
+                   FROM rag_consistency_jobs ORDER BY updated_at DESC LIMIT %s""",
+                (max(1, min(int(limit), 200)),),
+            )
+            rows = cur.fetchall()
+        return [{
+            "id": str(row[0]), "operation": str(row[1]), "doc_id": str(row[2]), "status": str(row[3]),
+            "attempts": int(row[4] or 0), "last_error": str(row[5] or ""),
+            "created_at": row[6].isoformat() if row[6] else None, "updated_at": row[7].isoformat() if row[7] else None,
+        } for row in rows]
+
+    def audit_rag_consistency(self, limit: int = 5000, repair_orphans: bool = False) -> Dict[str, Any]:
+        bounded = max(1, min(int(limit), 20000))
+        if not self._pg:
+            raise RuntimeError("PostgreSQL unavailable")
+        with self._pg.cursor() as cur:
+            # Only rows with a stable external chunk id are eligible for the
+            # current retrieval indexes.  Legacy rows without one deliberately
+            # remain PostgreSQL-only and must not be reported as missing.
+            cur.execute("SELECT COUNT(*) FROM rag_chunks WHERE NULLIF(external_chunk_id, '') IS NOT NULL")
+            pg_total = int((cur.fetchone() or [0])[0] or 0)
+            cur.execute(
+                "SELECT id FROM rag_chunks WHERE NULLIF(external_chunk_id, '') IS NOT NULL ORDER BY id LIMIT %s",
+                (bounded,),
+            )
+            pg_ids = {int(row[0]) for row in cur.fetchall()}
+        # Consistency must be checked against the *same* PostgreSQL ID sample.
+        # Taking an independent LIMIT from every backend produces different
+        # windows once the corpus is larger than ``limit`` and therefore
+        # reports thousands of false missing/orphan rows.  For missing checks
+        # we explicitly ask each backend for the sampled PG IDs.  For orphan
+        # checks we may sample backend IDs independently, but validate those
+        # IDs against PostgreSQL before calling them orphans.
+        backend_present: Dict[str, set[int]] = {}
+        backend_samples: Dict[str, set[int]] = {}
+        errors: Dict[str, str] = {}
+
+        def pg_existing(values: set[int]) -> set[int]:
+            if not values:
+                return set()
+            existing: set[int] = set()
+            ordered = sorted(values)
+            with self._pg.cursor() as cur:
+                for start in range(0, len(ordered), 1000):
+                    batch = ordered[start:start + 1000]
+                    cur.execute("SELECT id FROM rag_chunks WHERE id = ANY(%s)", (batch,))
+                    existing.update(int(row[0]) for row in cur.fetchall())
+            return existing
+
+        if self._backend_configured("elasticsearch"):
+            try:
+                if not self._es:
+                    raise RuntimeError("unavailable")
+                present: set[int] = set()
+                ordered = sorted(pg_ids)
+                for start in range(0, len(ordered), 1000):
+                    response = self._es.mget(
+                        index="rag_chunks",
+                        body={"ids": ordered[start:start + 1000]},
+                    )
+                    present.update(
+                        int(item.get("_id"))
+                        for item in (response.get("docs") or [])
+                        if item.get("found") and item.get("_id") is not None
+                    )
+                backend_present["elasticsearch"] = present
+                response = self._es.search(
+                    index="rag_chunks",
+                    body={"query": {"match_all": {}}, "_source": False, "size": bounded},
+                )
+                backend_samples["elasticsearch"] = {
+                    int(hit.get("_id"))
+                    for hit in ((response.get("hits") or {}).get("hits") or [])
+                    if hit.get("_id") is not None
+                }
+            except Exception as exc:
+                errors["elasticsearch"] = str(exc)
+        if self._backend_configured("milvus"):
+            try:
+                if not self._milvus:
+                    raise RuntimeError("unavailable")
+                present: set[int] = set()
+                ordered = sorted(pg_ids)
+                for start in range(0, len(ordered), 500):
+                    batch = ordered[start:start + 500]
+                    rows = self._milvus.query(
+                        collection_name="rag_embeddings",
+                        filter=f"pg_id in {batch}",
+                        output_fields=["pg_id"],
+                        limit=len(batch),
+                    )
+                    present.update(int(row.get("pg_id")) for row in rows if row.get("pg_id") is not None)
+                backend_present["milvus"] = present
+                rows = self._milvus.query(
+                    collection_name="rag_embeddings",
+                    filter="pg_id >= 0",
+                    output_fields=["pg_id"],
+                    limit=bounded,
+                )
+                backend_samples["milvus"] = {
+                    int(row.get("pg_id")) for row in rows if row.get("pg_id") is not None
+                }
+            except Exception as exc:
+                errors["milvus"] = str(exc)
+        if self._backend_configured("neo4j"):
+            try:
+                if not self.neo4j_available():
+                    raise RuntimeError("unavailable")
+                with self.neo4j_session() as session:
+                    rows = session.run(
+                        "MATCH (c:Chunk) WHERE c.pg_id IN $pg_ids RETURN c.pg_id AS pg_id",
+                        pg_ids=sorted(pg_ids),
+                    )
+                    backend_present["neo4j"] = {
+                        int(row.get("pg_id")) for row in rows if row.get("pg_id") is not None
+                    }
+                    rows = session.run(
+                        "MATCH (c:Chunk) WHERE c.pg_id IS NOT NULL RETURN c.pg_id AS pg_id LIMIT $limit",
+                        limit=bounded,
+                    )
+                    backend_samples["neo4j"] = {
+                        int(row.get("pg_id")) for row in rows if row.get("pg_id") is not None
+                    }
+            except Exception as exc:
+                errors["neo4j"] = str(exc)
+
+        orphan_ids = {
+            name: sorted(values - pg_existing(values))
+            for name, values in backend_samples.items()
+        }
+        missing_ids = {
+            name: sorted(pg_ids - values)
+            for name, values in backend_present.items()
+        }
+        repaired: Dict[str, int] = {}
+        if repair_orphans:
+            for backend, values in orphan_ids.items():
+                repaired[backend] = 0
+                for pg_id in values:
+                    try:
+                        self._delete_external_strict(backend, [pg_id])
+                        repaired[backend] += 1
+                    except Exception as exc:
+                        errors[f"repair_{backend}"] = str(exc)
+                        break
+        inconsistent = any(orphan_ids.values()) or any(missing_ids.values())
+        result = {
+            "status": "degraded" if errors else ("inconsistent" if inconsistent else "ok"),
+            "scope": "indexed_postgresql_id_sample",
+            "postgresql_total": pg_total,
+            "postgresql_count": len(pg_ids),
+            "truncated": pg_total > len(pg_ids),
+            "backend_counts": {name: len(values) for name, values in backend_present.items()},
+            "backend_sample_counts": {name: len(values) for name, values in backend_samples.items()},
+            "orphan_ids": orphan_ids,
+            "missing_ids": missing_ids,
+            "repaired_orphans": repaired,
+            "errors": errors,
+            "pending_jobs": self.list_rag_consistency_jobs(limit=50),
+            "limit": bounded,
+        }
+        self.publish_event("rag.consistency.audit", json.dumps(result, ensure_ascii=False))
+        return result
+
+    def delete_rag_chunks_from_neo4j(self, pg_ids: List[int]) -> int:
+        if not self.neo4j_available() or not pg_ids:
             return 0
-        pg_ids = self.delete_rag_chunks_by_doc_id(doc_id, source_path="upload")
-        if pg_ids:
-            self.delete_rag_chunks_from_es(pg_ids)
-            self.delete_rag_chunks_from_milvus(pg_ids)
-        self.publish_event("rag.document.delete", json.dumps({
+        try:
+            with self.neo4j_session() as session:
+                result = session.run(
+                    "MATCH (c:Chunk) WHERE c.pg_id IN $pg_ids DETACH DELETE c RETURN count(c) AS deleted",
+                    pg_ids=[int(value) for value in pg_ids],
+                ).single()
+                return int((result or {}).get("deleted") or 0)
+        except Exception as e:
+            logger.warning("⚠️  Neo4j 删除 RAG chunks 失败: %s", e)
+            return 0
+
+    def update_rag_document_metadata(self, doc_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """Update chunk metadata without changing chunk ids or boundaries."""
+        doc_id = str(doc_id or "").strip()
+        allowed = {key: value for key, value in (updates or {}).items() if key in {
+            "title", "source_url", "language", "domain", "tags", "metadata"
+        }}
+        rows = self.load_rag_chunks_by_doc_ids([doc_id], limit=10000)
+        if not doc_id or not rows:
+            raise ValueError("文档不存在或没有可更新的 chunk")
+        pg_ids = [int(row["pg_id"]) for row in rows]
+        metadata_patch = dict(allowed.get("metadata") or {})
+        if "tags" in allowed:
+            metadata_patch["tags"] = list(allowed.get("tags") or [])
+        current_revision = max(
+            [int((row.get("metadata") or {}).get("metadata_revision") or 0) for row in rows] or [0]
+        )
+        metadata_patch["metadata_revision"] = current_revision + 1
+        steps = {"postgresql": "pending", "elasticsearch": "pending", "milvus": "pending", "neo4j": "pending"}
+        errors: List[str] = []
+        try:
+            if self._pg:
+                with self._pg.cursor() as cur:
+                    cur.execute(
+                        """UPDATE rag_chunks
+                           SET title = COALESCE(%s, title),
+                               source_url = COALESCE(%s, source_url),
+                               language = COALESCE(%s, language),
+                               domain = COALESCE(%s, domain),
+                               metadata = COALESCE(metadata, '{}'::jsonb) || %s::jsonb
+                           WHERE id = ANY(%s)""",
+                        (
+                            allowed.get("title"), allowed.get("source_url"), allowed.get("language"),
+                            allowed.get("domain"), json.dumps(metadata_patch, ensure_ascii=False), pg_ids,
+                        ),
+                    )
+            steps["postgresql"] = "updated"
+        except Exception as exc:
+            steps["error"] = str(exc)
+            self.publish_event("rag.document.metadata.failed", json.dumps({"doc_id": doc_id, "steps": steps}, ensure_ascii=False))
+            raise RuntimeError(f"文档元数据更新失败，状态：{steps}") from exc
+
+        try:
+            if self._backend_configured("elasticsearch"):
+                if not self._es:
+                    raise RuntimeError("Elasticsearch configured but unavailable")
+                for pg_id in pg_ids:
+                    doc = {key: value for key, value in allowed.items() if key in {"title", "source_url", "language", "domain"}}
+                    if doc:
+                        self._es.update(index="rag_chunks", id=pg_id, body={"doc": doc})
+                steps["elasticsearch"] = "updated"
+            else:
+                steps["elasticsearch"] = "disabled"
+        except Exception as exc:
+            steps["elasticsearch"] = "pending_retry"
+            errors.append(str(exc))
+
+        # Milvus stores stable pg_id/vector pairs; search results are hydrated
+        # from PostgreSQL, so metadata changes do not rewrite vectors or ids.
+        steps["milvus"] = "hydrated_from_postgresql"
+
+        try:
+            if self._backend_configured("neo4j"):
+                if not self.neo4j_available():
+                    raise RuntimeError("Neo4j configured but unavailable")
+                with self.neo4j_session() as session:
+                    session.run(
+                        """MATCH (c:Chunk) WHERE c.pg_id IN $pg_ids
+                           SET c.title = coalesce($title, c.title),
+                               c.source_url = coalesce($source_url, c.source_url),
+                               c.language = coalesce($language, c.language),
+                               c.domain = coalesce($domain, c.domain),
+                               c.metadata_json = $metadata_json""",
+                        pg_ids=pg_ids,
+                        title=allowed.get("title"), source_url=allowed.get("source_url"),
+                        language=allowed.get("language"), domain=allowed.get("domain"),
+                        metadata_json=json.dumps(metadata_patch, ensure_ascii=False),
+                    ).consume()
+                steps["neo4j"] = "updated"
+            else:
+                steps["neo4j"] = "disabled"
+        except Exception as exc:
+            steps["neo4j"] = "pending_retry"
+            errors.append(str(exc))
+
+        job_id = ""
+        if errors:
+            job_id = self._enqueue_consistency_job("metadata", doc_id, {
+                "pg_ids": pg_ids, "allowed": allowed, "metadata_patch": metadata_patch,
+            })
+        result = {
             "doc_id": doc_id,
             "chunk_count": len(pg_ids),
-        }, ensure_ascii=False))
-        return len(pg_ids)
+            "chunk_ids_preserved": True,
+            "metadata_revision": metadata_patch["metadata_revision"],
+            "status": "pending_retry" if errors else "completed",
+            "job_id": job_id,
+            "steps": steps,
+        }
+        self.publish_event("rag.document.metadata.updated" if not errors else "rag.document.metadata.pending_retry", json.dumps(result, ensure_ascii=False))
+        return result
 
     def update_rag_parent_content(self, updates: List[dict]) -> int:
         if not self._pg or not updates:
@@ -1587,13 +2311,31 @@ class Infrastructure:
             logger.warning("⚠️  遍历 RAG chunks 失败: %s", e)
             return
 
-    def hydrate_rag_results(self, hits: List[dict], *, require_external_chunk_id: bool = True) -> List[dict]:
+    def allowed_rag_pg_ids(self, pg_ids: List[Any], owner_id: str) -> set[int]:
+        clean = [int(value) for value in pg_ids if value is not None and int(value) > 0]
+        if not clean or not self._pg:
+            return set()
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    "SELECT id FROM rag_chunks WHERE id = ANY(%s) AND owner_id IN ('shared', %s)",
+                    (clean, str(owner_id or "shared")),
+                )
+                return {int(row[0]) for row in cur.fetchall()}
+        except Exception as exc:
+            logger.warning("⚠️  RAG 用户隔离过滤失败: %s", exc)
+            return set()
+
+    def hydrate_rag_results(self, hits: List[dict], *, require_external_chunk_id: bool = True, owner_id: str = "") -> List[dict]:
         """Use PostgreSQL as the source of truth for RAG chunk metadata."""
         pg_ids = [int(hit["pg_id"]) for hit in hits if hit.get("pg_id") is not None]
         rows = {row["pg_id"]: row for row in self.load_rag_chunks_by_ids(pg_ids)}
+        allowed = self.allowed_rag_pg_ids(pg_ids, owner_id) if owner_id else set(pg_ids)
         hydrated = []
         for hit in hits:
             pg_id = hit.get("pg_id")
+            if pg_id is None or int(pg_id) not in allowed:
+                continue
             meta = rows.get(int(pg_id)) if pg_id is not None else None
             if not meta:
                 continue
@@ -1683,7 +2425,7 @@ class Infrastructure:
             logger.warning("⚠️  删除 RAG chunks 失败: %s", e)
             return []
 
-    def delete_rag_chunks_by_doc_id(self, doc_id: str, *, source_path: str = "") -> List[int]:
+    def delete_rag_chunks_by_doc_id(self, doc_id: str, *, source_path: str = "", owner_id: str = "") -> List[int]:
         if not self._pg:
             return []
         doc_id = str(doc_id or "").strip()
@@ -1692,12 +2434,20 @@ class Infrastructure:
         try:
             with self._pg.cursor() as cur:
                 if source_path:
-                    cur.execute(
-                        """SELECT id FROM rag_chunks
-                           WHERE COALESCE(NULLIF(doc_id, ''), doc_hash) = %s
-                             AND source_path = %s""",
-                        (doc_id, source_path),
-                    )
+                    if owner_id:
+                        cur.execute(
+                            """SELECT id FROM rag_chunks
+                               WHERE COALESCE(NULLIF(doc_id, ''), doc_hash) = %s
+                                 AND source_path = %s AND owner_id IN ('shared', %s)""",
+                            (doc_id, source_path, owner_id),
+                        )
+                    else:
+                        cur.execute(
+                            """SELECT id FROM rag_chunks
+                               WHERE COALESCE(NULLIF(doc_id, ''), doc_hash) = %s
+                                 AND source_path = %s""",
+                            (doc_id, source_path),
+                        )
                 else:
                     cur.execute(
                         "SELECT id FROM rag_chunks WHERE COALESCE(NULLIF(doc_id, ''), doc_hash) = %s",
@@ -1756,6 +2506,8 @@ class Infrastructure:
         source_url: str = "",
         language: str = "",
         domain: str = "",
+        metadata: Optional[dict] = None,
+        owner_id: str = "shared",
     ):
         if not self._es:
             return
@@ -1774,18 +2526,33 @@ class Infrastructure:
                     "source_url": source_url,
                     "language": language,
                     "domain": domain,
+                    "metadata": metadata or {},
+                    "logical_source_id": (metadata or {}).get("logical_source_id", ""),
+                    "section_title_path": (metadata or {}).get("section_title_path", []),
+                    "section_heading": (metadata or {}).get("section_heading", ""),
+                    "owner_id": owner_id or "shared",
                 }
             )
         except Exception as e:
             logger.warning("⚠️  ES 索引 RAG chunk 失败: %s", e)
 
-    def search_rag_chunks(self, query: str, top_k: int) -> List[dict]:
+    def search_rag_chunks(self, query: str, top_k: int, owner_id: str = "shared") -> List[dict]:
         if not self._es:
             return []
         try:
+            body = build_rag_search_body(query, max(top_k, top_k * 3))
+            original_query = body.get("query") or {"match_all": {}}
+            owner = str(owner_id or "shared")
+            body["query"] = {"bool": {"must": [original_query], "filter": [{"bool": {
+                "should": [
+                    {"terms": {"owner_id": ["shared", owner]}},
+                    {"bool": {"must_not": [{"exists": {"field": "owner_id"}}]}},
+                ],
+                "minimum_should_match": 1,
+            }}]}}
             resp = self._es.search(
                 index="rag_chunks",
-                body=build_rag_search_body(query, top_k),
+                body=body,
             )
             hits = []
             for hit in resp.get("hits", {}).get("hits", []):
@@ -1801,15 +2568,19 @@ class Infrastructure:
                     "source_url": source.get("source_url", ""),
                     "language": source.get("language", ""),
                     "domain": source.get("domain", ""),
+                    "metadata": source.get("metadata", {}),
+                    "logical_source_id": source.get("logical_source_id", ""),
+                    "section_title_path": source.get("section_title_path", []),
+                    "section_heading": source.get("section_heading", ""),
                 })
-            hydrated = self.hydrate_rag_results(hits, require_external_chunk_id=True)
+            hydrated = self.hydrate_rag_results(hits, require_external_chunk_id=True, owner_id=owner)
             for row in hydrated:
                 metadata_score = score_metadata_match(query, row)
                 row["metadata_score"] = metadata_score
                 row["es_score"] = float(row.get("score", 0.0) or 0.0)
                 row["score"] = row["es_score"] + metadata_score * 2.0
             hydrated.sort(key=lambda item: float(item.get("score", 0.0) or 0.0), reverse=True)
-            return hydrated
+            return hydrated[:top_k]
         except Exception as e:
             logger.warning("⚠️  ES 检索失败: %s", e)
             return []
@@ -1893,7 +2664,10 @@ class Infrastructure:
             self.ready.neo4j = "unavailable"
 
     def neo4j_available(self) -> bool:
-        return self._neo4j is not None and self.ready.neo4j == "connected"
+        return (
+            getattr(self, "_neo4j", None) is not None
+            and getattr(getattr(self, "ready", None), "neo4j", "unavailable") == "connected"
+        )
 
     def neo4j_session(self):
         if not self._neo4j:
@@ -1938,7 +2712,7 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  Milvus 创建集合失败: %s", e)
 
-    def milvus_search_with_scores(self, collection_name: str, query_emb: List[float], top_k: int) -> List[dict]:
+    def milvus_search_with_scores(self, collection_name: str, query_emb: List[float], top_k: int, owner_id: str = "shared") -> List[dict]:
         """向量检索"""
         if not self._milvus:
             return []
@@ -1946,7 +2720,7 @@ class Infrastructure:
             results = self._milvus.search(
                 collection_name=collection_name,
                 data=[query_emb],
-                limit=top_k,
+                limit=max(top_k, top_k * 4),
                 output_fields=["pg_id", "content"],
             )
             hits = []
@@ -1956,7 +2730,7 @@ class Infrastructure:
                     "content": result.get("entity", {}).get("content"),
                     "score": result.get("distance", 0.0),
                 })
-            return self._hydrate_rag_metadata(hits)
+            return self.hydrate_rag_results(hits, require_external_chunk_id=True, owner_id=owner_id)[:top_k]
         except Exception as e:
             logger.warning("⚠️  Milvus 检索失败: %s", e)
             return []
@@ -1981,7 +2755,8 @@ class Infrastructure:
                     if meta.get(field):
                         entity[field] = meta.get(field)
                 if meta.get("chunk_idx") is not None:
-                    entity["chunk_idx"] = int(meta.get("chunk_idx"))
+                        entity["chunk_idx"] = int(meta.get("chunk_idx"))
+                entity["owner_id"] = str(meta.get("owner_id") or "shared")
                 entities.append(entity)
             self._milvus.insert(
                 collection_name="rag_embeddings",

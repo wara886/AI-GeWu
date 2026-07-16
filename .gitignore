@@ -34,9 +34,14 @@ dist/
 # Local Python-agent evaluation output.
 apps/python-agent/results/
 apps/python-agent/data/skillhub/
+# Downloaded papers, generated reports, task state and schedules are per-user
+# runtime artifacts.  Keep the trusted Skill implementation under
+# internal/skills/catalog tracked, but never commit research PDFs or reports.
+apps/python-agent/papers/
 
 # Local implementation comparison notes.
 docs/go_alignment_status.md
+PROJECT_HANDOFF.md
 
 最终简历杀器.md
 interview_prep*
@@ -64,3 +69,12 @@ benchmarks/rag-benchmark/results/experiments/v2-15-metadata-aware-fusion-scan/
 benchmarks/rag-benchmark/results/experiments/v2-16-metadata-symbol-boost/
 benchmarks/rag-benchmark/results/experiments/v2-17-exact-symbol-weight/
 benchmarks/rag-benchmark/results/experiments/v2-18-exact-symbol-strong/
+
+# v2.20 keeps frozen summaries and adjudication proof in Git. Candidate dumps,
+# listwise caches, review hand-off bundles, and intermediate review directories
+# are reproducible local artifacts and can exceed 100 MB.
+benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/*
+!benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-frozen-qrel.json
+!benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-frozen-qrel-listwise.json
+!benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-source-frozen-qrel-listwise.json
+benchmarks/rag-benchmark/results/review/

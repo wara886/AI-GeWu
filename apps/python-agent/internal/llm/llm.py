@@ -2,8 +2,10 @@
 import json
 import logging
 import re
+import threading
+import time
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import requests
 
@@ -21,6 +23,7 @@ class Message:
 
 # Mock 向量维度（无 API Key 时使用）；务必与 cfg.rag_milvus_dim / config.yaml 中真实模型维度区分
 MOCK_EMBED_DIM = 768
+MODEL_UNAVAILABLE_MESSAGE = "模型服务暂时不可用，请检查账户状态或稍后重试。"
 
 
 class Client:
@@ -30,6 +33,17 @@ class Client:
         self.cfg = cfg
         self._timeout = max(1, int(getattr(cfg, "llm_timeout_s", 60) or 60))
         self._local_embedder: Optional[LocalBGEEmbedder] = None
+        self._usage_local = threading.local()
+        self._usage_lock = threading.RLock()
+        self._usage_totals = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_tokens": 0,
+            "estimated_cost": 0.0,
+            "cost_configured": self._cost_configured(),
+            "calls": 0,
+            "components": {},
+        }
         self._mock_responses = {
             "你是谁": "我是一个全能 AI 助手，具备知识库、工具调用、推理、记忆和稳定执行能力。",
             "后端工程师": "后端工程师负责服务器端逻辑开发：API 设计、数据库、业务逻辑、系统架构、性能优化。",
@@ -40,17 +54,21 @@ class Client:
     def chat(self, messages: List[Message], system_prompt: str = "") -> str:
         """OpenAI 兼容 /chat/completions 调用。"""
         if not self.cfg.is_real_llm():
-            return self._mock(messages)
+            answer = self._mock(messages)
+            self._record_usage(self._estimate_input(messages, system_prompt), self._estimate_tokens(answer), estimated=True)
+            return answer
         try:
             return self._call_chat(system_prompt, messages)
         except Exception as e:
-            logger.error("LLM API 调用失败: %s，回退到 Mock", e)
-            return self._mock(messages)
+            logger.error("LLM API 调用失败: %s", e)
+            return MODEL_UNAVAILABLE_MESSAGE
 
     def stream_chat(self, messages: List[Message], system_prompt: str = "") -> Iterator[str]:
         """Yield OpenAI-compatible streaming chat deltas, with non-stream fallback."""
         if not self.cfg.is_real_llm():
-            yield from _chunk_text(self._mock(messages))
+            answer = self._mock(messages)
+            self._record_usage(self._estimate_input(messages, system_prompt), self._estimate_tokens(answer), estimated=True)
+            yield from _chunk_text(answer)
             return
         try:
             yielded = False
@@ -65,8 +83,8 @@ class Client:
         try:
             answer = self._call_chat(system_prompt, messages)
         except Exception as e:
-            logger.error("LLM 普通生成也失败，回退到 Mock: %s", e)
-            answer = self._mock(messages)
+            logger.error("LLM 普通生成也失败: %s", e)
+            answer = MODEL_UNAVAILABLE_MESSAGE
         yield from _chunk_text(answer)
 
     def chat_context(self, ctx, system_prompt: str, messages: List[Message]) -> str:
@@ -99,7 +117,9 @@ class Client:
         choices = data.get("choices") or []
         if not choices:
             raise RuntimeError(f"API 返回空结果, body: {resp.text}")
-        return choices[0].get("message", {}).get("content", "")
+        answer = choices[0].get("message", {}).get("content", "")
+        self._record_api_usage(data.get("usage"), messages, system_prompt, answer)
+        return answer
 
     def _call_chat_stream(self, system_prompt: str, messages: List[Message]) -> Iterator[str]:
         msgs: List[Dict[str, str]] = []
@@ -112,6 +132,7 @@ class Client:
             "messages": msgs,
             "temperature": self.cfg.temperature,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         headers = {
             "Content-Type": "application/json",
@@ -127,6 +148,8 @@ class Client:
             if resp.status_code != 200:
                 raise RuntimeError(f"API 返回错误状态 {resp.status_code}, body: {resp.text}")
             pending = ""
+            collected: List[str] = []
+            final_usage: Optional[Dict[str, Any]] = None
             for raw_line in resp.iter_lines(decode_unicode=False):
                 if not raw_line:
                     continue
@@ -148,27 +171,171 @@ class Client:
                     continue
                 if data.get("error"):
                     raise RuntimeError(f"API 错误: {data['error'].get('message')}")
+                if isinstance(data.get("usage"), dict):
+                    final_usage = data["usage"]
                 for choice in data.get("choices") or []:
                     delta = choice.get("delta") or {}
                     content = delta.get("content")
                     if content is None:
                         content = (choice.get("message") or {}).get("content")
                     if content:
-                        yield str(content)
+                        text = str(content)
+                        collected.append(text)
+                        yield text
+            self._record_api_usage(final_usage, messages, system_prompt, "".join(collected))
+
+    def begin_usage(self) -> None:
+        self._usage_local.current = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_tokens": 0,
+            "estimated_cost": 0.0,
+            "cost_configured": self._cost_configured(),
+            "calls": 0,
+            "estimated": False,
+            "components": {},
+        }
+
+    def current_usage(self) -> Dict[str, Any]:
+        value = getattr(self._usage_local, "current", None)
+        if not isinstance(value, dict):
+            self.begin_usage()
+            value = self._usage_local.current
+        return dict(value)
+
+    def usage_totals(self) -> Dict[str, Any]:
+        with self._usage_lock:
+            return dict(self._usage_totals)
+
+    def _record_api_usage(
+        self,
+        usage: Optional[Dict[str, Any]],
+        messages: List[Message],
+        system_prompt: str,
+        answer: str,
+    ) -> None:
+        if isinstance(usage, dict):
+            prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+            completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+            details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
+            cached = int(details.get("cached_tokens") or 0) if isinstance(details, dict) else 0
+            self._record_usage(prompt, completion, cached_tokens=cached, estimated=False)
+            return
+        self._record_usage(
+            self._estimate_input(messages, system_prompt),
+            self._estimate_tokens(answer),
+            estimated=True,
+        )
+
+    def _record_usage(self, input_tokens: int, output_tokens: int, *, cached_tokens: int = 0, estimated: bool) -> None:
+        current = getattr(self._usage_local, "current", None)
+        if not isinstance(current, dict):
+            self.begin_usage()
+            current = self._usage_local.current
+        current["input_tokens"] += max(0, int(input_tokens or 0))
+        current["output_tokens"] += max(0, int(output_tokens or 0))
+        current["cached_tokens"] += max(0, int(cached_tokens or 0))
+        current["calls"] += 1
+        current["estimated"] = bool(current["estimated"] or estimated)
+        input_rate = float(getattr(self.cfg, "llm_input_cost_per_million", 0.0) or 0.0)
+        output_rate = float(getattr(self.cfg, "llm_output_cost_per_million", 0.0) or 0.0)
+        billable_input = max(0, int(input_tokens or 0) - int(cached_tokens or 0))
+        current["estimated_cost"] = round(
+            float(current["estimated_cost"]) + billable_input * input_rate / 1_000_000 + int(output_tokens or 0) * output_rate / 1_000_000,
+            8,
+        )
+        with self._usage_lock:
+            self._usage_totals["input_tokens"] += max(0, int(input_tokens or 0))
+            self._usage_totals["output_tokens"] += max(0, int(output_tokens or 0))
+            self._usage_totals["cached_tokens"] += max(0, int(cached_tokens or 0))
+            self._usage_totals["calls"] += 1
+            self._usage_totals["estimated_cost"] = round(
+                float(self._usage_totals["estimated_cost"])
+                + billable_input * input_rate / 1_000_000
+                + int(output_tokens or 0) * output_rate / 1_000_000,
+                8,
+            )
+
+    def _cost_configured(self) -> bool:
+        return bool(
+            float(getattr(self.cfg, "llm_input_cost_per_million", 0.0) or 0.0) > 0
+            or float(getattr(self.cfg, "llm_output_cost_per_million", 0.0) or 0.0) > 0
+            or float(getattr(self.cfg, "embedding_cost_per_million_tokens", 0.0) or 0.0) > 0
+            or float(getattr(self.cfg, "reranker_cost_per_1000_candidates", 0.0) or 0.0) > 0
+            or float(getattr(self.cfg, "search_cost_per_request", 0.0) or 0.0) > 0
+        )
+
+    def record_component_usage(self, name: str, *, calls: int = 1, units: int = 0, tokens: int = 0, duration_ms: int = 0, cost: float = 0.0) -> None:
+        component = str(name or "other")
+        cost_configured = self._component_cost_configured(component)
+        current = getattr(self._usage_local, "current", None)
+        if not isinstance(current, dict):
+            self.begin_usage()
+            current = self._usage_local.current
+        current.setdefault("components", {})
+        row = current["components"].setdefault(component, {"calls": 0, "units": 0, "tokens": 0, "duration_ms": 0, "estimated_cost": 0.0, "cost_configured": cost_configured})
+        row["cost_configured"] = bool(row.get("cost_configured") or cost_configured)
+        row["calls"] += max(0, int(calls))
+        row["units"] += max(0, int(units))
+        row["tokens"] += max(0, int(tokens))
+        row["duration_ms"] += max(0, int(duration_ms))
+        row["estimated_cost"] = round(float(row["estimated_cost"]) + max(0.0, float(cost)), 8)
+        current["estimated_cost"] = round(float(current.get("estimated_cost") or 0.0) + max(0.0, float(cost)), 8)
+        with self._usage_lock:
+            self._usage_totals.setdefault("components", {})
+            total = self._usage_totals["components"].setdefault(component, {"calls": 0, "units": 0, "tokens": 0, "duration_ms": 0, "estimated_cost": 0.0, "cost_configured": cost_configured})
+            total["cost_configured"] = bool(total.get("cost_configured") or cost_configured)
+            for key, value in (("calls", calls), ("units", units), ("tokens", tokens), ("duration_ms", duration_ms)):
+                total[key] += max(0, int(value))
+            total["estimated_cost"] = round(float(total["estimated_cost"]) + max(0.0, float(cost)), 8)
+            self._usage_totals["estimated_cost"] = round(float(self._usage_totals.get("estimated_cost") or 0.0) + max(0.0, float(cost)), 8)
+
+    def _component_cost_configured(self, name: str) -> bool:
+        rate_fields = {
+            "embedding": "embedding_cost_per_million_tokens",
+            "reranker": "reranker_cost_per_1000_candidates",
+            "web_search": "search_cost_per_request",
+        }
+        field = rate_fields.get(str(name or ""))
+        return bool(field and float(getattr(self.cfg, field, 0.0) or 0.0) > 0)
+
+    def _estimate_input(self, messages: List[Message], system_prompt: str) -> int:
+        text = system_prompt + "\n" + "\n".join(message.content for message in messages)
+        return self._estimate_tokens(text) + len(messages) * 4
+
+    @staticmethod
+    def _estimate_tokens(text: str) -> int:
+        try:
+            import tiktoken
+
+            return len(tiktoken.get_encoding("cl100k_base").encode(str(text or "")))
+        except Exception:
+            value = str(text or "")
+            cjk = sum(1 for char in value if "\u4e00" <= char <= "\u9fff")
+            return cjk + (max(0, len(value) - cjk) + 3) // 4
 
     # ── Embedding ───────────────────────────────────────────────────────────
 
     def embed(self, text: str, purpose: str = "document") -> List[float]:
         """文本向量化；未配置时返回 Mock，本地模型配置错误时显式抛错。"""
-        if self.cfg.embedding_provider == "local":
-            return self._call_local_embed(text, purpose=purpose)
-        if self.cfg.embedding_provider == "mock" or not self.cfg.is_real_embedding():
-            return self._mock_embed(text)
+        started = time.monotonic()
+        tokens = self._estimate_tokens(text)
         try:
-            return self._call_embed(text)
-        except Exception as e:
-            logger.error("Embedding API 调用失败: %s，回退到 Mock", e)
-            return self._mock_embed(text)
+            if self.cfg.embedding_provider == "local":
+                return self._call_local_embed(text, purpose=purpose)
+            if self.cfg.embedding_provider == "mock" or not self.cfg.is_real_embedding():
+                return self._mock_embed(text)
+            try:
+                return self._call_embed(text)
+            except Exception as e:
+                logger.error("Embedding API 调用失败: %s，回退到 Mock", e)
+                return self._mock_embed(text)
+        finally:
+            rate = float(getattr(self.cfg, "embedding_cost_per_million_tokens", 0.0) or 0.0)
+            self.record_component_usage(
+                "embedding", calls=1, tokens=tokens, units=1,
+                duration_ms=int((time.monotonic() - started) * 1000), cost=tokens * rate / 1_000_000,
+            )
 
     def _call_local_embed(self, text: str, purpose: str = "document") -> List[float]:
         if self._local_embedder is None:

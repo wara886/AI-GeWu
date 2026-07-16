@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI-Saber 助手</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -228,6 +230,11 @@ body {
   line-height: 1;
   padding: 4px 6px;
   white-space: nowrap;
+}
+.doc-index-status.pending {
+  border-color: color-mix(in srgb, #d97706 30%, var(--border));
+  background: color-mix(in srgb, #fef3c7 68%, var(--surface));
+  color: #b45309;
 }
 .doc-action {
   border: 1px solid var(--border2);
@@ -739,17 +746,23 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 4px;
 }
 .skill-meta {
+  flex: 1 1 180px;
   font-size: 11px;
   color: var(--text3);
-  white-space: nowrap;
+  white-space: normal;
 }
 .skill-actions {
   display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 7px;
+  min-width: 0;
 }
 .skill-action-btn {
   border: 1px solid var(--border);
@@ -759,6 +772,8 @@ body {
   padding: 5px 10px;
   font-size: 12px;
   font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
   cursor: pointer;
 }
 .skill-action-btn.primary {
@@ -1473,6 +1488,28 @@ body {
 .answer-text a:hover {
   text-decoration-color: currentColor;
 }
+.math-inline { display: inline-block; max-width: 100%; vertical-align: middle; }
+.math-block {
+  position: relative;
+  margin: 12px 0;
+  padding: 14px 42px 14px 14px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface2);
+  text-align: center;
+}
+.math-copy {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text3);
+  cursor: pointer;
+  font-size: 12px;
+}
+.math-source { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
 .inline-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: .92em;
@@ -2522,6 +2559,7 @@ async function uploadFile(file) {
 
     const res = await fetch(apiUrl('/api/upload'), {
       method: 'POST',
+      headers: authHeaders(),
       body: formData
     }).then(async r => {
       const data = await r.json().catch(() => ({}));
@@ -2550,7 +2588,7 @@ async function loadDocuments() {
     return;
   }
   try {
-    const data = await fetch(apiUrl('/api/uploaded-documents')).then(r => r.json());
+    const data = await fetch(apiUrl('/api/uploaded-documents'), { headers: authHeaders() }).then(r => r.json());
     uploadedDocs = Array.isArray(data) ? data : (data.documents || []);
     renderDocs();
   } catch(e) {
@@ -2563,7 +2601,7 @@ async function deleteDocument(e, docId) {
   e.stopPropagation();
   if (!docId) return;
   try {
-    await fetch(apiUrl(`/api/documents/${encodeURIComponent(docId)}`), { method: 'DELETE' }).then(r => r.json());
+    await fetch(apiUrl(`/api/documents/${encodeURIComponent(docId)}`), { method: 'DELETE', headers: authHeaders() }).then(r => r.json());
     await loadDocuments();
   } catch(e) {
     console.error('删除失败', e);
@@ -2622,14 +2660,16 @@ function renderLibraryDocs(errorText = '') {
   el.innerHTML = libraryDocs.slice(0, 6).map(d => {
     const docId = d.id || d.doc_id || '';
     const version = d.latest_version ? `v${d.latest_version}` : '';
+    const indexed = d.rag_index_status === 'indexed';
+    const indexLabel = indexed ? `已入库 ${Number(d.rag_chunk_count || d.chunk_count || 0)} 块` : '未入库';
     return `<div class="doc-item library" onclick="viewLibraryDocument('${escAttr(escJs(docId))}')">
       <span class="doc-icon">§</span>
       <span class="doc-name" title="${escAttr(d.title || docId || 'Document')}">${escHtml(d.title || docId || 'Document')}</span>
       ${version ? `<span class="doc-chunks">${escHtml(version)}</span>` : ''}
       <span class="doc-actions">
         <button class="doc-action" title="查看" onclick="viewLibraryDocumentAction(event, '${escAttr(escJs(docId))}')">查看</button>
-        <span class="doc-index-status" title="已加入知识库检索">已检索</span>
-        <button class="doc-action" title="重新生成检索索引" onclick="ingestLibraryDocument(event, '${escAttr(escJs(docId))}', '${escAttr(escJs(d.latest_version_id || ''))}')">重建</button>
+        <span class="doc-index-status${indexed ? '' : ' pending'}" title="${indexed ? '已加入知识库检索' : '仅保存，尚未生成检索索引'}">${escHtml(indexLabel)}</span>
+        <button class="doc-action" title="${indexed ? '重新生成检索索引' : '生成检索索引'}" onclick="ingestLibraryDocument(event, '${escAttr(escJs(docId))}', '${escAttr(escJs(d.latest_version_id || ''))}')">${indexed ? '重建' : '入库'}</button>
       </span>
     </div>`;
   }).join('');
@@ -2677,6 +2717,7 @@ async function ingestLibraryDocument(e, docId, versionId = '') {
       return data;
     });
     appendBubble('ai', `检索索引已更新：${escHtml(docId)}，切片 ${Number(data.chunk_count || 0)} 个`);
+    await loadLibraryDocuments();
   } catch(e) {
     appendBubble('ai', `检索索引更新失败：${escHtml(e.message || '未知错误')}`);
   }
@@ -2857,12 +2898,6 @@ async function resumeSnapshot(taskId) {
 // ══════════════════════════════════════════
 function toggleRAG() {
   ragOn = !ragOn;
-  if (ragOn && webOn) {
-    webOn = false;
-    const webToggle = document.getElementById('webToggle');
-    webToggle.classList.remove('on');
-    webToggle.setAttribute('aria-pressed', 'false');
-  }
   if (ragOn && selectedTools.length > 0) {
     selectedTools = [];
     document.querySelectorAll('#pickerItems input:checked').forEach(input => { input.checked = false; });
@@ -2876,12 +2911,6 @@ function toggleRAG() {
 
 function toggleWeb() {
   webOn = !webOn;
-  if (webOn && ragOn) {
-    ragOn = false;
-    const ragToggle = document.getElementById('ragToggle');
-    ragToggle.classList.remove('on');
-    ragToggle.setAttribute('aria-pressed', 'false');
-  }
   if (webOn && selectedTools.length > 0) {
     selectedTools = [];
     document.querySelectorAll('#pickerItems input:checked').forEach(input => { input.checked = false; });
@@ -2924,8 +2953,8 @@ async function loadSkillHub() {
   skillHubStatus = 'loading';
   try {
     const [installed, marketplace] = await Promise.all([
-      fetch(apiUrl('/api/skills/installed')).then(r => r.json()),
-      fetch(apiUrl('/api/skills/marketplace')).then(r => r.json()),
+      fetch(apiUrl(`/api/skills/installed?user_id=${encodeURIComponent(currentUserId)}`), { headers: authHeaders() }).then(r => r.json()),
+      fetch(apiUrl(`/api/skills/marketplace?user_id=${encodeURIComponent(currentUserId)}`), { headers: authHeaders() }).then(r => r.json()),
     ]);
     skillHubInstalled = Array.isArray(installed.skills) ? installed.skills : [];
     skillHubMarketplace = marketplace || null;
@@ -3244,7 +3273,7 @@ function skillHubSections() {
     },
     {
       title: 'GitHub 精选',
-      note: '固定来源与提交，安装时下载 SKILL.md',
+      note: '仅提供跳转；安装前先审计来源、权限与依赖',
       items: (skillHubMarketplace.github || [])
         .filter(item => !installedIds.has(String(item.id || '')))
         .map(item => ({ ...item, installed: false })),
@@ -3261,6 +3290,8 @@ function skillCardHtml(item = {}) {
   const local = Boolean(item.local);
   const enabled = item.enabled !== false;
   const sourceRef = String(item.source_ref || '');
+  const version = String(item.version || '');
+  const permissions = Array.isArray(item.permissions) ? item.permissions : [];
   const installable = item.installable !== false;
   const locationText = item.local_path ? `本地：${item.local_path}` : '';
   return `<article class="skill-card${item.disabled ? ' is-muted' : ''}">
@@ -3269,6 +3300,8 @@ function skillCardHtml(item = {}) {
       <span class="skill-meta">${escHtml(item.meta || (installed ? (enabled ? '已启用' : '已停用') : ''))}</span>
     </div>
     <div class="skill-desc">${escHtml(item.desc || item.description || '')}</div>
+    ${version ? `<div class="skill-meta">版本 ${escHtml(version)}${item.network_required ? ' · 需要联网' : ''}</div>` : ''}
+    ${permissions.length ? `<div class="skill-meta">权限：${escHtml(permissions.join(' · '))}</div>` : ''}
     ${sourceRef ? `<div class="skill-meta">固定版本 ${escHtml(sourceRef.slice(0, 8))}</div>` : ''}
     ${locationText ? `<div class="skill-meta" title="${escAttr(locationText)}">已保存到本地 SKILL.md</div>` : ''}
     <div class="skill-tags">${tags.map(tag => `<span class="skill-tag">${escHtml(tag)}</span>`).join('')}</div>
@@ -3276,6 +3309,10 @@ function skillCardHtml(item = {}) {
       <span class="skill-meta">${disabled ? '从下方选择一个 Skill' : (installed ? '已安装 · 命中后自动加载' : (installable ? '可安全安装到本地' : '仅供参考'))}</span>
       <div class="skill-actions">
         ${sourceUrl ? `<button class="skill-action-btn" type="button" onclick="copySkillLink('${escJs(sourceUrl)}', this)">复制链接</button>` : ''}
+        ${local && installed && enabled && item.id === 'paper-daily-digest' ? `<button class="skill-action-btn" type="button" onclick="runPaperDigest('dry-run', this)">预演</button>` : ''}
+        ${local && installed && enabled && item.id === 'paper-daily-digest' ? `<button class="skill-action-btn primary" type="button" onclick="runPaperDigest('execute', this)">运行今日</button>` : ''}
+        ${local && installed && enabled && item.id === 'paper-daily-digest' ? `<button class="skill-action-btn" type="button" onclick="setPaperDigestSchedule(true, this)">每日 08:00</button>` : ''}
+        ${local && installed && enabled && item.id === 'paper-daily-digest' ? `<button class="skill-action-btn" type="button" onclick="setPaperDigestSchedule(false, this)">关闭定时</button>` : ''}
         ${local && installed ? `<button class="skill-action-btn" type="button" onclick="toggleInstalledSkill('${escJs(item.id)}', ${enabled ? 'false' : 'true'}, this)">${enabled ? '停用' : '启用'}</button>` : ''}
         ${local && installed ? `<button class="skill-action-btn" type="button" onclick="uninstallSkill('${escJs(item.id)}', this)">卸载</button>` : ''}
         ${!local && !disabled && !installed && installable ? `<button class="skill-action-btn primary" type="button" onclick="installSkill('${escJs(item.id)}', this)">安装</button>` : ''}
@@ -3293,7 +3330,8 @@ async function skillHubPost(path, body, button, loadingText) {
     button.textContent = loadingText;
   }
   try {
-    const response = await fetch(apiUrl(path), {
+    const joiner = path.includes('?') ? '&' : '?';
+    const response = await fetch(apiUrl(`${path}${joiner}user_id=${encodeURIComponent(currentUserId)}`), {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body || {}),
@@ -3325,6 +3363,123 @@ function uninstallSkill(skillId, button) {
 
 function toggleInstalledSkill(skillId, enabled, button) {
   return skillHubPost('/api/skills/toggle', { skill_id: skillId, enabled: Boolean(enabled) }, button, '处理中…');
+}
+
+async function runPaperDigest(mode, button) {
+  const oldText = button?.textContent || '';
+  if (button) {
+    button.disabled = true;
+    button.textContent = mode === 'execute' ? '启动中…' : '预演中…';
+  }
+  try {
+    const response = await fetch(apiUrl(`/api/skills/paper-daily-digest/run?user_id=${encodeURIComponent(currentUserId)}`), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ mode, per_track: 2 }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !(data.ok || data.success)) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+    closeSkillHub();
+    if (mode === 'dry-run') {
+      appendBubble('ai', `<strong>论文日报预演完成</strong><br>本次未联网、未下载。<br>目标目录：<code>${escHtml(data.run_dir || '')}</code>`, true);
+      return;
+    }
+    appendBubble('ai', `<strong>论文日报任务已启动</strong><br>任务 ID：<code>${escHtml(data.task_id || '')}</code><br>目录：<code>${escHtml(data.run_dir || '')}</code><br><button class="resume-btn" onclick="cancelPaperDigestTask('${escJs(data.task_id || '')}')">取消任务</button>`, true);
+    pollPaperDigestTask(data.task_id);
+  } catch(e) {
+    appendBubble('ai', `论文日报启动失败：${escHtml(e.message || '未知错误')}`, true);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = oldText;
+    }
+  }
+}
+
+async function pollPaperDigestTask(taskId, attempts = 0) {
+  if (!taskId || attempts > 300) return;
+  try {
+    const response = await fetch(apiUrl(`/api/skills/paper-daily-digest/tasks/${encodeURIComponent(taskId)}?user_id=${encodeURIComponent(currentUserId)}`), { headers: authHeaders() });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+    if (data.status === 'completed') {
+      appendBubble('ai', `<strong>论文日报已完成</strong><br>Word：<code>${escHtml(data.artifacts?.report || '')}</code><br><button class="resume-btn" onclick="downloadPaperArtifact('${escJs(taskId)}', 'report')">下载 Word</button><br>论文目录：<code>${escHtml(data.run_dir || '')}</code>`, true);
+      return;
+    }
+    if (data.status === 'failed') {
+      appendBubble('ai', `<strong>论文日报执行失败</strong><br>${escHtml(data.error || '请查看 run.json')}<br>中间产物：<code>${escHtml(data.run_dir || '')}</code><br><button class="resume-btn" onclick="retryPaperDigestTask('${escJs(taskId)}')">重试</button>`, true);
+      return;
+    }
+    if (data.status === 'cancelled') {
+      appendBubble('ai', `<strong>论文日报已取消</strong><br>中间产物：<code>${escHtml(data.run_dir || '')}</code><br><button class="resume-btn" onclick="retryPaperDigestTask('${escJs(taskId)}')">重新执行</button>`, true);
+      return;
+    }
+  } catch(e) {
+    if (attempts > 2) return;
+  }
+  setTimeout(() => pollPaperDigestTask(taskId, attempts + 1), 2000);
+}
+
+async function paperDigestTaskAction(taskId, action) {
+  try {
+    const response = await fetch(apiUrl(`/api/skills/paper-daily-digest/tasks/${encodeURIComponent(taskId)}/${action}?user_id=${encodeURIComponent(currentUserId)}`), {
+      method: 'POST', headers: authHeaders()
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+    if (action === 'retry' && data.task_id) pollPaperDigestTask(data.task_id);
+    appendBubble('ai', action === 'cancel' ? '已发送论文日报取消请求。' : `论文日报已重新入队：<code>${escHtml(data.task_id || '')}</code>`, true);
+  } catch(e) {
+    appendBubble('ai', `论文日报操作失败：${escHtml(e.message || '未知错误')}`, true);
+  }
+}
+
+function cancelPaperDigestTask(taskId) { return paperDigestTaskAction(taskId, 'cancel'); }
+function retryPaperDigestTask(taskId) { return paperDigestTaskAction(taskId, 'retry'); }
+
+async function downloadPaperArtifact(taskId, artifactKey) {
+  try {
+    const response = await fetch(apiUrl(`/api/skills/paper-daily-digest/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactKey)}?user_id=${encodeURIComponent(currentUserId)}`), { headers: authHeaders() });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    const disposition = response.headers.get('content-disposition') || '';
+    const matched = disposition.match(/filename\*?=(?:UTF-8''|\")?([^\";]+)/i);
+    const filename = matched ? decodeURIComponent(matched[1].replace(/\"/g, '')) : 'paper-daily-digest.docx';
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url; anchor.download = filename; anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch(e) {
+    appendBubble('ai', `产物下载失败：${escHtml(e.message || '未知错误')}`, true);
+  }
+}
+
+async function setPaperDigestSchedule(enabled, button) {
+  const oldText = button?.textContent || '';
+  if (button) {
+    button.disabled = true;
+    button.textContent = '保存中…';
+  }
+  try {
+    const response = await fetch(apiUrl(`/api/skills/paper-daily-digest/schedule?user_id=${encodeURIComponent(currentUserId)}`), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ enabled: Boolean(enabled), time_local: '08:00', timezone: 'Asia/Shanghai' }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !(data.ok || data.success)) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+    closeSkillHub();
+    appendBubble('ai', enabled
+      ? '<strong>论文日报定时任务已启用</strong><br>每天 08:00（Asia/Shanghai）自动运行。'
+      : '<strong>论文日报定时任务已关闭</strong>', true);
+  } catch(e) {
+    appendBubble('ai', `论文日报定时设置失败：${escHtml(e.message || '未知错误')}`, true);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = oldText;
+    }
+  }
 }
 
 function openSkillLink(url) {
@@ -3368,6 +3523,9 @@ function updateModeHint() {
   if (selectedTools.length > 0) {
     el.textContent = `工具模式 · ${selectedTools.join(', ')}`;
     el.style.color = 'var(--amber)';
+  } else if (ragOn && webOn) {
+    el.textContent = '知识库 + 联网协同模式';
+    el.style.color = 'var(--primary)';
   } else if (ragOn) {
     el.textContent = '知识库增强模式';
     el.style.color = 'var(--green)';
@@ -3435,7 +3593,8 @@ function escJs(s) {
 }
 
 function renderAnswerHtml(text) {
-  const source = String(text ?? '').trim();
+  const rawSource = String(text ?? '').trim();
+  const source = normalizeScientificMath(rawSource);
   if (!source) return '';
   if (!source.includes('```') && looksStructuredAnswer(source)) {
     return renderCodeBlock(source, inferCodeLanguage(source));
@@ -3451,6 +3610,24 @@ function renderAnswerHtml(text) {
   }
   if (last < source.length) parts.push(renderTextSegment(source.slice(last)));
   return parts.join('');
+}
+
+function normalizeScientificMath(text) {
+  let source = String(text ?? '');
+  const protectedParts = [];
+  const protect = value => {
+    const key = String.fromCharCode(0xe500 + protectedParts.length);
+    protectedParts.push([key, value]);
+    return key;
+  };
+  source = source.replace(/`[^`\n]+`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$/g, value => protect(value));
+  source = source.replace(
+    /\bC\s*_?\s*max\s*=\s*1\s*\/\s*sin\s*\(\s*theta\s*_?\s*a\s*\)\s*\^\s*2\b/gi,
+    () => protect('$C_{\\max}=\\frac{1}{\\sin^2\\theta_a}$')
+  );
+  source = source.replace(/\btheta\s*_\s*a\b/gi, () => protect('$\\theta_a$'));
+  for (const [key, value] of protectedParts) source = source.replaceAll(key, value);
+  return source;
 }
 
 function looksStructuredAnswer(text) {
@@ -3479,6 +3656,9 @@ function renderTextSegment(text) {
 function renderMarkdownBlock(block) {
   const source = String(block || '').trim();
   if (!source) return '';
+  if (/^\$\$[\s\S]*\$\$$/.test(source)) {
+    return renderMathExpression(source.slice(2, -2).trim(), true);
+  }
   if (isMarkdownDivider(source)) {
     return '<hr class="md-divider">';
   }
@@ -3557,6 +3737,7 @@ function renderInlineMarkdown(text) {
   };
   let source = String(text ?? '');
   source = source.replace(/`([^`\n]+)`/g, (_, code) => hold(`<code class="inline-code">${escRawHtml(code)}</code>`));
+  source = source.replace(/\$([^$\n]+)\$/g, (_, expression) => hold(renderMathExpression(expression, false)));
   source = source.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
     try {
       const parsed = new URL(url);
@@ -3570,6 +3751,21 @@ function renderInlineMarkdown(text) {
   html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   for (const [key, value] of placeholders) html = html.replaceAll(key, value);
   return html;
+}
+
+function renderMathExpression(expression, displayMode = false) {
+  const source = String(expression || '').trim();
+  if (!source) return '';
+  const id = 'math_' + Date.now() + '_' + Math.random().toString(16).slice(2);
+  codeBlockStore[id] = source;
+  let rendered = `<span class="math-source">${escRawHtml(displayMode ? `$$${source}$$` : `$${source}$`)}</span>`;
+  try {
+    if (window.katex && typeof window.katex.renderToString === 'function') {
+      rendered = window.katex.renderToString(source, { displayMode, throwOnError: false, strict: 'warn', trust: false });
+    }
+  } catch (_) {}
+  if (!displayMode) return `<span class="math-inline" title="LaTeX: ${escAttr(source)}">${rendered}</span>`;
+  return `<div class="math-block">${rendered}<button class="math-copy" type="button" onclick="copyCodeBlock('${id}', this)">复制公式</button></div>`;
 }
 
 function renderCodeBlock(code, lang = 'code') {
@@ -3700,6 +3896,8 @@ function processRowsFromData(data) {
     const modeText = {
       rag: '知识库检索',
       web: '联网增强',
+      hybrid: '知识库 + 联网协同',
+      skill: 'Skill 工作流',
       tool: '工具调用',
       react: '多步任务',
       subagents: '多智能体',
@@ -3738,11 +3936,42 @@ function processRowsFromData(data) {
 
   for (const skill of skillTraces) {
     const triggers = Array.isArray(skill?.matched_triggers) ? skill.matched_triggers.filter(Boolean) : [];
-    const detail = triggers.length ? `命中：${triggers.join('、')}` : '已按当前任务加载';
+    const matchReason = String(skill?.match_reason || '');
+    const score = Number(skill?.match_score || 0);
+    const permissions = Array.isArray(skill?.permissions) ? skill.permissions.filter(Boolean) : [];
+    const detail = `${triggers.length ? `命中：${triggers.join('、')}` : '已按当前任务加载'}${matchReason ? ` · ${matchReason}` : ''}${score ? ` · ${score.toFixed(2)}` : ''}`;
     const path = String(skill?.path || '');
     const projectMarker = '/apps/python-agent/';
     const pathLabel = path.includes(projectMarker) ? path.split(projectMarker).pop() : path;
-    rows.push(processStepHtml('skill', skill?.name || skill?.id || '本地 Skill', detail, pathLabel ? `本地文件：${pathLabel}` : ''));
+    const skillMeta = [`版本 ${skill?.version || '1.0.0'}`, permissions.length ? `权限 ${permissions.join('、')}` : '', pathLabel ? `本地文件：${pathLabel}` : ''].filter(Boolean).join(' · ');
+    rows.push(processStepHtml('skill', skill?.name || skill?.id || '本地 Skill', detail, skillMeta));
+  }
+
+  const usage = data?.usage || {};
+  const usageComponents = usage.components && typeof usage.components === 'object' ? usage.components : {};
+  if (Number(usage.input_tokens || 0) || Number(usage.output_tokens || 0) || Object.keys(usageComponents).length) {
+    const tokenText = `输入 ${Number(usage.input_tokens || 0)} · 输出 ${Number(usage.output_tokens || 0)} · 缓存 ${Number(usage.cached_tokens || 0)}`;
+    const version = Number(usage.summary_version || 0);
+    const compressionTotal = Number(usage.compression_count_total ?? usage.compression_count ?? version);
+    const costLabel = usage.cost_configured === true
+      ? `预计费用 ${Number(usage.estimated_cost || 0).toFixed(6)}`
+      : '费用单价未配置';
+    const summaryLabel = version > 0
+      ? `上下文摘要 v${version} · 累计压缩 ${compressionTotal} 次${usage.compressed_this_request ? ' · 本轮已压缩' : ' · 本轮未压缩'}`
+      : '尚未生成摘要';
+    const componentText = Object.entries(usageComponents).map(([name, row]) => {
+      const labels = { embedding: 'Embedding', reranker: 'Reranker', web_search: '联网搜索' };
+      const componentCostConfigured = row?.cost_configured === true;
+      const componentCost = componentCostConfigured
+        ? Number(row?.estimated_cost || 0).toFixed(6)
+        : '费用未配置';
+      return `${labels[name] || name} ${Number(row?.calls || 0)} 次 / ${Number(row?.duration_ms || 0)}ms / ${componentCost}`;
+    }).join(' · ');
+    const compressionDetail = usage.compressed_this_request
+      ? `\n本轮压缩 ${Number(usage.compressed_message_count || 0)} 条消息 · ${Number(usage.compression_tokens_before || 0)} → ${Number(usage.compression_tokens_after || 0)} Token · 触发：${usage.compression_trigger_reason || '阈值'}`
+      : '';
+    const costText = `${costLabel} · ${summaryLabel}${usage.estimated ? ' · Token 含估算' : ''}${compressionDetail}${componentText ? `\n${componentText}` : ''}`;
+    rows.push(processStepHtml('memory', 'Token 与费用', tokenText, costText));
   }
 
   if (sources.length && !fallbackToChat) {
@@ -3801,6 +4030,8 @@ function processPanelMeta(data) {
     return { label: 'AI-Saber 助手', badgeText: gate.badgeText, badgeClass: gate.badgeClass };
   }
   if (mode === 'web') return { label: 'AI-Saber 助手', badgeText: '联网增强', badgeClass: 'badge-tool' };
+  if (mode === 'hybrid') return { label: 'AI-Saber 助手', badgeText: '知识库 + 联网', badgeClass: 'badge-tool' };
+  if (mode === 'skill') return { label: 'AI-Saber 助手', badgeText: 'Skill 已命中', badgeClass: 'badge-react' };
   if (mode === 'tool') return { label: 'AI-Saber 助手', badgeText: '工具调用', badgeClass: 'badge-tool' };
   if (mode === 'react') return { label: 'AI-Saber 助手', badgeText: 'ReAct', badgeClass: 'badge-react' };
   if (mode === 'subagents') return { label: 'AI-Saber 助手', badgeText: '多智能体', badgeClass: 'badge-react' };
@@ -3975,7 +4206,7 @@ function chooseCustomIntent(choiceId) {
   markIntentChoiceResolved(choiceId);
   delete intentChoiceStore[choiceId];
   sendChatMessage(stored.query, {
-    use_rag: wantsRag && !wantsWeb,
+    use_rag: wantsRag,
     use_web: wantsWeb,
     selected_tools: [],
     explicit: true,
@@ -4295,7 +4526,7 @@ async function streamChat(body, typingRow, signal) {
       if (event === 'rag_diagnostics') streamedDiagnostics = payload || {};
       const ragGate = event === 'rag_diagnostics' ? ragEvidenceState(payload || {}) : null;
       const labels = {
-        route: payload.mode === 'rag' ? '知识库检索' : (payload.mode === 'web' ? '联网增强' : (payload.mode === 'clarify' ? '需要你选择方向' : `模式 ${payload.mode || ''}`)),
+        route: payload.mode === 'rag' ? '知识库检索' : (payload.mode === 'web' ? '联网增强' : (payload.mode === 'hybrid' ? '知识库 + 联网协同' : (payload.mode === 'skill' ? 'Skill 工作流' : (payload.mode === 'clarify' ? '需要你选择方向' : `模式 ${payload.mode || ''}`)))),
         tool_call: `工具完成`,
         rag_result: `检索 ${(payload.search_results || []).length} 条`,
         rag_diagnostics: ragGate && ragGate.decision ? ragGate.badgeText : (payload.fallback ? `降级 ${payload.fallback}` : '检索正常'),
@@ -4472,7 +4703,7 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
   const activeWeb = Boolean(overrides.use_web);
   const stageText = activeTools.length > 0
     ? '正在执行工具并整理结果…'
-    : (activeRag ? '正在检索知识库并组织回答…' : (activeWeb ? '正在联网搜索并组织回答…' : '正在组织回答…'));
+    : (activeRag && activeWeb ? '正在协同检索知识库与网页…' : (activeRag ? '正在检索知识库并组织回答…' : (activeWeb ? '正在联网搜索并组织回答…' : '正在组织回答…')));
   const typingRow = appendBubble('ai', `<div class="typing-wrap"><div class="typing"><span></span><span></span><span></span></div><div class="typing-stage">${escHtml(stageText)}</div></div>`, true);
 
   try {

@@ -1,76 +1,98 @@
 # SkillHub 使用与安全边界
 
-SkillHub 通过渐进式披露给当前任务增加项目专用工作流。Skill 安装后保存为独立的
-`SKILL.md`，只有已启用且命中当前问题时才进入模型上下文，不会每轮加载全部内容。
+SkillHub 通过渐进式披露给当前任务增加项目专用工作流。Skill 安装后会复制完整 bundle
+（`SKILL.md`、`scripts/`、`references/` 和 `agents/openai.yaml`），只有当前用户已启用且命中
+问题时才读取指令。
 
-## 当前 Skill
+## 内置 Skill
 
 | ID | 用途 | 触发示例 |
 | --- | --- | --- |
-| `optics-research` | 非成像光学、CPC、复杂公式、计算和仿真验证 | `检查 CPC 接受角和集光比公式` |
-| `rag-quality-audit` | 定位语料、索引、召回、融合、重排、准入和生成问题 | `NDCG 下降但 HitRate 不变怎么查` |
-| `agent-runtime-diagnostics` | 依据 SSE、trace、snapshot 和 ToolResult 诊断运行故障 | `取消后新任务仍被取消怎么查 trace` |
-| `ml-experiment-design` | 设计数据切分、H100 训练、基线、消融和复现实验 | `设计 8 卡 H100 光学模型实验` |
+| `paper-daily-digest` | 每日筛选 2 篇非成像光学与 2 篇 Agent 论文，下载合法开放 PDF 并生成 Word 综述 | `论文日报`、`使用论文下载 Skill`、`今日四篇论文`、`$paper-daily-digest` |
+| `scientific-brainstorming` | 从问题、约束和证据出发生成可证伪研究假设 | `科研头脑风暴`、`创新点推演` |
+| `literature-review` | 检索、筛选、建立证据矩阵并写结构化综述 | `文献综述`、`证据矩阵` |
+| `scientific-visualization` | 设计可发表、可复现、无误导的科研图表 | `科研绘图`、`论文图片排版` |
 
-四项均由 AGI-Saber 项目维护。普通代码默认 Python、答案结构和短答策略属于 Agent 的
-基础能力，不再包装成低信息量 Skill。
+前三项科研通用 Skill 根据用户在小红书页面中打开的热门清单选入，并按本项目安全边界
+重新编写。其余热门项目只展示在“GitHub 精选”中，提供跳转链接，不自动 clone、安装依赖
+或执行远程代码。
 
-## 使用方式
+## 论文日报工作流
+
+该任务由 AI-Saber 自己执行，不是 Codex 自动化。安装或启用 Skill 不会下载论文；只有点击
+“运行今日”、调用 AI-Saber 的 `execute` API，或用户明确开启 AI-Saber 每日计划时才会真正
+运行。每日计划默认关闭，启动 Codex 或打开 AI-Saber 都不会隐式创建任务。
+
+默认输出目录为 `apps/python-agent/papers/user-<hash>/tasks/<task-id>/YYYY-MM-DD/`，每次执行目录不可变：
+
+1. `fetch_papers.py` 先查询 OpenAlex 开放获取记录，时间窗不足时从 14 天逐步放宽到一年。
+2. 两个主题各选 2 篇，优先组合“1 篇最新前沿 + 1 篇同行评审正式论文”，并排除已标记撤稿记录；按 DOI、arXiv ID、规范化/近似标题和 URL 去重；Google Scholar 只用于人工发现和
+   交叉核验，不自动绕过验证码或站点限制。
+3. 检索前扫描当前用户历史 manifest，按 DOI、去版本 arXiv ID、标题、URL 和 SHA-256 排除已经
+   下载过的论文；同日完整任务直接复用，部分任务只补缺失篇目，不重复联网下载。
+4. 只下载明确可公开获取的 PDF，以 SHA-256 内容寻址命名，保存来源 URL、许可证和下载时间；最终目录清理掉
+   不在本次 manifest 中的旧 PDF，始终只保留两个主题各两篇。
+5. 阅读全文后填写 `digest.json`：页面文本、表格和可用 OCR，摘要、核心问题、创新点、方法、实验设置、基线、局限、复现
+   要求，以及按指标、数值、基线和上下文联合核验的最终实验结果。
+6. `build_digest_docx.py` 验证恰好四篇且每个主题两篇，再生成 A4 Word：封面、总览表、逐篇
+   评述、结果表、合规插图与参考链接。没有明确结果时写“未报告”，禁止猜测。
+
+图片只在许可证允许时嵌入；不允许转载的原图改用基于数值的重绘图或链接，图下注明来源和
+许可证。Word 里的图片限制在 14 cm 宽，表格重复表头并保持单元格可读。
+没有足够核验数据时，Word 会明确写出未生成图表的原因。不同用户任务可并行，同一用户串行；
+分析按用户和 PDF 内容哈希缓存。终态产物默认保留 30 天，可用 `AGI_PAPER_RETENTION_DAYS` 调整。
+
+## 安装、触发与过程证据
 
 1. 打开客户端右上角“Skill 广场”。
-2. 安装需要的 Skill，并保持启用。
-3. 正常提问，不需要每轮手动选择。
-4. 展开过程面板查看 Skill 名称、命中触发词和本地文件路径。
-5. 不再需要时停用或卸载；卸载会删除本地 `SKILL.md` 和 manifest。
+2. 安装需要的内置 Skill 并保持启用。
+3. 正常提问或直接输入触发命令。
+4. 展开过程面板查看命中原因、相似度、版本、权限和本地文件。
+5. 不再需要时停用或卸载；停用后下一轮不会再注入，卸载会删除该用户本地 bundle。
 
-API 响应中的 `skill_traces` 是 Skill 是否真正加载的权威信号。例如：
+`skill_traces` 是 Skill 是否真正加载的权威信号：
 
 ```json
 {
-  "id": "optics-research",
-  "matched_triggers": ["cpc", "接受角"],
-  "path": ".../data/skillhub/skills/optics-research/SKILL.md",
-  "content_chars": 932
+  "id": "paper-daily-digest",
+  "matched_triggers": ["论文日报"],
+  "match_reason": "keyword",
+  "match_score": 1.0,
+  "version": "1.3.0",
+  "permissions": ["network:open-access-metadata", "filesystem:papers"],
+  "path": ".../data/skillhub/users/<user>/skills/paper-daily-digest/SKILL.md"
 }
 ```
 
-## 渐进式披露
+## 路由、隔离与安全
 
-1. 广场始终只返回名称、描述、标签和触发词。
-2. 安装时才把完整指令写入隔离目录，并保存 SHA-256 manifest。
-3. 已安装且已启用的 Skill 只有命中 query 触发词时才读取。
-4. 单次最多加载 2 个 Skill，每个向模型注入最多 1,800 字符。
-5. 未命中、停用或卸载后，不占用该轮模型上下文。
-
-## 能力边界
-
-- Skill 是执行工作流，不是事实来源。动态事实走联网，私有资料走 RAG，数值计算按需走沙箱。
-- Skill 可以要求 Agent 使用已有工具，但不会自动获得额外权限，也不能绕过工具风险策略。
-- 当前安装状态是本机全局状态，多账号共用。公开多用户部署前应迁移到 PostgreSQL 并按
-  `user_id` 隔离。
-- 当前匹配依赖显式触发词，同义表达可能漏触发；后续可增加低成本语义候选层。
-- 单轮同时命中多个 Skill 时最多加载 2 个；后续需要增加权限 manifest 和冲突检测。
-- 代码保留了固定来源远程 `SKILL.md` 的下载校验能力，但当前广场不开放任意 URL 安装、
-  Git clone、依赖安装或远程代码执行。
+- 先匹配显式触发词和别名，无结果时才用 embedding 相似度补充候选；单轮最多加载 2 个。
+- manifest 包含版本、权限、网络需求、输入输出 schema 和冲突组；同一冲突组只加载得分最高项。
+- 安装与启用状态按 `user_id` 隔离。PostgreSQL 可用时持久化到 `user_skills`，否则退回按用户
+  哈希目录保存。
+- 明确 Skill 请求会先通过 Skill 路由，不再被低置信度意图澄清拦截。
+- GitHub 广场项目只提供来源页，`installable=false`；项目不执行任意 URL、Git clone 或远程代码。
+- Skill 是工作流，不是事实来源，也不会自动获得额外工具权限。动态事实仍需联网核验。
 
 ## API
 
+API 会从认证 token 的 `sub` 解析 owner；本地 guest 模式也接受 `user_id` 查询参数：
+
 ```text
-GET  /api/skills/marketplace
-GET  /api/skills/installed
-POST /api/skills/install    {"skill_id":"..."}
-POST /api/skills/toggle     {"skill_id":"...","enabled":true}
-POST /api/skills/uninstall  {"skill_id":"..."}
+GET  /api/skills/marketplace?user_id=...
+GET  /api/skills/installed?user_id=...
+POST /api/skills/install?user_id=...    {"skill_id":"..."}
+POST /api/skills/toggle?user_id=...     {"skill_id":"...","enabled":true}
+POST /api/skills/uninstall?user_id=...  {"skill_id":"..."}
 ```
 
 ## 重复验证
 
 ```bash
 cd apps/python-agent
-.venv/bin/python scripts/skill_lifecycle_smoke.py \
-  --base-url http://127.0.0.1:8080
+.venv/bin/python -m pytest tests -q
+.venv/bin/python scripts/skill_lifecycle_smoke.py --base-url http://127.0.0.1:8080
 ```
 
-脚本会依次安装四项 Skill、校验本地文件与 manifest、通过真实 `/api/chat` 检查
-`skill_traces`、停用 Skill，并在退出前恢复原安装状态。结果保存在被 Git 忽略的
-`apps/python-agent/results/skill_lifecycle_smoke.json`。
+Lifecycle 脚本使用独立 `user_id`，依次验证四个内置 Skill 的安装、文件 bundle、命中、停用、
+卸载和状态恢复。

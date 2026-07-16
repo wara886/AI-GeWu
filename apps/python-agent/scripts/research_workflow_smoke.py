@@ -77,6 +77,12 @@ def _parse_calculations(stdout: str) -> Dict[str, float]:
     return values
 
 
+def _has_cmax_formula(answer: str) -> bool:
+    compact = "".join(str(answer or "").lower().split())
+    has_cmax = "cmax" in compact or "c_{\\max}" in compact or "c_\\max" in compact
+    return has_cmax and "sin" in compact and ("theta" in compact or "接收半角" in compact)
+
+
 def _find_report_document(base_url: str) -> str:
     code, listed = _request_json(base_url, "GET", "/api/documents?limit=200")
     if code != 200:
@@ -117,6 +123,12 @@ def _build_report(
 Use indexed evidence to verify the ideal CPC concentration relation, then run
 the numerical comparison inside the restricted Docker sandbox.
 
+## Terminology
+
+CPC stands for **Compound Parabolic Concentrator**（复合抛物面聚光器）. In
+non-imaging optics it concentrates rays accepted within a designed angular
+range rather than forming an image.
+
 ## Retrieved evidence
 
 {evidence_answer.strip()}
@@ -156,7 +168,11 @@ chunks are deleted after this report is persisted.
 
 def run(base_url: str, output_json: Path, output_report: Path) -> Dict[str, Any]:
     started = time.monotonic()
-    user_id = "research_workflow_" + uuid.uuid4().hex[:10]
+    # This smoke uses the unauthenticated upload endpoint, whose private
+    # namespace is default_user. Keep the subsequent RAG/tool requests in the
+    # same namespace; using a random user would correctly hide the upload and
+    # turn owner isolation into a false workflow failure.
+    user_id = "default_user"
     uploaded_doc_id = ""
 
     source_text = SOURCE_PATH.read_text(encoding="utf-8")
@@ -193,7 +209,7 @@ def run(base_url: str, output_json: Path, output_report: Path) -> Dict[str, Any]
         _require(code == 200 and rag.get("mode") == "rag", f"evidence query routed to {rag.get('mode')}")
         _require(sources and sources[0].get("title") == uploaded_title, "uploaded source was not retrieved")
         answer = str(rag.get("answer") or "")
-        _require("Cmax" in answer and "sin" in answer, "retrieved answer lost the optical formula")
+        _require(_has_cmax_formula(answer), "retrieved answer lost the optical formula")
 
         command = (
             'python3 -c "import math\n'
@@ -240,7 +256,9 @@ def run(base_url: str, output_json: Path, output_report: Path) -> Dict[str, Any]
                 "source_doc_id": uploaded_doc_id,
                 "angles_deg": [10, 20, 30],
             },
-            "ingest_to_rag": False,
+            # The report is shown in the technical document library, so it
+            # must remain searchable after the temporary source is removed.
+            "ingest_to_rag": True,
         }
         code, persisted = _request_json(base_url, "POST", "/api/documents", payload=document_payload)
         report_document = persisted.get("document") or {}

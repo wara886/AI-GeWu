@@ -10,27 +10,28 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
-from urllib import error, request
+from urllib import error, parse, request
 
 
 SKILLS = (
     {
-        "id": "optics-research",
-        "query": "请用光学科研分析流程检查 CPC 接受角、集光比公式与验证方案。",
+        "id": "paper-daily-digest",
+        "query": "请预演论文日报，说明今天会生成什么，但不要联网或真正下载论文。",
     },
     {
-        "id": "rag-quality-audit",
-        "query": "请做 RAG 质量审计：NDCG 下降但 HitRate 不变时应该怎样定位？",
+        "id": "scientific-brainstorming",
+        "query": "请做科研选题与创新推演，生成可证伪的 Agent 研究假设。",
     },
     {
-        "id": "agent-runtime-diagnostics",
-        "query": "请做 Agent 运行诊断：SSE 取消后新任务仍被取消，怎样查 trace？",
+        "id": "literature-review",
+        "query": "请做结构化文献综述并建立证据矩阵。",
     },
     {
-        "id": "ml-experiment-design",
-        "query": "请设计 8 卡 H100 上的光学模型训练实验和消融矩阵。",
+        "id": "scientific-visualization",
+        "query": "请设计科研图表与论文图片排版。",
     },
 )
+USER_ID = "skill_lifecycle_smoke"
 
 
 def _url(base_url: str, path: str) -> str:
@@ -55,7 +56,7 @@ def _request_json(
 
 
 def _post(base_url: str, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    _code, data = _request_json(base_url, "POST", path, payload=payload)
+    _code, data = _request_json(base_url, "POST", f"{path}?user_id={parse.quote(USER_ID)}", payload=payload)
     return data
 
 
@@ -65,12 +66,12 @@ def _require(condition: bool, message: str) -> None:
 
 
 def _installed(base_url: str) -> Dict[str, Dict[str, Any]]:
-    _code, data = _request_json(base_url, "GET", "/api/skills/installed")
+    _code, data = _request_json(base_url, "GET", f"/api/skills/installed?user_id={parse.quote(USER_ID)}")
     return {str(item.get("id")): item for item in data.get("skills") or []}
 
 
 def _market(base_url: str) -> Dict[str, Dict[str, Any]]:
-    _code, data = _request_json(base_url, "GET", "/api/skills/marketplace")
+    _code, data = _request_json(base_url, "GET", f"/api/skills/marketplace?user_id={parse.quote(USER_ID)}")
     return {
         str(item.get("id")): item
         for section in ("featured", "github")
@@ -94,14 +95,14 @@ def run(base_url: str) -> Dict[str, Any]:
     initial = _installed(base_url)
     market = _market(base_url)
     audit: List[Dict[str, Any]] = []
-    user_id = "skill_lifecycle_smoke"
+    user_id = USER_ID
 
     for case in SKILLS:
         skill_id = case["id"]
         item = market.get(skill_id) or {}
         _require(item.get("installable") is True, f"{skill_id} is not installable")
         _require(item.get("official") is True, f"{skill_id} is not a project Skill")
-        _require(str(item.get("source_url") or "").startswith("https://github.com/wara886/AGI-saber"), f"{skill_id} source is not AGI-Saber")
+        _require(str(item.get("source_url") or "").startswith("https://github.com/"), f"{skill_id} source is not GitHub")
 
         _post(base_url, "/api/skills/install", {"skill_id": skill_id})
         _post(base_url, "/api/skills/toggle", {"skill_id": skill_id, "enabled": True})

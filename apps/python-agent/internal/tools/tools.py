@@ -5,6 +5,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -170,10 +171,10 @@ def _get_weather_open_meteo(city: str) -> str:
     display_city = place.get("name") or city
     result = (
         f"{display_city} 实时天气：{weather}，气温 {temp}°C，体感 {feels_like}°C，"
-        f"湿度 {humidity}%，风速 {wind} km/h。"
+        f"湿度 {humidity}%，风速 {wind} 公里/小时。"
     )
     if observed_at:
-        result += f"观测时间：{observed_at}。"
+        result += f"观测时间：{_format_weather_observed_at(observed_at)}。"
     return result
 
 
@@ -196,13 +197,31 @@ def _get_weather_wttr(city: str) -> str:
         observed_at = current.get("localObsDateTime", "")
         result = (
             f"{city} 实时天气：{weather or '未知'}，气温 {temp}°C，体感 {feels_like}°C，"
-            f"湿度 {humidity}%，风速 {wind} km/h。"
+            f"湿度 {humidity}%，风速 {wind} 公里/小时。"
         )
         if observed_at:
-            result += f"观测时间：{observed_at}。"
+            result += f"观测时间：{_format_weather_observed_at(observed_at)}。"
         return result
     except Exception:
         raise
+
+
+def _format_weather_observed_at(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    normalized = text.replace("T", " ", 1)
+    try:
+        parsed = datetime.fromisoformat(normalized)
+        return parsed.strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        pass
+    for pattern in ("%Y-%m-%d %I:%M %p", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(normalized, pattern).strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+    return normalized
 
 
 def get_weather_tool(args: Dict[str, str], cfg: Optional[Any] = None) -> ToolResult:
@@ -331,6 +350,11 @@ def _expand_web_search_query(query: str) -> str:
     for markers, alias in aliases:
         if any(marker in lowered for marker in markers) and alias.lower() not in lowered:
             additions.append(alias)
+    if (
+        re.search(r"(?<![a-z0-9])cpc(?![a-z0-9])", lowered)
+        and any(marker in lowered for marker in ("非成像", "光学", "聚光", "non-imaging", "nonimaging", "optics", "concentrator"))
+    ):
+        additions.append("Compound Parabolic Concentrator non-imaging optics optical concentrator")
     dynamic_markers = ("最新", "现在", "目前", "今年", "参赛", "还在", "latest", "current", "today")
     if any(marker in lowered for marker in dynamic_markers):
         additions.extend([time.strftime("%Y"), "official latest"])
@@ -355,6 +379,14 @@ def _filter_web_results(results: List[Dict[str, Any]], *, limit: int, query: str
         re.search(r"周杰伦|jay\s*chou", query_text)
         and re.search(r"最新|新歌|latest|new\s+(song|single|album)", query_text)
     )
+    optical_cpc = bool(
+        re.search(r"(?<![a-z0-9])cpc(?![a-z0-9])", query_text)
+        and any(marker in query_text for marker in ("非成像", "光学", "聚光", "non-imaging", "nonimaging", "optics", "concentrator"))
+    )
+    optical_cpc_markers = (
+        "compound parabolic", "non-imaging", "nonimaging", "optical concentrator",
+        "solar concentrator", "复合抛物面", "非成像光学",
+    )
     latest_title_markers = (
         "最新", "新歌", "新专辑", "首发", "发行", "主打", "latest", "new song", "new single",
         "new album", time.strftime("%Y"),
@@ -372,7 +404,10 @@ def _filter_web_results(results: List[Dict[str, Any]], *, limit: int, query: str
         if not url or any(host == blocked or host.endswith("." + blocked) for blocked in blocked_hosts):
             continue
         title = str(item.get("title") or "").lower()
+        content = str(item.get("content") or "").lower()
         if strict_latest_music and not any(marker in title for marker in latest_title_markers):
+            continue
+        if optical_cpc and not any(marker in f"{title} {content}" for marker in optical_cpc_markers):
             continue
         if url in seen_urls:
             continue

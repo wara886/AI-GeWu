@@ -22,11 +22,13 @@ class LocalCrossEncoderReranker:
     def __init__(
         self,
         *,
+        model_id: str = "BAAI/bge-reranker-v2-m3",
         model_path: str,
         device: str = "auto",
         batch_size: int = 4,
         max_length: int = 512,
     ):
+        self.model_id = str(model_id or "BAAI/bge-reranker-v2-m3").strip()
         self.model_path = model_path
         self.requested_device = device or "auto"
         self.batch_size = max(1, int(batch_size or 4))
@@ -35,6 +37,19 @@ class LocalCrossEncoderReranker:
         self._tokenizer = None
         self._model = None
         self._lock = threading.RLock()
+
+    def identity(self) -> Dict[str, object]:
+        path = Path(self.model_path).expanduser() if self.model_path else None
+        config_hash = ""
+        if path and (path / "config.json").is_file():
+            config_hash = hashlib.sha256((path / "config.json").read_bytes()).hexdigest()
+        return {
+            "model_id": self.model_id,
+            "model_dir": path.name if path else "",
+            "config_sha256": config_hash,
+            "max_length": self.max_length,
+            "device": self.device if self._model is not None else self.requested_device,
+        }
 
     @staticmethod
     def _resolve_device(device: str) -> str:
@@ -131,7 +146,14 @@ def metadata_context_text(row: Dict, neighbors_by_pg_id: Dict[int, List[Dict]], 
         f"Language: {row.get('language') or ''}",
         f"Domain: {row.get('domain') or ''}",
     ]
+    metadata = row.get("metadata") or {}
+    section = row.get("section_title_path") or metadata.get("section_title_path") or row.get("section_heading") or ""
+    if isinstance(section, list):
+        section = " > ".join(str(item) for item in section)
+    if section:
+        lines.append(f"Section: {section}")
     lines = [line for line in lines if not line.endswith(": ")]
+    lines.append(f"Chunk: {row.get('content') or row.get('text') or ''}")
 
     pg_id = row.get("pg_id")
     center_idx = row.get("chunk_idx")
@@ -155,7 +177,9 @@ def metadata_context_text(row: Dict, neighbors_by_pg_id: Dict[int, List[Dict]], 
                 offset = ""
         lines.append(f"Neighbor{offset}: {text}")
 
-    lines.append(f"Chunk: {row.get('content') or ''}")
+    parent_content = str(row.get("parent_content") or metadata.get("parent_content") or "")
+    if parent_content:
+        lines.append(f"Parent section: {parent_content[:neighbor_chars]}")
     return "\n".join(lines)
 
 
@@ -304,7 +328,7 @@ def _group_aggregate_scores(
     group_score_mode: str,
     group_score_top_n: int,
 ) -> List[float]:
-    if group_score_mode not in {"doc", "parent", "section"}:
+    if group_score_mode not in {"doc", "source", "parent", "section"}:
         raise LocalRerankerError(f"不支持的 reranker group score mode: {group_score_mode}")
     top_n = max(1, int(group_score_top_n))
     grouped: Dict[object, List[float]] = defaultdict(list)
@@ -315,15 +339,25 @@ def _group_aggregate_scores(
 
 
 def _group_key(row: Dict, group_score_mode: str):
+    metadata = row.get("metadata") or {}
     if group_score_mode == "doc":
         return row.get("doc_id") or row.get("external_chunk_id") or row.get("pg_id")
+    if group_score_mode == "source":
+        return (
+            row.get("logical_source_id")
+            or metadata.get("logical_source_id")
+            or row.get("source_url")
+            or row.get("source_path")
+            or row.get("doc_id")
+            or row.get("external_chunk_id")
+            or row.get("pg_id")
+        )
     if group_score_mode == "parent":
         return (
             row.get("doc_id") or row.get("external_chunk_id") or row.get("pg_id"),
             row.get("parent_chunk_idx"),
         )
     if group_score_mode == "section":
-        metadata = row.get("metadata") or {}
         section = row.get("section_title_path") or metadata.get("section_title_path") or row.get("section_heading") or ""
         if isinstance(section, list):
             section = " > ".join(str(item) for item in section)

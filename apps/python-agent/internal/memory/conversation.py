@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 
 @dataclass
@@ -11,6 +11,12 @@ class ConversationSummary:
     text: str = ""
     covered_messages: int = 0
     version: int = 0
+    coverage_mode: str = "absolute_v2"
+    compression_count: int = 0
+    last_trigger_reason: str = ""
+    last_compressed_messages: int = 0
+    last_tokens_before: int = 0
+    last_tokens_after: int = 0
 
 
 @dataclass
@@ -30,34 +36,91 @@ class ConversationCompressor:
         trigger_messages: int = 12,
         keep_recent_messages: int = 6,
         max_summary_chars: int = 900,
+        trigger_tokens: int = 3200,
     ):
         self.enabled = enabled
         self.trigger_messages = max(4, int(trigger_messages or 12))
         self.keep_recent_messages = max(2, int(keep_recent_messages or 6))
         self.max_summary_chars = max(160, int(max_summary_chars or 900))
+        self.trigger_tokens = max(256, int(trigger_tokens or 3200))
 
-    def compress(self, messages: List[Dict[str, str]]) -> CompressionResult:
+    def compress(
+        self,
+        messages: List[Dict[str, str]],
+        previous_summary: Optional[ConversationSummary] = None,
+        *,
+        message_offset: int = 0,
+    ) -> CompressionResult:
         clean = [_clean_message(msg) for msg in messages if _clean_message(msg).get("content")]
-        if not self.enabled or len(clean) <= self.trigger_messages:
-            return CompressionResult(messages=clean)
+        previous = previous_summary or ConversationSummary()
+        offset = max(0, int(message_offset or 0))
+        coverage_mode = str(getattr(previous, "coverage_mode", "legacy") or "legacy")
+        # Legacy summaries accumulated the size of an overlapping sliding window, so
+        # covered_messages was not a reliable history cursor. Treat the content before
+        # the current STM window as the migration baseline and never discard visible
+        # messages on the strength of a legacy counter.
+        covered_until = max(0, int(previous.covered_messages or 0)) if coverage_mode == "absolute_v2" else offset
+        indexed = [(offset + index + 1, message) for index, message in enumerate(clean)]
+        uncovered = [message for position, message in indexed if position > covered_until]
+        normalized_previous = ConversationSummary(
+            text=previous.text,
+            covered_messages=covered_until,
+            version=max(0, int(previous.version or 0)),
+            coverage_mode="absolute_v2",
+            compression_count=max(0, int(previous.compression_count or previous.version or 0)),
+            last_trigger_reason=str(previous.last_trigger_reason or ""),
+            last_compressed_messages=max(0, int(previous.last_compressed_messages or 0)),
+            last_tokens_before=max(0, int(previous.last_tokens_before or 0)),
+            last_tokens_after=max(0, int(previous.last_tokens_after or 0)),
+        )
+        estimated_tokens = estimate_message_tokens(uncovered)
+        message_triggered = len(uncovered) > self.trigger_messages
+        token_triggered = estimated_tokens > self.trigger_tokens
+        should_compress = message_triggered or token_triggered
+        if not self.enabled or not should_compress:
+            if normalized_previous.text:
+                return CompressionResult(
+                    messages=[_summary_message(normalized_previous.text)] + uncovered,
+                    summary=normalized_previous,
+                )
+            return CompressionResult(messages=uncovered, summary=normalized_previous)
 
-        keep = min(self.keep_recent_messages, len(clean))
-        older = clean[:-keep]
-        recent = clean[-keep:]
-        summary_text = self._summarize(older)
+        keep = min(self.keep_recent_messages, len(uncovered))
+        older = uncovered[:-keep]
+        recent = uncovered[-keep:]
+        summary_text = self._merge(normalized_previous.text, self._summarize(older))
+        trigger_reason = (
+            "messages_and_tokens" if message_triggered and token_triggered
+            else ("message_count" if message_triggered else "token_count")
+        )
+        tokens_after = estimate_message_tokens(
+            [_summary_message(summary_text), *recent]
+        )
         summary = ConversationSummary(
             text=summary_text,
-            covered_messages=len(older),
-            version=1,
+            covered_messages=covered_until + len(older),
+            version=normalized_previous.version + 1,
+            coverage_mode="absolute_v2",
+            compression_count=normalized_previous.compression_count + 1,
+            last_trigger_reason=trigger_reason,
+            last_compressed_messages=len(older),
+            last_tokens_before=estimated_tokens,
+            last_tokens_after=tokens_after,
         )
-        summary_msg = {
-            "role": "system",
-            "content": (
-                "【会话摘要（低优先级，仅用于延续上下文；若与当前用户消息或最近对话冲突，以当前消息和最近对话为准）】\n"
-                + summary_text
-            ),
-        }
-        return CompressionResult(messages=[summary_msg] + recent, summary=summary, compressed=True)
+        return CompressionResult(messages=[_summary_message(summary_text)] + recent, summary=summary, compressed=True)
+
+    def _merge(self, previous: str, current: str) -> str:
+        if not previous:
+            return current
+        lines = [line.strip() for line in (previous + "\n" + current).splitlines() if line.strip()]
+        deduped: List[str] = []
+        for line in lines:
+            label = line.split(":", 1)[0]
+            if ":" in line:
+                deduped = [item for item in deduped if item.split(":", 1)[0] != label]
+            if line not in deduped:
+                deduped.append(line)
+        return _truncate("\n".join(deduped), self.max_summary_chars)
 
     def _summarize(self, messages: List[Dict[str, str]]) -> str:
         user_goals: List[str] = []
@@ -104,6 +167,29 @@ def _clean_message(msg: Dict[str, str]) -> Dict[str, str]:
         "role": str((msg or {}).get("role") or "user"),
         "content": str((msg or {}).get("content") or "").strip(),
     }
+
+
+def _summary_message(text: str) -> Dict[str, str]:
+    return {
+        "role": "system",
+        "content": (
+            "【会话摘要（低优先级，仅用于延续上下文；若与当前用户消息或最近对话冲突，以当前消息和最近对话为准）】\n"
+            + text
+        ),
+    }
+
+
+def estimate_message_tokens(messages: List[Dict[str, str]]) -> int:
+    """Tokenizer-first estimate with a deterministic CJK-aware fallback."""
+    text = "\n".join(str(item.get("content") or "") for item in messages)
+    try:
+        import tiktoken
+
+        return len(tiktoken.get_encoding("cl100k_base").encode(text)) + len(messages) * 4
+    except Exception:
+        cjk = sum(1 for char in text if "\u4e00" <= char <= "\u9fff")
+        other = max(0, len(text) - cjk)
+        return cjk + (other + 3) // 4 + len(messages) * 4
 
 
 def _compact(text: str, limit: int = 180) -> str:

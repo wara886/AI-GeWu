@@ -1,0 +1,4 @@
+interface:
+  display_name: "科研选题与创新推演"
+  short_description: "从研究方向生成、质疑并筛选可证伪且可实验验证的科研问题与创新点"
+  default_prompt: "Use $scientific-brainstorming to turn this research direction into testable hypotheses and ranked ideas."

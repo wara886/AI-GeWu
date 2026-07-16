@@ -5,8 +5,10 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import requests
 import yaml
@@ -32,7 +34,7 @@ from internal.rag import Engine, TextSplitter
 from internal.rag.learning_import import build_learning_chunks, import_learning_chunks
 from internal.rag.meta_tags import classify_meta_tags, score_meta_tag_match
 from internal.runtime.runtime import RuntimeState
-from internal.skills import SkillHubService
+from internal.skills import PaperDailyDigestRunner, SkillHubService
 from internal.tools.tools import (
     ToolExecutor,
     ToolResult,
@@ -123,6 +125,8 @@ class P0BaselineTests(unittest.TestCase):
             "AGI_LLM_API_URL": "",
             "AGI_LLM_API_KEY": "",
             "AGI_LLM_MODEL": "",
+            "MIMO_BASE_URL": "",
+            "MIMO_MODEL": "",
             "DEEPSEEK_API_KEY": "",
         }
         with patch.dict(os.environ, clear, clear=False):
@@ -205,7 +209,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(cfg.rag_reranker_final_score_mode, "rerank_candidate_group_z")
         self.assertEqual(cfg.rag_candidate_max_n, 200)
         self.assertEqual(cfg.rag_reranker_candidate_score_weight, 0.25)
-        self.assertEqual(cfg.rag_reranker_group_score_mode, "doc")
+        self.assertEqual(cfg.rag_reranker_group_score_mode, "source")
         self.assertEqual(cfg.rag_reranker_group_score_weight, 0.75)
         self.assertEqual(cfg.rag_reranker_group_score_top_n, 3)
         self.assertEqual(cfg.rag_reranker_metadata_score_weight, 0.5)
@@ -588,6 +592,39 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(first_meta["source_path"], "upload")
         self.assertEqual(first_meta["parent_content"], "abcdefgh")
         self.assertEqual(first_meta["parent_chunk_idx"], 0)
+        structural = json.loads(first_meta["metadata_json"])
+        self.assertEqual(structural["section_title_path"], ["Uploaded Document"])
+        self.assertTrue(structural["logical_source_id"].startswith("source_"))
+        self.assertEqual(engine.inf.indexed[0][4]["metadata"], structural)
+
+    def test_structural_metadata_normalizes_logical_sources_and_heading_paths(self):
+        from internal.rag.chunk_metadata import logical_source_id, section_at
+
+        left = logical_source_id(
+            doc_id="fragment-a",
+            repo_url="https://github.com/Example/Docs.git?ref=main",
+            source_path="/Guide\\CPC.md",
+        )
+        right = logical_source_id(
+            doc_id="fragment-b",
+            repo_url="https://github.com/example/docs.git#readme",
+            source_path="guide/cpc.md",
+        )
+        section = section_at("# Optics\nintro\n## CPC\ndetail", 25, fallback_title="Doc")
+
+        self.assertEqual(left, right)
+        self.assertEqual(section["section_title_path"], ["Optics", "CPC"])
+        self.assertEqual(section["section_heading"], "CPC")
+
+    def test_reranker_source_group_uses_logical_source_id_across_fragments(self):
+        from internal.rag.reranker import _group_key
+
+        left = _group_key({"doc_id": "a", "metadata": {"logical_source_id": "source_same"}}, "source")
+        right = _group_key({"doc_id": "b", "metadata": {"logical_source_id": "source_same"}}, "source")
+        other = _group_key({"doc_id": "c", "metadata": {"logical_source_id": "source_other"}}, "source")
+
+        self.assertEqual(left, right)
+        self.assertNotEqual(left, other)
 
     def test_rag_ingest_reports_failure_when_no_chunks_are_saved(self):
         class FakeInfra:
@@ -1351,6 +1388,29 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("direct_evidence", gate["reasons"])
         self.assertTrue(gate["has_example_evidence"])
 
+    def test_answer_gate_inspects_the_full_context_window(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_answer_gate_enabled=True,
+            rag_answer_gate_top_k=8,
+            rag_answer_gate_confidence_threshold=0.22,
+            rag_answer_gate_min_term_coverage=0.12,
+            rag_answer_gate_metadata_min=3.0,
+            rag_answer_gate_direct_min=2.0,
+        )
+        rows = [{"content": f"unrelated {index}"} for index in range(7)]
+        rows.append({"content": "UniqueWidget is the required evidence."})
+
+        gate = engine._evaluate_answer_evidence(
+            "What is UniqueWidget?",
+            rows,
+            "UniqueWidget is the required evidence.",
+        )
+
+        self.assertEqual(gate["decision"], "allow")
+        self.assertEqual(gate["inspected_count"], 8)
+        self.assertEqual(gate["inspected_limit"], 8)
+
     def test_answer_gate_marks_mixed_out_of_scope_question_as_partial(self):
         engine = Engine.__new__(Engine)
         engine.cfg = SimpleNamespace(
@@ -1513,8 +1573,12 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(infra.saved[0][4]["external_chunk_id"], "doc_demo_000000")
         self.assertEqual(infra.saved[0][4]["title"], "Coordinator HA")
         self.assertTrue(infra.saved[0][4]["parent_content"])
+        saved_metadata = json.loads(infra.saved[0][4]["metadata_json"])
+        self.assertTrue(saved_metadata["logical_source_id"].startswith("source_"))
+        self.assertEqual(saved_metadata["section_title_path"], ["Coordinator HA"])
         self.assertEqual(infra.indexed[0][0], 101)
         self.assertEqual(infra.indexed[0][4]["source_path"], "site/en/reference/coordinator_ha.md")
+        self.assertEqual(infra.indexed[0][4]["metadata"], saved_metadata)
 
     def test_backfill_flush_deletes_old_vectors_and_inserts_embeddings(self):
         from scripts.backfill_milvus_embeddings import flush_batch
@@ -1588,7 +1652,7 @@ class P0BaselineTests(unittest.TestCase):
     def test_frontend_uses_backend_document_list_and_delete(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
-        self.assertIn("fetch(apiUrl('/api/uploaded-documents'))", html)
+        self.assertIn("fetch(apiUrl('/api/uploaded-documents'), { headers: authHeaders() })", html)
         self.assertIn("libraryDocList", html)
         self.assertIn("loadLibraryDocuments()", html)
         self.assertIn("/api/documents?limit=6", html)
@@ -2311,6 +2375,29 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn(time.strftime("%Y"), expanded)
         self.assertIn("official latest", expanded)
 
+    def test_web_search_disambiguates_optical_cpc_and_filters_other_acronyms(self):
+        expanded = _expand_web_search_query("CPC 在非成像光学中是什么意思？")
+        self.assertIn("Compound Parabolic Concentrator", expanded)
+        rows = _filter_web_results(
+            [
+                {"title": "Comprehensive Primary Care Initiative", "url": "https://cms.gov/cpc", "content": "health care"},
+                {"title": "Compound parabolic concentrator review", "url": "https://opg.optica.org/cpc", "content": "nonimaging optical concentrator"},
+            ],
+            limit=4,
+            query="CPC 在非成像光学中是什么意思？",
+        )
+        self.assertEqual([item["url"] for item in rows], ["https://opg.optica.org/cpc"])
+
+    def test_hybrid_web_evidence_requires_at_least_one_numbered_url(self):
+        self.assertFalse(UnifiedAgent._web_evidence_has_sources("Tavily 搜索结果：CPC\n\n没有找到可核验的非社交媒体来源。"))
+        self.assertTrue(UnifiedAgent._web_evidence_has_sources("Tavily 搜索结果：CPC\n\n1. Optics paper\nhttps://example.com/paper\nEvidence"))
+
+    def test_hybrid_retrieval_ignores_mode_instruction_as_a_second_query(self):
+        query = "CPC 在非成像光学中是什么意思？请以知识库定义为主，并用联网资料补充公开背景。"
+
+        self.assertEqual(UnifiedAgent._split_web_queries(query), ["CPC 在非成像光学中是什么意思？"])
+        self.assertEqual(UnifiedAgent._retrieval_subject_query(query), "CPC 在非成像光学中是什么意思？")
+
     def test_chat_compaction_preserves_code_and_json_answers(self):
         class FakeLLM:
             def __init__(self):
@@ -2496,8 +2583,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("function installSkill", html)
         self.assertIn("function uninstallSkill", html)
         self.assertIn("function toggleInstalledSkill", html)
-        self.assertIn("fetch(apiUrl('/api/skills/installed'))", html)
-        self.assertIn("fetch(apiUrl('/api/skills/marketplace'))", html)
+        self.assertIn("/api/skills/installed?user_id=", html)
+        self.assertIn("/api/skills/marketplace?user_id=", html)
         self.assertIn("skillHubPost('/api/skills/install'", html)
         self.assertIn("skillHubPost('/api/skills/toggle'", html)
         self.assertIn("安装后保存为本地 SKILL.md", html)
@@ -2518,33 +2605,35 @@ class P0BaselineTests(unittest.TestCase):
             self.assertEqual(market["hub_status"], "ok")
             self.assertEqual(
                 {item["id"] for item in market["featured"]},
-                {"optics-research", "rag-quality-audit", "agent-runtime-diagnostics", "ml-experiment-design"},
+                {"paper-daily-digest", "scientific-brainstorming", "literature-review", "scientific-visualization"},
             )
-            self.assertEqual(market["github"], [])
-            self.assertTrue(all(item["installable"] for item in market["featured"] + market["github"]))
+            self.assertTrue(any(item["id"] == "superpowers" for item in market["github"]))
+            self.assertTrue(all(item["installable"] for item in market["featured"]))
+            self.assertTrue(all(not item["installable"] and item["source_url"] for item in market["github"]))
 
-            install = service.install("optics-research")
+            install = service.install("paper-daily-digest")
             self.assertTrue(install["success"])
             self.assertTrue(install["skill"]["installed"])
-            self.assertTrue(os.path.exists(os.path.join(tmp, "skills", "optics-research", "SKILL.md")))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "skills", "paper-daily-digest", "SKILL.md")))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "skills", "paper-daily-digest", "scripts", "fetch_papers.py")))
 
             installed = service.installed()["skills"]
-            self.assertEqual(installed[0]["id"], "optics-research")
+            self.assertEqual(installed[0]["id"], "paper-daily-digest")
             self.assertTrue(installed[0]["enabled"])
 
-            active = service.active_instructions("请检查 CPC 接受角与集光比公式")
-            self.assertEqual(active[0]["id"], "optics-research")
-            self.assertIn("cpc", active[0]["matched_triggers"])
+            active = service.active_instructions("请运行论文日报，下载今天的四篇论文")
+            self.assertEqual(active[0]["id"], "paper-daily-digest")
+            self.assertIn("论文日报", active[0]["matched_triggers"])
             self.assertTrue(active[0]["path"].endswith("SKILL.md"))
             self.assertGreater(active[0]["content_chars"], 500)
             self.assertEqual(service.active_instructions("今天天气怎么样？"), [])
             self.assertEqual(service.active_instructions("搜索 Python 3.14 最新变化"), [])
 
-            toggled = service.toggle("optics-research", False)
+            toggled = service.toggle("paper-daily-digest", False)
             self.assertFalse(toggled["enabled"])
             self.assertFalse(service.installed()["skills"][0]["enabled"])
 
-            removed = service.uninstall("optics-research")
+            removed = service.uninstall("paper-daily-digest")
             self.assertTrue(removed["removed"])
             self.assertEqual(service.installed()["skills"], [])
 
@@ -2589,7 +2678,7 @@ class P0BaselineTests(unittest.TestCase):
             agent.cfg = cfg
             agent._request_local = threading.local()
             agent.skillhub = SkillHubService(tmp, enabled=True)
-            agent.skillhub.install("rag-quality-audit")
+            agent.skillhub.install("literature-review")
             agent.llm = MagicMock()
             agent.llm.chat.return_value = "ok"
             agent._identity_system_prompt = lambda: "identity"
@@ -2598,20 +2687,22 @@ class P0BaselineTests(unittest.TestCase):
             agent._is_cancelled = lambda: False
             agent.inf = inf
 
-            answer = UnifiedAgent._chat_response(agent, "", [Message(role="user", content="请做 RAG 质量审计，分析 NDCG 下降")])
+            answer = UnifiedAgent._chat_response(agent, "", [Message(role="user", content="请做结构化文献综述并建立证据矩阵")])
 
             self.assertEqual(answer, "ok")
             system_prompt = agent.llm.chat.call_args.kwargs["system_prompt"]
-            self.assertIn("RAG 质量审计", system_prompt)
-            self.assertIn("诊断顺序", system_prompt)
-            self.assertEqual(agent._request_local.skill_traces[0]["id"], "rag-quality-audit")
-            self.assertIn("rag 质量", agent._request_local.skill_traces[0]["matched_triggers"])
+            self.assertIn("结构化文献综述", system_prompt)
+            self.assertIn("证据矩阵", system_prompt)
+            self.assertEqual(agent._request_local.skill_traces[0]["id"], "literature-review")
+            self.assertTrue(
+                any("文献综述" in trigger for trigger in agent._request_local.skill_traces[0]["matched_triggers"])
+            )
 
             agent.llm.chat.reset_mock()
             agent._request_local.skill_traces = []
             UnifiedAgent._chat_response(agent, "", [Message(role="user", content="杭州天气怎么样？")])
             system_prompt = agent.llm.chat.call_args.kwargs["system_prompt"]
-            self.assertNotIn("RAG 质量审计", system_prompt)
+            self.assertNotIn("结构化文献综述", system_prompt)
             self.assertEqual(agent._request_local.skill_traces, [])
 
             runtime = UnifiedAgent._start_runtime(agent, "杭州天气怎么样？")
@@ -2629,8 +2720,12 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("libraryToggle", html)
         self.assertIn("暂无上传文件；内置技术文档仍可检索", html)
         self.assertIn("内置技术资料，已用于知识库检索", html)
-        self.assertIn("已检索", html)
+        self.assertIn("已入库", html)
+        with open(os.path.join(FINAL_ROOT, "internal", "handler", "handler.py"), encoding="utf-8") as handle:
+            self.assertIn("linked_sources", handle.read())
         self.assertIn("重新生成检索索引", html)
+        self.assertIn("rag_index_status", html)
+        self.assertIn("未入库", html)
         self.assertIn("检索索引已更新", html)
         self.assertIn('id="accountBtn" onclick="toggleAccountPanel()">免登录</button>', html)
         self.assertIn("btn.textContent = authToken ? (authUsername || '已登录') : '免登录'", html)
@@ -4851,6 +4946,7 @@ class P0BaselineTests(unittest.TestCase):
                 ]
 
         engine.inf = FakeInfra()
+        engine._last_diagnostics = {}
         boosted = engine._apply_upload_boost(
             "上传文档 verification token 是什么",
             [{"pg_id": 1, "content": "other", "score": 10.0, "external_chunk_id": "doc_1"}],
@@ -4859,6 +4955,24 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(boosted[0]["pg_id"], 9)
         self.assertIn("upload", boosted[0]["source"])
+        self.assertGreater(boosted[0]["scores"]["upload_boost"], 0.0)
+        self.assertEqual(engine._last_diagnostics["upload_boost"]["retained_count"], 1)
+
+    def test_candidate_signal_ablation_reports_prefix_changes(self):
+        engine = Engine.__new__(Engine)
+        engine._last_diagnostics = {}
+        rows = [
+            {"pg_id": 1, "score": 10.0, "scores": {}},
+            {"pg_id": 2, "score": 11.0, "scores": {"upload_boost": 10.0}, "recent_upload_boost": True},
+            {"pg_id": 3, "score": 9.0, "scores": {}, "kg_hit": True},
+        ]
+
+        engine._record_candidate_signal_ablation(rows, top_k=2)
+
+        report = engine._last_diagnostics["candidate_signal_ablation"]
+        self.assertEqual(report["kg_candidate_count"], 1)
+        self.assertTrue(report["signals"]["upload_boost"]["top_k_changed"])
+        self.assertEqual(report["signals"]["upload_boost"]["top_k_set_delta"], 2)
 
     def test_upload_boost_treats_resume_content_question_as_upload_intent(self):
         engine = Engine.__new__(Engine)
@@ -5740,7 +5854,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertTrue(written["success"])
         self.assertEqual(written["document"]["id"], "doc-1")
         self.assertEqual(ingested_doc["version_id"], "ver-1")
-        self.assertEqual(ingested[0], ("hello", "Agent Document", "document:doc-1"))
+        self.assertEqual(ingested[0], ("hello", "Plan", "document:doc-1"))
 
     def test_agent_document_list_falls_back_to_uploaded_and_rag_documents(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
@@ -5853,7 +5967,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertFalse(result.error.retryable)
 
     def test_exec_command_allows_safe_allowlisted_command(self):
-        executor = ToolExecutor(default_tools())
+        executor = ToolExecutor(default_tools(SimpleNamespace(sandbox_backend="local")))
 
         result = executor.call_structured("exec_command", {"command": "echo hello"})
 
@@ -6186,6 +6300,292 @@ class P0BaselineTests(unittest.TestCase):
         compressor = agent._new_conversation_compressor()
 
         self.assertEqual(compressor.trigger_messages, 8)
+
+    def test_conversation_summary_version_only_increments_for_newly_covered_messages(self):
+        from internal.memory.conversation import ConversationCompressor
+
+        compressor = ConversationCompressor(trigger_messages=4, keep_recent_messages=2, max_summary_chars=500)
+        messages = [
+            {"role": "user" if index % 2 == 0 else "assistant", "content": f"message {index}"}
+            for index in range(6)
+        ]
+        first = compressor.compress(messages)
+        second = compressor.compress(messages + [{"role": "user", "content": "next"}], previous_summary=first.summary)
+        third = compressor.compress(
+            messages + [
+                {"role": "user", "content": "next"},
+                {"role": "assistant", "content": "reply"},
+                {"role": "user", "content": "another"},
+                {"role": "assistant", "content": "another reply"},
+            ],
+            previous_summary=first.summary,
+        )
+
+        self.assertEqual(first.summary.version, 1)
+        self.assertEqual(second.summary.version, 1)
+        self.assertFalse(second.compressed)
+        self.assertEqual(third.summary.version, 2)
+        self.assertTrue(third.compressed)
+        with open(os.path.join(FINAL_ROOT, "internal", "agent", "agent.py"), encoding="utf-8") as handle:
+            agent_source = handle.read()
+        self.assertIn('"compression_count_total": summary.compression_count', agent_source)
+        self.assertIn('"compression_trigger_reason"', agent_source)
+        self.assertIn('"compressed_message_count"', agent_source)
+        self.assertIn('"compressed_this_request"', agent_source)
+
+    def test_cost_display_distinguishes_unconfigured_rates_from_zero_cost(self):
+        from internal.llm.llm import Client
+
+        unconfigured = Client(SimpleNamespace(llm_timeout_s=10, llm_input_cost_per_million=0, llm_output_cost_per_million=0))
+        configured = Client(SimpleNamespace(llm_timeout_s=10, llm_input_cost_per_million=1.5, llm_output_cost_per_million=6.0))
+        unconfigured.begin_usage()
+        configured.begin_usage()
+
+        self.assertFalse(unconfigured.current_usage()["cost_configured"])
+        self.assertTrue(configured.current_usage()["cost_configured"])
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn("费用单价未配置", html)
+        self.assertIn("累计压缩", html)
+        self.assertIn("本轮已压缩", html)
+
+    def test_query_variants_expand_short_acronyms_and_bilingual_terms_safely(self):
+        from internal.rag.query_variants import build_query_variants
+
+        cpc = build_query_variants("cpc在非成像光学中的含义", max_variants=2)
+        self.assertTrue(cpc)
+        self.assertIn("Compound Parabolic Concentrator", cpc[0])
+        self.assertIn("复合抛物面聚光器", cpc[0])
+        self.assertIn("non-imaging", cpc[0])
+        self.assertFalse(any("API reference example" in item for item in cpc))
+
+        k8s = build_query_variants("K8s 是什么？", max_variants=2)
+        self.assertTrue(any("Kubernetes" in item for item in k8s))
+
+        unrelated = build_query_variants("capability planning", max_variants=2)
+        self.assertFalse(any("Compound Parabolic Concentrator" in item for item in unrelated))
+
+    def test_query_variants_split_explicit_multi_question_without_llm(self):
+        from internal.rag.query_variants import build_query_variants
+
+        variants = build_query_variants(
+            "Milvus 如何加载集合？Kafka 如何只读已提交事务？",
+            max_variants=4,
+        )
+
+        self.assertTrue(any("Milvus 如何加载集合" in item for item in variants))
+        self.assertTrue(any("Kafka 如何只读已提交事务" in item for item in variants))
+
+    def test_query_variants_cover_grounded_retrieval_vocabulary(self):
+        from internal.rag.query_variants import build_query_variants
+
+        self.assertIn("BasePGRetriever", " ".join(build_query_variants("如何扩展基础检索器？", max_variants=3)))
+        self.assertIn("comma", " ".join(build_query_variants("Go 类型断言怎样避免 panic？", max_variants=3)))
+        self.assertIn("--driver", " ".join(build_query_variants("把远程构建器设为默认", max_variants=3)))
+
+    def test_query_variants_cover_remaining_cross_language_ranking_terms(self):
+        from internal.rag.query_variants import (
+            build_query_variants,
+            build_rerank_query,
+            has_rerank_query_expansion,
+        )
+
+        milvus = " ".join(build_query_variants("Milvus Python SDK 插入自定义字段", max_variants=4))
+        sync = " ".join(build_query_variants("Go 同步原语中的互斥锁和读写锁保证", max_variants=4))
+        constant = " ".join(build_query_variants("Go 常量值转换为类型参数", max_variants=4))
+        cypher = " ".join(build_query_variants("二元运算符进行逻辑或", max_variants=4))
+
+        self.assertIn("enable_dynamic_field", milvus)
+        self.assertIn("happens-before", sync)
+        self.assertIn("non-constant", constant)
+        self.assertIn("associativity", cypher)
+        self.assertTrue(has_rerank_query_expansion("Milvus Python SDK 插入自定义字段"))
+        self.assertTrue(has_rerank_query_expansion("Go 同步原语中的互斥锁和读写锁保证"))
+        self.assertFalse(has_rerank_query_expansion("配置 agent protocol 的服务器路径"))
+        expanded = build_rerank_query("Milvus Python SDK 插入自定义字段")
+        self.assertIn("Retrieval terminology:", expanded)
+        self.assertEqual(
+            build_rerank_query("配置 agent protocol 的服务器路径"),
+            "配置 agent protocol 的服务器路径",
+        )
+
+    def test_recent_upload_boost_requires_an_explicit_document_object(self):
+        engine = Engine.__new__(Engine)
+
+        self.assertFalse(engine._is_upload_question("向量搜索特别是磁盘搜索场景，知识库里建议怎么优化性能？"))
+        self.assertFalse(engine._is_upload_question("这个接口应该怎么优化？"))
+        self.assertTrue(engine._is_upload_question("请分析我刚才上传的 PDF"))
+        self.assertTrue(engine._is_upload_question("这份简历适合投什么岗位？"))
+
+    def test_recent_upload_boost_is_scoped_to_active_owner(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_upload_boost_enabled=True,
+            rag_upload_boost_recent_docs=3,
+            rag_upload_boost_weight=4.0,
+            rag_upload_boost_max_chunks=5,
+        )
+        engine._active_owner_id = "owner-a"
+        engine._recent_upload_doc_ids_by_owner = {"owner-a": ["doc-a"], "owner-b": ["doc-b"]}
+
+        class FakeInfra:
+            def __init__(self):
+                self.owner_id = ""
+
+            def load_rag_chunks_by_doc_ids(self, doc_ids, limit=20, owner_id=None):
+                self.owner_id = owner_id
+                self.doc_ids = doc_ids
+                return [{
+                    "pg_id": 9,
+                    "content": "owner-a private upload",
+                    "external_chunk_id": "doc-a_000000",
+                    "doc_id": "doc-a",
+                    "title": "owner-a.md",
+                    "source_path": "upload",
+                }]
+
+        engine.inf = FakeInfra()
+        boosted = engine._apply_upload_boost("根据刚上传的文档回答", [], top_k=5)
+
+        self.assertEqual(engine.inf.owner_id, "owner-a")
+        self.assertEqual(engine.inf.doc_ids, ["doc-a"])
+        self.assertEqual(boosted[0]["doc_id"], "doc-a")
+
+    def test_recent_upload_survives_reranking_for_named_document(self):
+        engine = Engine.__new__(Engine)
+        candidates = [{
+            "pg_id": 9,
+            "content": "Cmax = 1 / sin(theta_a)^2",
+            "external_chunk_id": "upload-doc_000000",
+            "doc_id": "upload-doc",
+            "title": "release-optics.md",
+            "recent_upload_boost": True,
+            "upload_boost_rank": 0,
+        }]
+        ranked = [{
+            "pg_id": 1,
+            "content": "unrelated result",
+            "external_chunk_id": "other_000000",
+            "doc_id": "other",
+            "title": "Other",
+        }]
+
+        restored = engine._restore_recent_upload_results(
+            "根据刚上传的 release-optics.md，Cmax 是什么？",
+            candidates,
+            ranked,
+            top_k=5,
+        )
+
+        self.assertEqual(restored[0]["doc_id"], "upload-doc")
+        self.assertEqual(restored[1]["doc_id"], "other")
+
+    def test_named_recent_upload_override_only_uses_scored_rows(self):
+        class FakeReranker:
+            model_id = "fake-reranker"
+            max_length = 128
+
+            def score(self, _query, rows):
+                return [0.1 if row.get("recent_upload_boost") else 10.0 - index for index, row in enumerate(rows)]
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rerank_enabled=True,
+            rag_reranker_provider="local",
+            rag_reranker_input_mode="raw",
+            rag_reranker_input_neighbor_window=0,
+            rag_reranker_query_mode="original",
+            rag_metadata_boost_enabled=False,
+            rag_reranker_metadata_score_weight=0.0,
+        )
+        engine._reranker = FakeReranker()
+        engine._last_diagnostics = {}
+        rows = [
+            {
+                "pg_id": 9,
+                "content": "Cmax = 1 / sin(theta_a)^2",
+                "external_chunk_id": "upload-doc_000000",
+                "doc_id": "upload-doc",
+                "title": "release-optics.md",
+                "recent_upload_boost": True,
+                "upload_boost_rank": 0,
+            },
+            {
+                "pg_id": 1,
+                "content": "historical report one",
+                "external_chunk_id": "report-1_000000",
+                "doc_id": "report-1",
+                "title": "Historical report",
+            },
+            {
+                "pg_id": 2,
+                "content": "historical report two",
+                "external_chunk_id": "report-2_000000",
+                "doc_id": "report-2",
+                "title": "Historical report",
+            },
+        ]
+
+        ranked = engine._rerank(
+            "根据刚上传的 release-optics.md，Cmax 是什么？",
+            rows,
+            top_k=2,
+        )
+
+        self.assertEqual(ranked[0]["doc_id"], "upload-doc")
+        self.assertTrue(all("rerank_score" in row for row in ranked))
+        self.assertEqual([row["rank"] for row in ranked], [1, 2])
+        self.assertTrue(engine._last_diagnostics["reranker"]["recent_upload_override"])
+
+    def test_rag_consistency_audit_compares_the_same_id_window(self):
+        from internal.infra.infra import Infrastructure
+
+        class Cursor:
+            def __init__(self):
+                self.rows = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def execute(self, query, params=None):
+                if "COUNT(*)" in query:
+                    self.rows = [(4,)]
+                elif "ORDER BY id LIMIT" in query:
+                    self.rows = [(1,), (2,)]
+                elif "id = ANY" in query:
+                    requested = set((params or [[]])[0])
+                    self.rows = [(value,) for value in sorted(requested & {1, 2, 3, 4})]
+
+            def fetchone(self):
+                return self.rows[0] if self.rows else None
+
+            def fetchall(self):
+                return list(self.rows)
+
+        infra = Infrastructure.__new__(Infrastructure)
+        infra._pg = SimpleNamespace(cursor=lambda: Cursor())
+        infra._es = MagicMock()
+        infra._es.mget.return_value = {
+            "docs": [{"_id": "1", "found": True}, {"_id": "2", "found": False}],
+        }
+        infra._es.search.return_value = {
+            "hits": {"hits": [{"_id": "2"}, {"_id": "99"}]},
+        }
+        infra._backend_configured = lambda backend: backend == "elasticsearch"
+        infra.list_rag_consistency_jobs = MagicMock(return_value=[])
+        infra.publish_event = MagicMock()
+
+        result = infra.audit_rag_consistency(limit=2)
+
+        self.assertEqual(result["status"], "inconsistent")
+        self.assertEqual(result["scope"], "indexed_postgresql_id_sample")
+        self.assertEqual(result["missing_ids"]["elasticsearch"], [2])
+        self.assertEqual(result["orphan_ids"]["elasticsearch"], [99])
+        self.assertEqual(result["backend_counts"]["elasticsearch"], 1)
+        self.assertTrue(result["truncated"])
 
     def test_chat_system_prompt_prefers_concise_general_answers(self):
         from internal.llm.llm import Message
@@ -6594,6 +6994,8 @@ class P0BaselineTests(unittest.TestCase):
                 "content": "target chunk",
                 "title": "Kafka Streams Guide",
                 "source_path": "docs/streams.md",
+                "section_title_path": ["Kafka Streams Guide", "Monitoring"],
+                "parent_content": "Parent section explaining latency metrics",
                 "score": 0.5,
             }
         ]
@@ -6604,8 +7006,79 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("docs/streams.md", scored_text)
         self.assertIn("previous context", scored_text)
         self.assertIn("next context", scored_text)
+        self.assertIn("Section: Kafka Streams Guide > Monitoring", scored_text)
+        self.assertIn("Parent section explaining latency metrics", scored_text)
+        self.assertLess(scored_text.index("Chunk: target chunk"), scored_text.index("Parent section:"))
         self.assertEqual(result[0]["content"], "target chunk")
         self.assertEqual(result[0]["rerank_input_mode"], "metadata_context")
+
+    def test_rag_reranker_fallback_records_model_identity(self):
+        from internal.rag.reranker import LocalRerankerError
+
+        class FailingReranker:
+            model_id = "BAAI/bge-reranker-v2-m3"
+            max_length = 512
+
+            def identity(self):
+                return {
+                    "model_id": self.model_id,
+                    "model_dir": "snapshot",
+                    "config_sha256": "abc",
+                    "max_length": self.max_length,
+                    "device": "cpu",
+                }
+
+            def score(self, query, pairs):
+                raise LocalRerankerError("unavailable")
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_rerank_enabled=True,
+            rag_reranker_provider="local",
+            rag_reranker_model_id="BAAI/bge-reranker-v2-m3",
+            rag_reranker_input_mode="raw",
+            rag_reranker_input_neighbor_window=0,
+        )
+        engine._reranker = FailingReranker()
+        engine._last_diagnostics = {}
+        rows = [{"pg_id": 1, "content": "evidence", "score": 1.0}]
+
+        result = engine._rerank("query", rows, top_k=1)
+
+        self.assertEqual(result, rows)
+        self.assertEqual(engine._last_diagnostics["reranker"]["status"], "fallback")
+        self.assertEqual(
+            engine._last_diagnostics["reranker"]["model_id"],
+            "BAAI/bge-reranker-v2-m3",
+        )
+        self.assertEqual(engine._last_diagnostics["reranker"]["error_type"], "LocalRerankerError")
+        self.assertEqual(engine._last_diagnostics["reranker"]["score_coverage"], 0.0)
+
+    def test_metadata_is_not_weighted_twice_when_pre_rerank_boost_is_enabled(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_metadata_boost_enabled=True,
+            rag_reranker_metadata_score_weight=0.8,
+        )
+        self.assertEqual(engine._effective_reranker_metadata_weight(), 0.0)
+
+        engine.cfg.rag_metadata_boost_enabled = False
+        self.assertEqual(engine._effective_reranker_metadata_weight(), 0.8)
+
+    def test_post_rerank_finalization_cannot_insert_unscored_candidates(self):
+        engine = Engine.__new__(Engine)
+        engine._last_diagnostics = {}
+        ranked = [
+            {"pg_id": 2, "rerank_score": 2.0},
+            {"pg_id": 1, "rerank_score": 1.0},
+            {"pg_id": 3, "rerank_score": 0.5},
+        ]
+
+        final = engine._finalize_ranked_results(ranked, top_k=2)
+
+        self.assertEqual([row["pg_id"] for row in final], [2, 1])
+        self.assertEqual(engine._last_diagnostics["post_rerank_policy"], "scored_prefix_only")
+        self.assertEqual(engine._last_diagnostics["post_rerank_insertions"], 0)
 
     def test_rag_reranker_can_promote_larger_candidate_pool(self):
         class FakeReranker:
@@ -6760,6 +7233,59 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(observed, [6])
         self.assertEqual(engine.diagnostics()["candidate_top_k"], 6)
         self.assertFalse(engine.diagnostics()["candidate_pool"]["expanded"])
+
+    def test_rag_rerank_candidate_contract_fetches_at_least_fifty_candidates(self):
+        observed = []
+
+        class FakeInfra:
+            ready = SimpleNamespace(
+                postgresql="connected",
+                elasticsearch="connected",
+                milvus="disconnected",
+            )
+
+            def search_rag_chunks(self, query, top_k):
+                observed.append(top_k)
+                return []
+
+            def load_rag_chunk_neighbors(self, rows, window=1, limit=100):
+                return []
+
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            top_k=3,
+            rrf_constant_k=10,
+            rag_milvus_dim=1024,
+            semantic_weight=1.0,
+            bm25_weight=0.3,
+            kg_weight=0.3,
+            rag_context_top_k=8,
+            rag_fetch_multiplier=5,
+            rag_candidate_max_n=200,
+            rag_neighbor_window=0,
+            rag_max_context_chars=12000,
+            rag_rerank_enabled=True,
+            rag_reranker_provider="none",
+            rag_reranker_candidate_top_k=50,
+            rag_rewrite_enabled=False,
+            rag_meta_tags_enabled=False,
+            rag_query_variants_enabled=False,
+            rag_upload_boost_enabled=False,
+            rag_metadata_boost_enabled=False,
+            rag_parallel_search_enabled=False,
+        )
+        engine.inf = FakeInfra()
+        engine.kg = SimpleNamespace(available=lambda: False)
+        engine._llm = SimpleNamespace(cfg=SimpleNamespace(is_real_embedding=lambda: False))
+        engine._last_diagnostics = {}
+
+        engine.retrieve("generic query")
+
+        self.assertEqual(observed, [50])
+        diagnostics = engine.diagnostics()
+        self.assertEqual(diagnostics["candidate_top_k"], 50)
+        self.assertEqual(diagnostics["retrieval_contract"]["rerank_top_n"], 50)
+        self.assertEqual(diagnostics["retrieval_contract"]["context_top_k"], 8)
 
     def test_rag_preserves_milvus_vector_topic_for_disk_search_answers(self):
         engine = Engine.__new__(Engine)
@@ -6943,11 +7469,11 @@ class P0BaselineTests(unittest.TestCase):
     def test_skill_uninstall_removes_local_instruction_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             service = SkillHubService(tmp, enabled=True)
-            service.install("agent-runtime-diagnostics")
-            skill_dir = os.path.join(tmp, "skills", "agent-runtime-diagnostics")
+            service.install("scientific-visualization")
+            skill_dir = os.path.join(tmp, "skills", "scientific-visualization")
             self.assertTrue(os.path.isfile(os.path.join(skill_dir, "SKILL.md")))
 
-            result = service.uninstall("agent-runtime-diagnostics")
+            result = service.uninstall("scientific-visualization")
 
             self.assertTrue(result["removed"])
             self.assertFalse(os.path.exists(skill_dir))
@@ -6990,6 +7516,12 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(result.payload, "天气服务暂时不可用，请稍后重试。")
         self.assertNotIn("HTTPSConnectionPool", result.error.message)
         self.assertNotIn("offline", result.error.message)
+
+    def test_weather_observation_time_is_human_readable(self):
+        from internal.tools.tools import _format_weather_observed_at
+
+        self.assertEqual(_format_weather_observed_at("2026-07-13T21:45"), "2026-07-13 21:45")
+        self.assertEqual(_format_weather_observed_at("2026-07-13 09:45 PM"), "2026-07-13 21:45")
 
     def test_weather_tool_failure_answer_is_user_facing(self):
         from internal.memory.memory import ShortTerm
@@ -7074,6 +7606,310 @@ class P0BaselineTests(unittest.TestCase):
             json={"query": "hello"},
             timeout=(3, 15),
         )
+
+    def test_skillhub_install_state_is_isolated_by_user(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+
+            service.install("paper-daily-digest", user_id="alice")
+
+            self.assertEqual([item["id"] for item in service.installed(user_id="alice")["skills"]], ["paper-daily-digest"])
+            self.assertEqual(service.installed(user_id="bob")["skills"], [])
+            service.toggle("paper-daily-digest", False, user_id="alice")
+            self.assertFalse(service.installed(user_id="alice")["skills"][0]["enabled"])
+            self.assertEqual(service.installed(user_id="bob")["skills"], [])
+
+    def test_skillhub_embedding_is_a_single_query_fallback(self):
+        calls = []
+        query = "帮我设计一套适合投稿的图形叙事方案"
+
+        def embed(text):
+            calls.append(text)
+            if text == query or "科研图表" in text:
+                return [1.0, 0.0]
+            return [0.0, 1.0]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True, embed_fn=embed)
+            for skill_id in ("paper-daily-digest", "scientific-brainstorming", "literature-review", "scientific-visualization"):
+                service.install(skill_id, user_id="alice")
+
+            matches = service.active_instructions(query, user_id="alice")
+
+            self.assertEqual(matches[0]["id"], "scientific-visualization")
+            self.assertEqual(matches[0]["match_reason"], "embedding")
+            self.assertEqual(calls.count(query), 1)
+
+    def test_skillhub_rejects_weak_embedding_only_false_positive(self):
+        query = "给我推荐现在最热门的歌曲"
+
+        def embed(text):
+            if text == query:
+                return [1.0, 0.0]
+            return [0.75, 0.6614378278]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True, embed_fn=embed)
+            service.install("literature-review", user_id="alice")
+
+            self.assertEqual(service.active_instructions(query, user_id="alice"), [])
+
+    def test_skillhub_lexical_route_check_skips_embedding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            embed = MagicMock(return_value=[1.0, 0.0])
+            service = SkillHubService(os.path.join(tmp, "skillhub"), enabled=True, embed_fn=embed)
+            service.install("paper-daily-digest", user_id="alice")
+
+            self.assertEqual(
+                service.active_instructions(
+                    "杭州现在天气怎么样？",
+                    user_id="alice",
+                    allow_embedding=False,
+                ),
+                [],
+            )
+            embed.assert_not_called()
+
+    def test_named_skill_is_an_authoritative_route(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._request_local = threading.local()
+        agent._request_local.user_id = "alice"
+        agent.skillhub = MagicMock()
+        agent.skillhub.active_instructions.return_value = [{
+            "id": "paper-daily-digest",
+            "name": "论文前沿日报",
+            "match_reason": "explicit",
+        }]
+
+        self.assertTrue(agent._preferred_skill_route("使用 $paper-daily-digest，但本次不要下载"))
+        self.assertEqual(agent._request_local.skill_match_query, "使用 $paper-daily-digest，但本次不要下载")
+        self.assertEqual(agent._request_local.skill_matches[0]["id"], "paper-daily-digest")
+
+    def test_frontend_labels_skill_route_distinctly(self):
+        with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("skill: 'Skill 工作流'", html)
+        self.assertIn("badgeText: 'Skill 已命中'", html)
+        self.assertIn("payload.mode === 'skill' ? 'Skill 工作流'", html)
+        self.assertIn("function runPaperDigest", html)
+        self.assertIn("function pollPaperDigestTask", html)
+        self.assertIn("function setPaperDigestSchedule", html)
+
+    def test_paper_daily_runner_dry_run_is_side_effect_free_and_user_scoped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(os.path.join(tmp, "skillhub"), enabled=True)
+            service.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(),
+                skillhub=service,
+                app_root=FINAL_ROOT,
+                output_root=os.path.join(tmp, "papers"),
+                enable_scheduler=False,
+            )
+
+            result = runner.plan(user_id="alice", run_date="2026-07-13", per_track=2)
+
+            self.assertEqual(result["mode"], "dry-run")
+            self.assertFalse(result["network_writes"])
+            self.assertEqual(result["planned_artifacts"]["pdfs"], 4)
+            self.assertFalse(os.path.exists(result["run_dir"]))
+            with self.assertRaisesRegex(ValueError, "先在 Skill 广场安装"):
+                runner.plan(user_id="bob", run_date="2026-07-13", per_track=2)
+
+    def test_paper_daily_result_evidence_requires_numeric_match_on_reported_page(self):
+        verified = PaperDailyDigestRunner._verify_results(
+            [{"metric": "Efficiency", "value": "92.4%", "baseline": "88.0%", "evidence_location": "p. 2, Table 1"}],
+            ["introduction only", "Table 1 reports Efficiency of 92.4% against the 88.0% baseline."],
+        )
+        rejected = PaperDailyDigestRunner._verify_results(
+            [{"metric": "Accuracy", "value": "99.9%", "baseline": "80%", "evidence_location": "p. 1"}],
+            ["Accuracy results are discussed without the claimed number."],
+        )
+
+        self.assertTrue(verified[0]["evidence_verified"])
+        self.assertEqual(verified[0]["evidence_page"], 2)
+        self.assertIn("92.4", verified[0]["evidence_excerpt"])
+        self.assertFalse(rejected[0]["evidence_verified"])
+        self.assertIn("未通过自动核验", rejected[0]["evidence_location"])
+
+    def test_paper_daily_runner_executes_trusted_pipeline_and_persists_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(os.path.join(tmp, "skillhub"), enabled=True)
+            service.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(),
+                skillhub=service,
+                app_root=FINAL_ROOT,
+                output_root=os.path.join(tmp, "papers"),
+                enable_scheduler=False,
+            )
+
+            def analyzed(paper, **_kwargs):
+                track = "非成像光学" if paper["track"] == "non-imaging-optics" else "Agent"
+                return {
+                    **paper,
+                    "track": track,
+                    "one_liner": "结论",
+                    "overview_zh": "概括",
+                    "abstract_zh": "摘要",
+                    "innovations": ["创新"],
+                    "method": "方法",
+                    "data_setup": "设置",
+                    "baselines": ["基线"],
+                    "limitations": ["局限"],
+                    "reproducibility": "未报告",
+                    "results": [{"metric": "M", "value": "1", "baseline": "0", "delta": "+1", "higher_is_better": True, "evidence_location": "p. 1"}],
+                    "figure_path": "",
+                    "figure_caption": "",
+                }
+
+            runner._analyze_paper = MagicMock(side_effect=analyzed)
+
+            def fake_run(command, **_kwargs):
+                if str(command[1]).endswith("fetch_papers.py"):
+                    run_dir = command[command.index("--run-dir") + 1]
+                    os.makedirs(run_dir, exist_ok=True)
+                    papers = []
+                    for track in ("non-imaging-optics", "ai-agent"):
+                        for index in range(2):
+                            pdf_path = os.path.join(run_dir, f"{track}-{index}.pdf")
+                            with open(pdf_path, "wb") as handle:
+                                handle.write(b"%PDF-test")
+                            papers.append({
+                                "track": track,
+                                "title": f"{track}-{index}",
+                                "authors": ["A"],
+                                "venue": "Venue",
+                                "published": "2026-07-01",
+                                "landing_url": "https://example.com/paper",
+                                "pdf_path": pdf_path,
+                                "sha256": "abc",
+                            })
+                    with open(os.path.join(run_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+                        json.dump({"complete": True, "papers": papers}, handle)
+                    return SimpleNamespace(returncode=0, stdout="manifest", stderr="")
+                output = command[-1]
+                with open(output, "wb") as handle:
+                    handle.write(b"docx")
+                return SimpleNamespace(returncode=0, stdout=output, stderr="")
+
+            with patch.object(runner, "_execute_command", side_effect=fake_run):
+                accepted = runner.start(user_id="alice", run_date="2026-07-13", per_track=2)
+                deadline = time.time() + 3
+                status = accepted
+                while status["status"] in {"queued", "running"} and time.time() < deadline:
+                    time.sleep(0.02)
+                    status = runner.status(accepted["task_id"], user_id="alice")
+
+            self.assertEqual(status["status"], "completed")
+            self.assertEqual(status["progress"], 100)
+            self.assertEqual(len(status["artifacts"]["pdfs"]), 4)
+            self.assertTrue(os.path.isfile(status["artifacts"]["report"]))
+            self.assertTrue(os.path.isfile(os.path.join(status["run_dir"], "run.json")))
+            self.assertEqual(runner._analyze_paper.call_count, 4)
+            with self.assertRaises(KeyError):
+                runner.status(accepted["task_id"], user_id="bob")
+
+    def test_paper_daily_stage_timing_is_not_reset_by_progress_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(os.path.join(tmp, "skillhub"), enabled=True)
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(),
+                skillhub=service,
+                app_root=FINAL_ROOT,
+                output_root=os.path.join(tmp, "papers"),
+                enable_scheduler=False,
+            )
+            run_dir = os.path.join(tmp, "papers", "user-test", "2026-07-13")
+            runner._tasks["task"] = {
+                "task_id": "task", "stage": "discovery", "status": "running",
+                "run_dir": run_dir, "created_at": "2026-07-13T12:00:00+08:00",
+                "updated_at": "2026-07-13T12:00:05+08:00",
+                "stage_started_at": "2026-07-13T12:00:00+08:00",
+                "stage_timings_ms": {}, "trace": [],
+            }
+            runner._now = MagicMock(side_effect=[
+                "2026-07-13T12:00:10+08:00",
+                "2026-07-13T12:00:15+08:00",
+            ])
+
+            runner._update("task", "downloaded one", progress=20)
+            runner._update("task", "start analysis", stage="analysis", progress=50)
+
+            self.assertEqual(runner._tasks["task"]["stage_timings_ms"]["discovery"], 15000)
+            runner.shutdown()
+
+    def test_paper_daily_schedule_is_explicit_persistent_and_runs_once_per_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(os.path.join(tmp, "skillhub"), enabled=True)
+            service.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(),
+                skillhub=service,
+                app_root=FINAL_ROOT,
+                output_root=os.path.join(tmp, "papers"),
+                enable_scheduler=False,
+            )
+
+            initial = runner.get_schedule(user_id="alice")
+            enabled = runner.set_schedule(
+                user_id="alice",
+                enabled=True,
+                time_local="08:00",
+                timezone="Asia/Shanghai",
+                mailto="researcher@example.com",
+            )
+
+            self.assertFalse(initial["enabled"])
+            self.assertTrue(enabled["enabled"])
+            self.assertNotIn("mailto", enabled)
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "papers", "schedules.json")))
+            runner.start = MagicMock(return_value={"task_id": "skill-scheduled"})
+            scheduled_time = datetime(2026, 7, 13, 8, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+            runner._scheduler_tick(scheduled_time)
+            runner._scheduler_tick(scheduled_time)
+
+            runner.start.assert_called_once_with(
+                user_id="alice",
+                run_date="2026-07-13",
+                per_track=2,
+                mailto="researcher@example.com",
+            )
+            current = runner.get_schedule(user_id="alice")
+            self.assertEqual(current["last_run_date"], "2026-07-13")
+            self.assertEqual(current["last_task_id"], "skill-scheduled")
+
+    def test_agent_paper_skill_dry_run_never_starts_download(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._request_local = threading.local()
+        agent._request_local.user_id = "4"
+        agent._request_local.skill_matches = [{"id": "paper-daily-digest"}]
+        agent._request_local.skill_match_query = "使用 $paper-daily-digest，说明今天会生成什么，但本次不要真正下载。"
+        agent._active_skill_prompt = MagicMock(return_value="skill prompt")
+        agent.paper_daily_runner = MagicMock()
+        agent.paper_daily_runner.plan.return_value = {
+            "run_dir": "/tmp/papers/2026-07-13",
+            "planned_artifacts": {"report": "/tmp/papers/2026-07-13/digest.docx"},
+        }
+
+        answer, call = agent._maybe_execute_skill_request(
+            "使用 $paper-daily-digest，说明今天会生成什么，但本次不要真正下载。"
+        )
+
+        self.assertIn("不会联网或下载", answer)
+        self.assertEqual(call["params"]["mode"], "dry-run")
+        agent.paper_daily_runner.plan.assert_called_once()
+        agent.paper_daily_runner.start.assert_not_called()
+        agent._active_skill_prompt.assert_called_once()
+
+    def test_handler_exposes_paper_skill_run_and_status_endpoints(self):
+        with open(os.path.join(FINAL_ROOT, "internal", "handler", "handler.py"), encoding="utf-8") as handle:
+            source = handle.read()
+
+        self.assertIn('@app.post("/api/skills/paper-daily-digest/run")', source)
+        self.assertIn('@app.get("/api/skills/paper-daily-digest/tasks/{task_id}")', source)
+        self.assertIn('@app.post("/api/skills/paper-daily-digest/schedule")', source)
 
 
 if __name__ == "__main__":

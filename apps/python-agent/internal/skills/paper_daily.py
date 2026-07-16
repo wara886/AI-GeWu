@@ -1,0 +1,1138 @@
+"""Trusted executor for the curated paper-daily-digest Skill.
+
+The installed SKILL.md is instructional content.  Execution always uses the
+versioned, allow-listed catalog scripts so a locally edited Skill cannot turn
+into arbitrary code execution.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, Optional
+from zoneinfo import ZoneInfo
+
+from pypdf import PdfReader
+
+from internal.llm.llm import Message
+
+
+SKILL_ID = "paper-daily-digest"
+TRACK_LABELS = {"non-imaging-optics": "非成像光学", "ai-agent": "Agent"}
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class PaperDailyDigestRunner:
+    """Run one paper digest at a time and expose truthful task snapshots."""
+
+    def __init__(
+        self,
+        *,
+        llm: Any,
+        skillhub: Any,
+        app_root: str = "",
+        output_root: str = "",
+        enable_scheduler: bool = True,
+        usage_recorder: Any = None,
+    ):
+        root = Path(app_root).resolve() if app_root else Path(__file__).resolve().parents[2]
+        self.app_root = root
+        self.output_root = Path(output_root).expanduser().resolve() if output_root else root / "papers"
+        self.llm = llm
+        self.skillhub = skillhub
+        self.usage_recorder = usage_recorder
+        worker_count = max(2, min(8, int(os.environ.get("AGI_PAPER_GLOBAL_WORKERS") or 3)))
+        self._executor = ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="paper-daily")
+        self._lock = threading.RLock()
+        self._user_locks: Dict[str, threading.Lock] = {}
+        self._stop_event = threading.Event()
+        self._cancel_events: Dict[str, threading.Event] = {}
+        self._tasks_path = self.output_root / "tasks.json"
+        self._tasks: Dict[str, Dict[str, Any]] = self._load_tasks()
+        self.retention_days = max(1, int(os.environ.get("AGI_PAPER_RETENTION_DAYS") or 30))
+        self._schedule_path = self.output_root / "schedules.json"
+        self._schedules = self._load_schedules()
+        self._cleanup_expired_tasks()
+        self._recover_incomplete_tasks()
+        if enable_scheduler:
+            threading.Thread(target=self._scheduler_loop, name="paper-daily-scheduler", daemon=True).start()
+
+    def plan(self, *, user_id: str, run_date: str = "", per_track: int = 2) -> Dict[str, Any]:
+        owner = str(user_id or "default_user")
+        selected_date = self._validate_date(run_date)
+        if int(per_track) != 2:
+            raise ValueError("论文日报当前固定为每个领域 2 篇，共 4 篇")
+        self._require_enabled(owner)
+        run_dir = self._run_dir(owner, selected_date)
+        return {
+            "ok": True,
+            "success": True,
+            "skill_id": SKILL_ID,
+            "mode": "dry-run",
+            "date": selected_date,
+            "papers_per_track": 2,
+            "tracks": list(TRACK_LABELS.values()),
+            "run_dir": str(run_dir),
+            "network_writes": False,
+            "planned_artifacts": {
+                "pdfs": 4,
+                "manifest": str(run_dir / "manifest.json"),
+                "analysis": str(run_dir / "analysis.json"),
+                "digest": str(run_dir / "digest.json"),
+                "report": str(run_dir / f"星槎_论文前沿日报_{selected_date}.docx"),
+                "figures": str(run_dir / "figures"),
+            },
+            "source_order": ["OpenAlex", "Semantic Scholar", "arXiv", "Crossref", "Unpaywall", "publisher/author OA"],
+            "message": "预演完成：未联网、未下载、未写入论文文件。",
+        }
+
+    def start(
+        self,
+        *,
+        user_id: str,
+        run_date: str = "",
+        per_track: int = 2,
+        mailto: str = "",
+    ) -> Dict[str, Any]:
+        owner = str(user_id or "default_user")
+        plan = self.plan(user_id=owner, run_date=run_date, per_track=per_track)
+        contact = self._validate_mailto(mailto)
+        with self._lock:
+            matching = sorted(
+                (
+                    task for task in self._tasks.values()
+                    if task.get("user_id") == owner and task.get("date") == plan["date"]
+                ),
+                key=lambda item: str(item.get("created_at") or ""),
+                reverse=True,
+            )
+            invalid_completed: list[Dict[str, Any]] = []
+            for task in matching:
+                if task.get("status") in {"queued", "running", "cancel_requested"}:
+                    return self._public(task)
+                if task.get("status") == "completed" and self._completed_task_is_reusable(task):
+                    self._cleanup_unreferenced_pdfs(task)
+                    reused = self._public(task)
+                    reused.update({
+                        "reused_existing": True,
+                        "message": "今日论文日报已经完成，直接复用现有四篇论文和 Word，不再重复下载。",
+                    })
+                    return reused
+                if task.get("status") == "completed":
+                    invalid_completed.append(task)
+            task_id = f"skill_{uuid.uuid4().hex}"
+            now = self._now()
+            run_dir = self._task_run_dir(owner, plan["date"], task_id)
+            task = {
+                "ok": True,
+                "success": True,
+                "task_id": task_id,
+                "skill_id": SKILL_ID,
+                "user_id": owner,
+                "owner_hash": self._owner_hash(owner),
+                "date": plan["date"],
+                "status": "queued",
+                "stage": "queued",
+                "progress": 0,
+                "run_dir": str(run_dir),
+                "created_at": now,
+                "updated_at": now,
+                "stage_started_at": now,
+                "started_at": "",
+                "finished_at": "",
+                "error": "",
+                "artifacts": {},
+                "trace": [{"stage": "queued", "at": now, "message": "论文日报任务已进入队列"}],
+                "stage_timings_ms": {},
+            }
+            self._tasks[task_id] = task
+            for previous in invalid_completed:
+                previous.update({
+                    "success": False,
+                    "status": "superseded",
+                    "stage": "superseded",
+                    "superseded_by": task_id,
+                    "updated_at": now,
+                    "finished_at": str(previous.get("finished_at") or now),
+                    "error": "completed 状态对应的产物缺失或校验失败",
+                })
+                previous.setdefault("trace", []).append({
+                    "stage": "superseded",
+                    "at": now,
+                    "message": f"产物校验失败，已由不可变任务 {task_id} 替代",
+                })
+            self._cancel_events[task_id] = threading.Event()
+            self._persist_tasks_locked()
+        self._executor.submit(self._run_for_user, task_id, contact)
+        return self._public(task)
+
+    def status(self, task_id: str, *, user_id: str) -> Dict[str, Any]:
+        with self._lock:
+            task = self._tasks.get(str(task_id or ""))
+            if not task or not self._owns(task, user_id):
+                raise KeyError("论文日报任务不存在")
+            return self._public(task)
+
+    def cancel(self, task_id: str, *, user_id: str) -> Dict[str, Any]:
+        with self._lock:
+            task = self._tasks.get(str(task_id or ""))
+            if not task or not self._owns(task, user_id):
+                raise KeyError("论文日报任务不存在")
+            if task.get("status") not in {"queued", "running", "cancel_requested"}:
+                return self._public(task)
+            self._cancel_events.setdefault(task_id, threading.Event()).set()
+            task.update({"status": "cancel_requested", "stage": "cancel_requested", "updated_at": self._now()})
+            task.setdefault("trace", []).append({"stage": "cancel_requested", "at": task["updated_at"], "message": "已请求取消，正在停止当前阶段"})
+            self._persist_tasks_locked()
+            return self._public(task)
+
+    def retry(self, task_id: str, *, user_id: str) -> Dict[str, Any]:
+        with self._lock:
+            task = self._tasks.get(str(task_id or ""))
+            if not task or not self._owns(task, user_id):
+                raise KeyError("论文日报任务不存在")
+            if task.get("status") not in {"failed", "cancelled", "interrupted"}:
+                raise ValueError("只能重试失败、已取消或被中断的任务")
+            run_date = str(task.get("date") or "")
+        return self.start(user_id=str(user_id or "default_user"), run_date=run_date, per_track=2)
+
+    def set_schedule(
+        self,
+        *,
+        user_id: str,
+        enabled: bool,
+        time_local: str = "08:00",
+        timezone: str = "Asia/Shanghai",
+        mailto: str = "",
+    ) -> Dict[str, Any]:
+        owner = str(user_id or "default_user")
+        self._require_enabled(owner)
+        clock = self._validate_clock(time_local)
+        zone = self._validate_timezone(timezone)
+        contact = self._validate_mailto(mailto)
+        key = self._owner_hash(owner)
+        with self._lock:
+            previous = dict(self._schedules.get(key) or {})
+            item = {
+                "user_id": owner,
+                "enabled": bool(enabled),
+                "time_local": clock,
+                "timezone": zone,
+                "mailto": contact,
+                "last_run_date": str(previous.get("last_run_date") or ""),
+                "last_task_id": str(previous.get("last_task_id") or ""),
+                "last_error": "",
+                "updated_at": self._now(),
+            }
+            self._schedules[key] = item
+            self._persist_schedules_locked()
+        return self._public_schedule(item)
+
+    def get_schedule(self, *, user_id: str) -> Dict[str, Any]:
+        owner = str(user_id or "default_user")
+        key = self._owner_hash(owner)
+        with self._lock:
+            item = dict(self._schedules.get(key) or {})
+        if not item:
+            item = {
+                "enabled": False,
+                "time_local": "08:00",
+                "timezone": "Asia/Shanghai",
+                "last_run_date": "",
+                "last_task_id": "",
+                "last_error": "",
+            }
+        return self._public_schedule(item)
+
+    def _scheduler_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self._scheduler_tick()
+            except Exception:
+                pass
+            self._stop_event.wait(20)
+
+    def _scheduler_tick(self, now: Optional[datetime] = None) -> None:
+        self._cleanup_expired_tasks(now)
+        with self._lock:
+            schedules = [(key, dict(value)) for key, value in self._schedules.items()]
+        for key, item in schedules:
+            if not bool(item.get("enabled")):
+                continue
+            try:
+                zone = ZoneInfo(str(item.get("timezone") or "Asia/Shanghai"))
+                local_now = now.astimezone(zone) if now is not None else datetime.now(zone)
+                today = local_now.date().isoformat()
+                scheduled_clock = str(item.get("time_local") or "08:00")
+                # Catch up once on the same local day if the app was stopped at the
+                # exact scheduled minute. Never backfill older days.
+                if local_now.strftime("%H:%M") < scheduled_clock:
+                    continue
+                if str(item.get("last_run_date") or "") == today:
+                    continue
+                result = self.start(
+                    user_id=str(item.get("user_id") or "default_user"),
+                    run_date=today,
+                    per_track=2,
+                    mailto=str(item.get("mailto") or ""),
+                )
+                with self._lock:
+                    current = self._schedules.get(key) or {}
+                    current.update({"last_run_date": today, "last_task_id": str(result.get("task_id") or ""), "last_error": ""})
+                    self._persist_schedules_locked()
+            except Exception as exc:
+                with self._lock:
+                    current = self._schedules.get(key) or {}
+                    current.update({"last_error": str(exc), "updated_at": self._now()})
+                    self._persist_schedules_locked()
+
+    def _run(self, task_id: str, mailto: str) -> None:
+        started = time.monotonic()
+        if callable(getattr(self.llm, "begin_usage", None)):
+            self.llm.begin_usage()
+        try:
+            task = self._task(task_id)
+            cancel_event = self._cancel_events.setdefault(task_id, threading.Event())
+            self._raise_if_cancelled(cancel_event)
+            self._update(task_id, status="running", stage="discovery", progress=5, started_at=self._now(), message="正在检索并下载开放获取论文")
+            run_dir = Path(task["run_dir"])
+            run_dir.parent.mkdir(parents=True, exist_ok=True)
+            catalog = self._catalog_dir()
+            fetch_script = catalog / "scripts" / "fetch_papers.py"
+            build_script = catalog / "scripts" / "build_digest_docx.py"
+            fetch_command = [
+                sys.executable,
+                str(fetch_script),
+                "--run-dir",
+                str(run_dir),
+                "--history-root",
+                str(self._user_root(str(task.get("user_id") or "default_user"))),
+                "--date",
+                task["date"],
+                "--per-track",
+                "2",
+            ]
+            if mailto:
+                fetch_command.extend(["--mailto", mailto])
+            openalex_key = str(os.environ.get("OPENALEX_API_KEY") or os.environ.get("AGI_OPENALEX_API_KEY") or "").strip()
+            semantic_key = str(os.environ.get("SEMANTIC_SCHOLAR_API_KEY") or os.environ.get("AGI_SEMANTIC_SCHOLAR_API_KEY") or "").strip()
+            if openalex_key:
+                fetch_command.extend(["--openalex-api-key", openalex_key])
+            if semantic_key:
+                fetch_command.extend(["--semantic-scholar-api-key", semantic_key])
+            fetch_command.extend(["--max-download-mb", str(max(1, int(os.environ.get("AGI_PAPER_MAX_PDF_MB") or 40)))])
+            fetch = self._execute_command(
+                fetch_command,
+                cwd=str(self.app_root),
+                timeout=900,
+                cancel_event=cancel_event,
+            )
+            self._raise_if_cancelled(cancel_event)
+            manifest_path = run_dir / "manifest.json"
+            if not manifest_path.exists():
+                raise RuntimeError(f"论文清单未生成：{self._command_error(fetch)}")
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            papers = list(manifest.get("papers") or [])
+            if fetch.returncode != 0 or not manifest.get("complete") or len(papers) != 4:
+                raise RuntimeError(f"只获得 {len(papers)}/4 篇合法开放 PDF；请查看 manifest.json。{self._command_error(fetch)}")
+
+            self._update(task_id, stage="analysis", progress=45, message="四篇 PDF 已下载，正在阅读全文并提取创新点与实验结果")
+            analyzed = []
+            for index, paper in enumerate(papers, start=1):
+                self._raise_if_cancelled(cancel_event)
+                analyzed.append(self._analyze_paper(
+                    paper,
+                    cache_root=self._user_root(str(task.get("user_id") or "default_user")) / "cache" / "analysis",
+                ))
+                self._update(task_id, stage="analysis", progress=45 + index * 10, message=f"已完成 {index}/4 篇论文分析")
+
+            retrieved_at = self._now()
+            digest = {
+                "date": task["date"],
+                "title": "非成像光学与 Agent 论文前沿日报",
+                "retrieved_at": retrieved_at,
+                "selection_note": "两篇非成像光学 + 两篇 AI Agent；仅使用合法开放获取全文。",
+                "cross_domain_observations": "两个领域共同关注可验证性能、系统边界与复现实验；不同指标定义不可直接横向换算。",
+                "papers": analyzed,
+            }
+            analysis_path = run_dir / "analysis.json"
+            digest_path = run_dir / "digest.json"
+            self._write_json(analysis_path, {"date": task["date"], "papers": analyzed})
+            self._write_json(digest_path, digest)
+
+            self._update(task_id, stage="report", progress=90, message="正在生成带结果表与图片位的 Word 日报")
+            report_path = run_dir / f"星槎_论文前沿日报_{task['date']}.docx"
+            built = self._execute_command(
+                [sys.executable, str(build_script), str(digest_path), str(report_path)],
+                cwd=str(self.app_root),
+                timeout=180,
+                cancel_event=cancel_event,
+            )
+            self._raise_if_cancelled(cancel_event)
+            if built.returncode != 0 or not report_path.exists() or report_path.stat().st_size <= 0:
+                raise RuntimeError(f"Word 日报生成失败：{self._command_error(built)}")
+            artifacts = {
+                "pdfs": [str(Path(item["pdf_path"]).resolve()) for item in papers],
+                "manifest": str(manifest_path),
+                "analysis": str(analysis_path),
+                "digest": str(digest_path),
+                "report": str(report_path),
+            }
+            self._update(
+                task_id,
+                status="completed",
+                stage="completed",
+                progress=100,
+                finished_at=self._now(),
+                artifacts=artifacts,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                message="四篇论文和 Word 日报已生成",
+            )
+            self._record_task_usage(task_id)
+        except InterruptedError as exc:
+            self._update(
+                task_id,
+                success=False,
+                status="cancelled",
+                stage="cancelled",
+                finished_at=self._now(),
+                error=str(exc),
+                duration_ms=int((time.monotonic() - started) * 1000),
+                message="论文日报任务已取消，已保留中间产物",
+            )
+            self._record_task_usage(task_id)
+        except Exception as exc:
+            self._update(
+                task_id,
+                success=False,
+                status="failed",
+                stage="failed",
+                finished_at=self._now(),
+                error=str(exc),
+                duration_ms=int((time.monotonic() - started) * 1000),
+                message="论文日报任务失败，已保留可审计的中间产物",
+            )
+            self._record_task_usage(task_id)
+
+    def _record_task_usage(self, task_id: str) -> None:
+        reader = getattr(self.llm, "current_usage", None)
+        if not callable(reader):
+            return
+        usage = dict(reader() or {})
+        self._update(task_id, usage=usage)
+        if callable(self.usage_recorder):
+            task = self._task(task_id)
+            self.usage_recorder(
+                str(task.get("user_id") or "default_user"), "paper_daily",
+                input_tokens=int(usage.get("input_tokens") or 0), output_tokens=int(usage.get("output_tokens") or 0),
+                cost=float(usage.get("estimated_cost") or 0.0), metadata={"task_id": task_id, "date": task.get("date")},
+            )
+
+    @staticmethod
+    def _raise_if_cancelled(cancel_event: threading.Event) -> None:
+        if cancel_event.is_set():
+            raise InterruptedError("用户已取消论文日报任务")
+
+    @classmethod
+    def _execute_command(
+        cls,
+        command: list[str],
+        *,
+        cwd: str,
+        timeout: int,
+        cancel_event: threading.Event,
+    ) -> subprocess.CompletedProcess[str]:
+        process = subprocess.Popen(command, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        started = time.monotonic()
+        while process.poll() is None:
+            if cancel_event.wait(0.25):
+                process.terminate()
+                try:
+                    stdout, stderr = process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    stdout, stderr = process.communicate()
+                raise InterruptedError("用户已取消论文日报任务")
+            if time.monotonic() - started > timeout:
+                process.kill()
+                stdout, stderr = process.communicate()
+                return subprocess.CompletedProcess(command, 124, stdout, stderr or f"timeout after {timeout}s")
+        stdout, stderr = process.communicate()
+        return subprocess.CompletedProcess(command, int(process.returncode or 0), stdout, stderr)
+
+    def _analyze_paper(self, paper: Dict[str, Any], *, cache_root: Optional[Path] = None) -> Dict[str, Any]:
+        pdf_path = Path(str(paper.get("pdf_path") or "")).resolve()
+        sha256 = str(paper.get("sha256") or "").strip().lower()
+        cache_path = cache_root / f"{sha256}.json" if cache_root is not None and sha256 else None
+        if cache_path is not None and cache_path.is_file():
+            try:
+                cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(cached, dict) and str(cached.get("sha256") or "").lower() == sha256:
+                    cached["pdf_path"] = str(pdf_path)
+                    cached["analysis_cache_hit"] = True
+                    return cached
+            except (OSError, json.JSONDecodeError):
+                pass
+        header = b""
+        if pdf_path.is_file():
+            with pdf_path.open("rb") as handle:
+                header = handle.read(4)
+        if header != b"%PDF":
+            raise RuntimeError(f"PDF 无效：{pdf_path}")
+        page_texts, extraction = self._extract_document(pdf_path)
+        full_text = "\n\n".join(text for text in page_texts if text)
+        if not full_text:
+            raise RuntimeError(f"PDF 无法提取正文：{pdf_path.name}")
+        chunks = self._page_chunks(page_texts)
+        chunk_analyses = []
+        for chunk_index, evidence_text in enumerate(chunks, start=1):
+            prompt = f"""请分析下面的学术论文全文证据块（{chunk_index}/{len(chunks)}），并只输出一个 JSON 对象。
+不得猜测；未出现的内容写“未报告”。实验结果必须保留指标、数值、单位、基线、变化方向和页码/表格/图片位置。
+不要逐字复制受版权保护的完整摘要，只做忠实中文转述。
+
+元数据：
+{json.dumps(paper, ensure_ascii=False)}
+
+JSON 字段：
+{{
+  "one_liner":"一句话结论",
+  "overview_zh":"中文概括",
+  "abstract_zh":"摘要中文转述",
+  "innovations":["3-5项创新"],
+  "method":"方法",
+  "data_setup":"数据与实验设置",
+  "baselines":["基线"],
+  "limitations":["局限"],
+  "reproducibility":"代码、数据或复现信息",
+  "results":[{{"metric":"", "value":"", "baseline":"", "delta":"", "higher_is_better":true, "evidence_location":"p. X, Table/Figure Y", "evidence_quote":"支持数值的最短原文片段"}}]
+}}
+
+带页码的全文证据块：
+{evidence_text}
+"""
+            raw = self.llm.chat(
+                [Message(role="user", content=prompt)],
+                system_prompt="你是严谨的科研论文审阅助手。只根据提供的论文全文证据输出合法 JSON。",
+            )
+            chunk_analyses.append(self._parse_json_object(raw))
+        analysis = self._merge_chunk_analyses(paper, chunk_analyses)
+        results = analysis.get("results") if isinstance(analysis.get("results"), list) else []
+        if not results:
+            results = [{
+                "metric": "未报告",
+                "value": "未报告",
+                "baseline": "未报告",
+                "delta": "未报告",
+                "higher_is_better": True,
+                "evidence_location": "未报告",
+                "evidence_quote": "",
+            }]
+        results = self._verify_results(results, page_texts)
+        figure_path, figure_caption, figure_unavailable_reason = self._build_result_figure(pdf_path, results)
+        result = {
+            "track": TRACK_LABELS.get(str(paper.get("track") or ""), str(paper.get("track") or "未报告")),
+            "title": str(paper.get("title") or "未报告"),
+            "authors": list(paper.get("authors") or []),
+            "venue": str(paper.get("venue") or "未报告"),
+            "published": str(paper.get("published") or "未报告"),
+            "doi": str(paper.get("doi") or ""),
+            "arxiv_id": str(paper.get("arxiv_id") or ""),
+            "landing_url": str(paper.get("landing_url") or paper.get("pdf_url") or ""),
+            "pdf_path": str(pdf_path),
+            "sha256": str(paper.get("sha256") or ""),
+            "license": str(paper.get("license") or ""),
+            "provider": str(paper.get("provider") or ""),
+            "selection_score": paper.get("selection_score"),
+            "selection_reasons": list(paper.get("selection_reasons") or []),
+            "extraction": extraction,
+            "one_liner": self._text_or_missing(analysis.get("one_liner")),
+            "overview_zh": self._text_or_missing(analysis.get("overview_zh")),
+            "abstract_original": str(paper.get("abstract_original") or ""),
+            "abstract_zh": self._text_or_missing(analysis.get("abstract_zh")),
+            "innovations": self._list_or_missing(analysis.get("innovations")),
+            "method": self._text_or_missing(analysis.get("method")),
+            "data_setup": self._text_or_missing(analysis.get("data_setup")),
+            "baselines": self._list_or_missing(analysis.get("baselines")),
+            "limitations": self._list_or_missing(analysis.get("limitations")),
+            "reproducibility": self._text_or_missing(analysis.get("reproducibility")),
+            "results": results,
+            "figure_path": figure_path,
+            "figure_caption": figure_caption,
+            "figure_source": "论文已核验实验结果（具体页码与表格位置见结果表）" if figure_path else "",
+            "figure_unavailable_reason": figure_unavailable_reason,
+            "analysis_cache_hit": False,
+        }
+        if cache_path is not None:
+            self._write_json(cache_path, result)
+        return result
+
+    def _user_lock(self, user_id: str) -> threading.Lock:
+        key = self._owner_hash(user_id)
+        with self._lock:
+            return self._user_locks.setdefault(key, threading.Lock())
+
+    def _run_for_user(self, task_id: str, mailto: str) -> None:
+        task = self._task(task_id)
+        with self._user_lock(str(task.get("user_id") or "default_user")):
+            self._run(task_id, mailto)
+
+    def _extract_document(self, pdf_path: Path) -> tuple[list[str], Dict[str, Any]]:
+        reader = PdfReader(str(pdf_path))
+        page_texts: list[str] = []
+        ocr_pages: list[int] = []
+        table_count = 0
+        table_pages: list[int] = []
+        tables_by_page = self._extract_page_tables(pdf_path)
+        for page_index, page in enumerate(reader.pages):
+            text = str(page.extract_text() or "").strip()
+            if len(re.sub(r"\s+", "", text)) < 40:
+                ocr_text = self._ocr_page(pdf_path, page_index)
+                if ocr_text:
+                    text = ocr_text.strip()
+                    ocr_pages.append(page_index + 1)
+            page_tables = tables_by_page[page_index] if page_index < len(tables_by_page) else []
+            if page_tables:
+                rendered_tables = []
+                for table_index, table in enumerate(page_tables, start=1):
+                    rows = [" | ".join(str(cell or "").strip() for cell in row) for row in table if isinstance(row, list)]
+                    if rows:
+                        rendered_tables.append(f"[Table {table_index}]\n" + "\n".join(rows))
+                        table_count += 1
+                if rendered_tables:
+                    text = (text + "\n\n" + "\n\n".join(rendered_tables)).strip()
+                    table_pages.append(page_index + 1)
+            page_texts.append(text)
+        diagnostics = {
+            "engine": "PyPDF2 + pdfplumber + OCR fallback",
+            "page_count": len(page_texts),
+            "ocr_pages": ocr_pages,
+            "table_pages": table_pages,
+            "table_count": table_count,
+            "ocr_available": self._ocr_available(),
+        }
+        return page_texts, diagnostics
+
+    @staticmethod
+    def _extract_page_tables(pdf_path: Path) -> list[list[list[list[Any]]]]:
+        try:
+            import pdfplumber
+
+            with pdfplumber.open(str(pdf_path)) as document:
+                return [[table for table in (page.extract_tables() or []) if table] for page in document.pages]
+        except Exception:
+            return []
+
+    @staticmethod
+    def _ocr_available() -> bool:
+        try:
+            import pytesseract
+
+            return bool(pytesseract.get_tesseract_version())
+        except Exception:
+            return False
+
+    @staticmethod
+    def _ocr_page(pdf_path: Path, page_index: int) -> str:
+        try:
+            import fitz
+            import pytesseract
+            from PIL import Image
+
+            document = fitz.open(str(pdf_path))
+            try:
+                page = document.load_page(page_index)
+                pixmap = page.get_pixmap(matrix=fitz.Matrix(2.2, 2.2), alpha=False)
+                image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+                return str(pytesseract.image_to_string(image, lang=os.environ.get("AGI_OCR_LANG", "eng")) or "")
+            finally:
+                document.close()
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _page_chunks(page_texts: list[str], max_chars: int = 52000) -> list[str]:
+        chunks: list[str] = []
+        current: list[str] = []
+        current_chars = 0
+        for page_number, text in enumerate(page_texts, start=1):
+            block = f"\n\n--- Page {page_number} ---\n{text.strip()}"
+            if current and current_chars + len(block) > max_chars:
+                chunks.append("".join(current).strip())
+                current = []
+                current_chars = 0
+            current.append(block)
+            current_chars += len(block)
+        if current:
+            chunks.append("".join(current).strip())
+        return chunks or [""]
+
+    def _merge_chunk_analyses(self, paper: Dict[str, Any], analyses: list[Dict[str, Any]]) -> Dict[str, Any]:
+        if len(analyses) == 1:
+            return analyses[0]
+        prompt = f"""合并下面同一篇论文的分块分析，只输出一个 JSON 对象。
+去重但不丢失实验数值；保留每个 results 的 evidence_location 和 evidence_quote；不得添加分块中没有的事实。
+需要输出字段：one_liner, overview_zh, abstract_zh, innovations, method, data_setup, baselines, limitations, reproducibility, results。
+论文元数据：{json.dumps({"title": paper.get("title"), "authors": paper.get("authors")}, ensure_ascii=False)}
+分块分析：{json.dumps(analyses, ensure_ascii=False)}
+"""
+        raw = self.llm.chat(
+            [Message(role="user", content=prompt)],
+            system_prompt="你是科研证据整理器，只输出合法 JSON，不得修改或猜测实验数字。",
+        )
+        return self._parse_json_object(raw)
+
+    @staticmethod
+    def _numeric_tokens(value: Any) -> list[str]:
+        return [token.replace(",", "") for token in re.findall(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?", str(value or ""))]
+
+    @staticmethod
+    def _evidence_terms(value: Any) -> list[str]:
+        text = str(value or "").lower()
+        english = re.findall(r"[a-z][a-z0-9_-]{2,}", text)
+        chinese = re.findall(r"[\u4e00-\u9fff]{2,8}", text)
+        ignored = {"table", "figure", "result", "results", "reported", "未报告"}
+        return [term for term in dict.fromkeys(english + chinese) if term not in ignored]
+
+    @staticmethod
+    def _numeric_token_present(token: str, normalized_text: str) -> bool:
+        return bool(re.search(rf"(?<![\d.]){re.escape(token)}(?![\d.])", normalized_text))
+
+    @classmethod
+    def _verify_results(cls, results: list[Any], page_texts: list[str]) -> list[Dict[str, Any]]:
+        verified: list[Dict[str, Any]] = []
+        for raw in results:
+            item = dict(raw) if isinstance(raw, dict) else {}
+            value_tokens = cls._numeric_tokens(item.get("value"))
+            location = str(item.get("evidence_location") or "")
+            page_matches = [int(value) for value in re.findall(r"(?:p(?:age)?\.?|\u7b2c)\s*(\d+)", location, flags=re.I)]
+            requested = [page for page in page_matches if 1 <= page <= len(page_texts)]
+            candidates = requested + [page for page in range(1, len(page_texts) + 1) if page not in requested]
+            matched_page = 0
+            excerpt = ""
+            match_details = {"metric": False, "value": False, "baseline": False, "context": False}
+            metric_terms = cls._evidence_terms(item.get("metric"))
+            baseline_tokens = cls._numeric_tokens(item.get("baseline"))
+            baseline_missing = str(item.get("baseline") or "").strip() in {"", "未报告", "N/A", "n/a"}
+            quote_terms = cls._evidence_terms(item.get("evidence_quote"))[:8]
+            for page_number in candidates:
+                text = str(page_texts[page_number - 1] or "")
+                normalized = text.replace(",", "")
+                lowered = normalized.lower()
+                matched_token = next((token for token in value_tokens if token and cls._numeric_token_present(token, normalized)), "")
+                metric_match = not metric_terms or any(term in lowered for term in metric_terms)
+                baseline_match = baseline_missing or (
+                    bool(baseline_tokens) and all(cls._numeric_token_present(token, normalized) for token in baseline_tokens)
+                )
+                context_match = not quote_terms or sum(1 for term in quote_terms if term in lowered) >= min(2, len(quote_terms))
+                if not (matched_token and metric_match and baseline_match and context_match):
+                    continue
+                matched_page = page_number
+                index = normalized.find(matched_token)
+                excerpt = re.sub(r"\s+", " ", normalized[max(0, index - 90):index + len(matched_token) + 110]).strip()
+                match_details = {"metric": metric_match, "value": True, "baseline": baseline_match, "context": context_match}
+                break
+            item["evidence_verified"] = bool(matched_page and value_tokens)
+            item["evidence_page"] = matched_page or None
+            item["evidence_excerpt"] = excerpt[:260]
+            item["verification_matches"] = match_details
+            if matched_page and (not location or location == "未报告"):
+                item["evidence_location"] = f"p. {matched_page} (数值自动定位)"
+            elif not item["evidence_verified"] and str(item.get("value") or "") != "未报告":
+                item["evidence_location"] = f"未通过自动核验；模型候选位置：{location or '未报告'}"
+            verified.append(item)
+        return verified
+
+    @classmethod
+    def _number_value(cls, value: Any) -> Optional[float]:
+        tokens = cls._numeric_tokens(value)
+        try:
+            return float(tokens[0]) if tokens else None
+        except ValueError:
+            return None
+
+    @classmethod
+    def _build_result_figure(cls, pdf_path: Path, results: list[Dict[str, Any]]) -> tuple[str, str, str]:
+        chart_rows = []
+        for result in results:
+            if not bool(result.get("evidence_verified")):
+                continue
+            value = cls._number_value(result.get("value"))
+            baseline = cls._number_value(result.get("baseline"))
+            if value is not None and baseline is not None:
+                chart_rows.append((str(result.get("metric") or "指标")[:28], baseline, value))
+        if not chart_rows:
+            return "", "", "没有同时包含本文值与基线值且未通过联合证据核验（指标、数值、基线和上下文）的结果，未生成可能误导的图表。"
+        try:
+            import matplotlib
+
+            # Paper jobs run in a worker thread.  On macOS the default GUI
+            # backend tries to create an NSWindow and aborts the whole process.
+            matplotlib.use("Agg", force=True)
+            import matplotlib.pyplot as plt
+            from matplotlib import font_manager
+
+            for font_path in (
+                "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+            ):
+                if Path(font_path).is_file():
+                    font_manager.fontManager.addfont(font_path)
+                    matplotlib.rcParams["font.family"] = font_manager.FontProperties(fname=font_path).get_name()
+                    break
+            matplotlib.rcParams["axes.unicode_minus"] = False
+
+            figure_dir = pdf_path.parent.parent / "figures"
+            figure_dir.mkdir(parents=True, exist_ok=True)
+            target = figure_dir / f"{pdf_path.stem[:48]}-verified-results.png"
+            labels = [row[0] for row in chart_rows[:5]]
+            baselines = [row[1] for row in chart_rows[:5]]
+            values = [row[2] for row in chart_rows[:5]]
+            positions = list(range(len(labels)))
+            width = 0.36
+            fig, axis = plt.subplots(figsize=(8.2, max(3.2, len(labels) * 0.7 + 1.5)))
+            axis.barh([pos - width / 2 for pos in positions], baselines, height=width, label="Baseline", color="#94A3B8")
+            axis.barh([pos + width / 2 for pos in positions], values, height=width, label="Paper", color="#0F766E")
+            axis.set_yticks(positions, labels=labels)
+            axis.set_title("Verified experimental results (redrawn)")
+            axis.grid(axis="x", alpha=0.2)
+            axis.legend()
+            fig.tight_layout()
+            fig.savefig(target, dpi=180, bbox_inches="tight")
+            plt.close(fig)
+            return str(target.resolve()), "基于论文中已自动核验数值重绘的结果对比图（非原文图片）", ""
+        except Exception as exc:
+            return "", "", f"图表重绘失败：{type(exc).__name__}；实验数值仍保留在结果表中。"
+
+    def _require_enabled(self, user_id: str) -> None:
+        installed = self.skillhub.installed(user_id=user_id).get("skills") or []
+        match = next((item for item in installed if item.get("id") == SKILL_ID), None)
+        if not match:
+            raise ValueError("请先在 Skill 广场安装论文前沿日报")
+        if not bool(match.get("enabled", True)):
+            raise ValueError("论文前沿日报已停用，请先启用")
+
+    def _catalog_dir(self) -> Path:
+        manifest = self.skillhub.marketplace.get(SKILL_ID)
+        path = Path(str(getattr(manifest, "catalog_path", "") or "")).resolve()
+        if not path.is_dir() or self.app_root not in path.parents:
+            raise RuntimeError("论文日报可信脚本目录无效")
+        return path
+
+    def _run_dir(self, user_id: str, run_date: str) -> Path:
+        return self._user_root(user_id) / run_date
+
+    def _user_root(self, user_id: str) -> Path:
+        return self.output_root / f"user-{self._owner_hash(user_id)}"
+
+    def _task_run_dir(self, user_id: str, run_date: str, task_id: str) -> Path:
+        return self._user_root(user_id) / "tasks" / task_id / run_date
+
+    @staticmethod
+    def _valid_pdf(path: Path) -> bool:
+        try:
+            if not path.is_file() or path.stat().st_size < 5:
+                return False
+            with path.open("rb") as handle:
+                return handle.read(4) == b"%PDF"
+        except OSError:
+            return False
+
+    @staticmethod
+    def _sha256_file(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def _completed_task_is_reusable(self, task: Dict[str, Any]) -> bool:
+        artifacts = task.get("artifacts") if isinstance(task.get("artifacts"), dict) else {}
+        pdfs = [Path(str(value or "")).expanduser().resolve() for value in artifacts.get("pdfs") or []]
+        if len(pdfs) != 4 or len({str(path) for path in pdfs}) != 4 or not all(self._valid_pdf(path) for path in pdfs):
+            return False
+        for key in ("manifest", "digest", "report"):
+            path = Path(str(artifacts.get(key) or "")).expanduser().resolve()
+            if not path.is_file() or path.stat().st_size <= 0:
+                return False
+        try:
+            manifest = json.loads(Path(str(artifacts["manifest"])).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, KeyError):
+            return False
+        papers = list(manifest.get("papers") or [])
+        manifest_paths = {Path(str(paper.get("pdf_path") or "")).expanduser().resolve() for paper in papers}
+        if manifest_paths != set(pdfs):
+            return False
+        for paper in papers:
+            path = Path(str(paper.get("pdf_path") or "")).expanduser().resolve()
+            recorded_sha256 = str(paper.get("sha256") or "").strip().lower()
+            if recorded_sha256 and self._sha256_file(path) != recorded_sha256:
+                return False
+        counts = {
+            track: sum(1 for paper in papers if str(paper.get("track") or "") == track)
+            for track in TRACK_LABELS
+        }
+        return bool(manifest.get("complete")) and len(papers) == 4 and all(counts[track] == 2 for track in TRACK_LABELS)
+
+    @staticmethod
+    def _cleanup_unreferenced_pdfs(task: Dict[str, Any]) -> int:
+        artifacts = task.get("artifacts") if isinstance(task.get("artifacts"), dict) else {}
+        keep = {Path(str(value or "")).expanduser().resolve() for value in artifacts.get("pdfs") or []}
+        run_dir = Path(str(task.get("run_dir") or "")).expanduser().resolve()
+        removed = 0
+        for track in TRACK_LABELS:
+            track_dir = run_dir / track
+            if not track_dir.is_dir():
+                continue
+            for path in track_dir.glob("*.pdf"):
+                if path.resolve() in keep:
+                    continue
+                try:
+                    path.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        return removed
+
+    def _load_schedules(self) -> Dict[str, Dict[str, Any]]:
+        try:
+            value = json.loads(self._schedule_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(value, dict):
+            return {}
+        return {str(key): dict(item) for key, item in value.items() if isinstance(item, dict)}
+
+    def _load_tasks(self) -> Dict[str, Dict[str, Any]]:
+        try:
+            value = json.loads(self._tasks_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(value, dict):
+            return {}
+        return {str(key): dict(item) for key, item in value.items() if isinstance(item, dict)}
+
+    def _recover_incomplete_tasks(self) -> None:
+        recover = []
+        with self._lock:
+            for task_id, task in self._tasks.items():
+                if task.get("status") not in {"queued", "running", "cancel_requested"}:
+                    continue
+                now = self._now()
+                task.update({
+                    "status": "queued", "stage": "recovered", "updated_at": now,
+                    "stage_started_at": now, "error": "",
+                })
+                task.setdefault("trace", []).append({"stage": "recovered", "at": now, "message": "应用重启后已恢复任务，将从可幂等的检索阶段重跑"})
+                self._cancel_events[task_id] = threading.Event()
+                recover.append(task_id)
+            if recover:
+                self._persist_tasks_locked()
+        for task_id in recover:
+            self._executor.submit(self._run_for_user, task_id, "")
+
+    def _cleanup_expired_tasks(self, now: Optional[datetime] = None) -> int:
+        current = now or datetime.now(ZoneInfo("Asia/Shanghai"))
+        cutoff = (current.date() - timedelta(days=self.retention_days)).isoformat()
+        removed = 0
+        with self._lock:
+            for task in self._tasks.values():
+                if task.get("status") not in {"completed", "failed", "cancelled", "interrupted", "superseded"}:
+                    continue
+                task_date = str(task.get("date") or "")
+                if not DATE_RE.match(task_date) or task_date >= cutoff:
+                    continue
+                run_dir = Path(str(task.get("run_dir") or "")).expanduser().resolve()
+                user_root = self._user_root(str(task.get("user_id") or "default_user")).resolve()
+                if run_dir.is_relative_to(user_root) and run_dir.is_dir():
+                    shutil.rmtree(run_dir, ignore_errors=True)
+                now_text = self._now()
+                task.update({
+                    "success": False,
+                    "status": "expired",
+                    "stage": "expired",
+                    "updated_at": now_text,
+                    "artifacts": {},
+                    "error": f"产物已按 {self.retention_days} 天保留策略清理",
+                })
+                task.setdefault("trace", []).append({
+                    "stage": "expired", "at": now_text,
+                    "message": f"任务产物已按 {self.retention_days} 天保留策略清理",
+                })
+                removed += 1
+            if removed:
+                self._persist_tasks_locked()
+        return removed
+
+    def _persist_tasks_locked(self) -> None:
+        self._write_json(self._tasks_path, self._tasks)
+
+    def _persist_schedules_locked(self) -> None:
+        self._write_json(self._schedule_path, self._schedules)
+
+    @staticmethod
+    def _public_schedule(item: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "ok": True,
+            "success": True,
+            "skill_id": SKILL_ID,
+            **{key: value for key, value in dict(item).items() if key not in {"user_id", "mailto"}},
+        }
+
+    @staticmethod
+    def _owner_hash(user_id: str) -> str:
+        return hashlib.sha256(str(user_id or "default_user").encode("utf-8")).hexdigest()[:12]
+
+    def _task(self, task_id: str) -> Dict[str, Any]:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                raise KeyError("论文日报任务不存在")
+            return dict(task)
+
+    def _owns(self, task: Dict[str, Any], user_id: str) -> bool:
+        owner = str(user_id or "default_user")
+        return str(task.get("user_id") or "") == owner or str(task.get("owner_hash") or "") == self._owner_hash(owner)
+
+    def _update(self, task_id: str, message: str = "", **values: Any) -> None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return
+            now = self._now()
+            previous_stage = str(task.get("stage") or "")
+            next_stage = str(values.get("stage") or previous_stage)
+            if previous_stage and next_stage != previous_stage:
+                try:
+                    previous_at = datetime.fromisoformat(
+                        str(task.get("stage_started_at") or task.get("updated_at") or task.get("created_at") or now)
+                    )
+                    current_at = datetime.fromisoformat(now)
+                    elapsed_ms = max(0, int((current_at - previous_at).total_seconds() * 1000))
+                    timings = task.setdefault("stage_timings_ms", {})
+                    timings[previous_stage] = int(timings.get(previous_stage) or 0) + elapsed_ms
+                except (TypeError, ValueError):
+                    pass
+                values["stage_started_at"] = now
+            task.update(values)
+            task["updated_at"] = now
+            if message:
+                task.setdefault("trace", []).append({"stage": task.get("stage"), "at": task["updated_at"], "message": message})
+            snapshot = dict(task)
+            self._persist_tasks_locked()
+        run_dir = Path(str(snapshot.get("run_dir") or ""))
+        if run_dir:
+            try:
+                run_dir.mkdir(parents=True, exist_ok=True)
+                self._write_json(run_dir / "run.json", self._public(snapshot))
+            except OSError:
+                pass
+
+    @staticmethod
+    def _public(task: Dict[str, Any]) -> Dict[str, Any]:
+        return {key: value for key, value in dict(task).items() if key not in {"user_id", "owner_hash", "mailto"}}
+
+    def shutdown(self) -> None:
+        self._stop_event.set()
+        with self._lock:
+            for task_id, task in self._tasks.items():
+                if task.get("status") in {"queued", "running", "cancel_requested"}:
+                    self._cancel_events.setdefault(task_id, threading.Event()).set()
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+    @staticmethod
+    def _bounded_full_text(text: str, max_chars: int = 70000) -> str:
+        if len(text) <= max_chars:
+            return text
+        head = int(max_chars * 0.6)
+        tail = max_chars - head
+        return text[:head] + "\n\n[中间正文因模型上下文上限省略，但已完成全文文本提取]\n\n" + text[-tail:]
+
+    @staticmethod
+    def _parse_json_object(raw: str) -> Dict[str, Any]:
+        text = str(raw or "").strip()
+        if text.startswith("```json"):
+            text = text[7:].strip()
+        elif text.startswith("```"):
+            text = text[3:].strip()
+        if text.endswith("```"):
+            text = text[:-3].strip()
+        try:
+            value = json.loads(text)
+        except json.JSONDecodeError as exc:
+            match = re.search(r"\{.*\}", text, re.S)
+            if not match:
+                raise RuntimeError("模型未返回可解析的论文分析 JSON") from exc
+            value = json.loads(match.group(0))
+        if not isinstance(value, dict):
+            raise RuntimeError("论文分析结果不是 JSON 对象")
+        return value
+
+    @staticmethod
+    def _write_json(path: Path, payload: Dict[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(path.suffix + ".tmp")
+        temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temp, path)
+
+    @staticmethod
+    def _text_or_missing(value: Any) -> str:
+        text = str(value or "").strip()
+        return text or "未报告"
+
+    @classmethod
+    def _list_or_missing(cls, value: Any) -> list[str]:
+        items = [str(item).strip() for item in value] if isinstance(value, list) else []
+        return [item for item in items if item] or ["未报告"]
+
+    @staticmethod
+    def _validate_date(value: str) -> str:
+        selected = str(value or "").strip() or datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+        if not DATE_RE.fullmatch(selected):
+            raise ValueError("date 必须是 YYYY-MM-DD")
+        try:
+            date.fromisoformat(selected)
+        except ValueError as exc:
+            raise ValueError("date 不是有效日期") from exc
+        return selected
+
+    @staticmethod
+    def _validate_mailto(value: str) -> str:
+        contact = str(value or "").strip()
+        if contact and not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,190}", contact):
+            raise ValueError("mailto 不是有效邮箱")
+        return contact
+
+    @staticmethod
+    def _validate_clock(value: str) -> str:
+        clock = str(value or "08:00").strip()
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", clock):
+            raise ValueError("time_local 必须是 HH:MM（24 小时制）")
+        return clock
+
+    @staticmethod
+    def _validate_timezone(value: str) -> str:
+        zone = str(value or "Asia/Shanghai").strip()
+        try:
+            ZoneInfo(zone)
+        except Exception as exc:
+            raise ValueError("timezone 不是有效的 IANA 时区") from exc
+        return zone
+
+    @staticmethod
+    def _command_error(result: subprocess.CompletedProcess[str]) -> str:
+        return str(result.stderr or result.stdout or "").strip()[-800:]
+
+    @staticmethod
+    def _now() -> str:
+        return datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")

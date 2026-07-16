@@ -1,0 +1,4 @@
+interface:
+  display_name: "结构化文献综述"
+  short_description: "构建可追溯的检索协议、证据矩阵、争议分析、研究脉络与研究空白"
+  default_prompt: "Use $literature-review to build a traceable evidence matrix and identify research gaps."

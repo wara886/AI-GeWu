@@ -461,7 +461,13 @@ def contains_any_group(text: str, groups: List[List[str]]) -> bool:
 
 
 def result_text(payload: dict) -> str:
-    parts = [str(payload.get("answer") or "")]
+    # Retrieve-only evaluation must inspect the same parent/neighbor-expanded
+    # context that answer generation consumes. Source-card chunks alone can
+    # end mid-token at a chunk boundary and create false negatives.
+    parts = [
+        str(payload.get("answer") or ""),
+        str(payload.get("context") or ""),
+    ]
     for row in payload.get("results") or []:
         parts.extend(str(row.get(field) or "") for field in ("content", "title", "source_path", "source_url", "domain"))
     return "\n".join(parts)

@@ -1,0 +1,4 @@
+interface:
+  display_name: "科研图表与论文排版"
+  short_description: "为科研论文设计期刊级图表、多面板布局、可访问配色与完整图注规范"
+  default_prompt: "Use $scientific-visualization to design a publication-ready figure plan for these results."

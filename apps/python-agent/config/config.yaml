@@ -65,7 +65,7 @@ rag:
   generation_fallback_max_chars: 2400
   answer_gate:
     enabled: true
-    top_k: 5
+    top_k: 8
     confidence_threshold: 0.22
     min_term_coverage: 0.12
     metadata_min: 3.0
@@ -92,10 +92,11 @@ rag:
     weight: 4.0
     max_chunks: 12
   metadata_boost:
-    enabled: true
+    enabled: false
     weight: 0.75
   rerank_enabled: true
   reranker_provider: local
+  reranker_model_id: BAAI/bge-reranker-v2-m3
   reranker_model_path: ""
   reranker_device: auto
   reranker_batch_size: 4
@@ -103,12 +104,13 @@ rag:
   reranker_max_length: 512
   reranker_input_mode: raw
   reranker_input_neighbor_window: 0
+  reranker_query_mode: original
   reranker_final_score_mode: rerank_candidate_group_z
   reranker_candidate_score_weight: 0.1
-  reranker_group_score_mode: doc
+  reranker_group_score_mode: source
   reranker_group_score_weight: 1.1
   reranker_group_score_top_n: 2
-  reranker_metadata_score_weight: 0.8
+  reranker_metadata_score_weight: 0.5
   rag_milvus_dim: 1024
 
 memory:
@@ -118,8 +120,13 @@ memory:
   conversation_summary:
     enabled: true
     trigger_messages: 12
+    trigger_tokens: 3200
     keep_recent_messages: 6
     max_chars: 900
+
+observability:
+  llm_input_cost_per_million: 0.0
+  llm_output_cost_per_million: 0.0
 
 harness:
   max_retries: 3

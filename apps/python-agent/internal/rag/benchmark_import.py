@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
+from internal.rag.chunk_metadata import logical_source_id
+
 
 def iter_jsonl(path: str | Path) -> Iterable[Dict]:
     with Path(path).open("r", encoding="utf-8") as handle:
@@ -109,7 +111,16 @@ def import_benchmark_chunks(
 
         doc_hash = str(chunk.get("doc_id") or chunk.get("content_sha256") or "benchmark")
         chunk_idx = benchmark_chunk_index(chunk)
-        metadata_json = json.dumps(chunk.get("metadata") or {}, ensure_ascii=False)
+        metadata = dict(chunk.get("metadata") or {})
+        metadata.setdefault("section_title_path", chunk.get("section_title_path") or ([chunk.get("title")] if chunk.get("title") else []))
+        metadata.setdefault("section_heading", chunk.get("section_heading") or chunk.get("title") or "")
+        metadata["logical_source_id"] = logical_source_id(
+            doc_id=str(chunk.get("doc_id") or ""),
+            source_path=str(chunk.get("source_path") or ""),
+            source_url=str(chunk.get("source_url") or ""),
+            repo_url=str(chunk.get("repo_url") or ""),
+        )
+        metadata_json = json.dumps(metadata, ensure_ascii=False)
         embedding_json = json.dumps(embedding, ensure_ascii=False)
 
         pg_id = inf.save_rag_chunk(
@@ -144,6 +155,7 @@ def import_benchmark_chunks(
             source_url=str(chunk.get("source_url") or ""),
             language=str(chunk.get("language") or ""),
             domain=str(chunk.get("domain") or ""),
+            metadata=metadata,
         )
 
         if (

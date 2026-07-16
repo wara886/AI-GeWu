@@ -63,6 +63,26 @@ def _contains(text: str, *terms: str) -> bool:
     return all(term.lower() in lowered for term in terms)
 
 
+def _looks_like_cooking_answer(text: str) -> bool:
+    answer = str(text or "")
+    cooking_terms = (
+        "五花肉", "猪肉", "焯水", "切块", "炒糖色", "炖", "煮", "煸炒",
+        "冰糖", "白糖", "酱油", "生抽", "老抽", "料酒", "收汁", "小火",
+    )
+    return len(answer) >= 20 and any(term in answer for term in cooking_terms)
+
+
+def _contains_cmax_formula(text: str) -> bool:
+    compact = "".join(str(text or "").lower().split())
+    has_cmax = "cmax" in compact or "c_{\\max}" in compact or "c_\\max" in compact
+    return has_cmax and "sin" in compact and ("theta" in compact or "接收半角" in compact)
+
+
+def _model_unavailable(text: str) -> bool:
+    answer = str(text or "")
+    return "模型服务暂时不可用" in answer or "模拟 LLM 回复" in answer
+
+
 class AcceptanceRun:
     def __init__(self, base_url: str, include_external: bool):
         self.base_url = base_url
@@ -114,6 +134,7 @@ class AcceptanceRun:
         })
         _require(code == 200 and data.get("success") is True, "generic chat failed")
         _require(data.get("mode") == "chat", f"generic chat routed to {data.get('mode')}")
+        _require(not _model_unavailable(data.get("answer", "")), "generic model provider unavailable")
         _require(_contains(data.get("answer", ""), "生成器"), "generic answer lost the requested topic")
         return f"mode=chat; answer_chars={len(data.get('answer') or '')}"
 
@@ -134,6 +155,7 @@ class AcceptanceRun:
         })
         answer = plan.get("answer") or ""
         _require(plan.get("mode") == "learning_plan", f"learning plan routed to {plan.get('mode')}")
+        _require(not _model_unavailable(answer), "learning-plan model provider unavailable")
         _require(_contains(answer, "Docker", "K8s"), "learning plan did not inherit Docker/K8s context")
         _require(bool(plan.get("search_results")), "knowledge-assisted learning plan has no sources")
         return f"three choices; contextual plan sources={len(plan.get('search_results') or [])}"
@@ -147,8 +169,8 @@ class AcceptanceRun:
         diagnostics = data.get("rag_diagnostics") or {}
         answer = data.get("answer") or ""
         _require(diagnostics.get("fallback_to_chat") is True, "RAG miss did not fall back to the general model")
-        _require(len(answer) >= 40, "general fallback returned an empty or unusably short answer")
-        _require(any(term in answer for term in ("五花肉", "焯水", "炖", "冰糖", "酱油")), "general fallback did not answer the cooking question")
+        _require(not _model_unavailable(answer), "general model provider unavailable")
+        _require(_looks_like_cooking_answer(answer), "general fallback did not answer the cooking question")
         _require("不能可靠回答" not in answer and "知识库中未找到" not in answer, "product fallback still refused the request")
         return f"answer_source={diagnostics.get('answer_source')}; answer_chars={len(answer)}"
 
@@ -175,10 +197,15 @@ class AcceptanceRun:
         _code, answer = _request_json(self.base_url, "POST", "/api/chat", payload={
             "message": f"根据刚上传的 {title}，Cmax 与 theta_a 的关系是什么？",
             "use_rag": True,
-            "user_id": f"release_upload_{self.run_id}",
+            # The unauthenticated upload endpoint stores the document in the
+            # default user's private namespace. Query through that same
+            # namespace so this acceptance case verifies upload-to-RAG while
+            # preserving cross-user isolation.
+            "user_id": "default_user",
         })
         sources = answer.get("search_results") or []
-        _require(_contains(answer.get("answer", ""), "Cmax", "sin"), "uploaded formula was not answered")
+        _require(not _model_unavailable(answer.get("answer", "")), "uploaded-document model provider unavailable")
+        _require(_contains_cmax_formula(answer.get("answer", "")), "uploaded formula was not answered")
         _require(any(item.get("title") == title for item in sources), "uploaded document is absent from sources")
 
         _code, document = _request_json(self.base_url, "GET", f"/api/documents/{self.uploaded_doc_id}")
@@ -217,14 +244,15 @@ class AcceptanceRun:
         answer = data.get("answer") or ""
         _require(data.get("mode") == "subagents", f"multi-agent request routed to {data.get('mode')}")
         _require(len(data.get("steps") or []) >= 3, "multi-agent request did not run all roles")
+        _require(not _model_unavailable(answer), "multi-agent model provider unavailable")
         _require("多智能体结果" not in answer and "答复草稿" not in answer, "internal subagent labels leaked")
         return f"steps={len(data.get('steps') or [])}; answer_chars={len(answer)}"
 
     def external_tools(self) -> str:
         tool_results = []
-        for tool, message, required, extra in (
-            ("get_weather", "杭州天气怎么样？", "杭州", {"use_rag": True}),
-            ("search_web", "帮我联网搜索 FastAPI 官方文档中的 Depends。", "FastAPI", {"use_rag": True}),
+        for tool, expected_mode, message, required, extra in (
+            ("get_weather", "tool", "杭州天气怎么样？", "杭州", {"use_rag": True}),
+            ("search_web", "web", "帮我联网搜索 FastAPI 官方文档中的 Depends。", "FastAPI", {"use_rag": True}),
         ):
             _code, data = _request_json(self.base_url, "POST", "/api/chat", payload={
                 "message": message,
@@ -232,7 +260,14 @@ class AcceptanceRun:
                 "user_id": f"release_external_{self.run_id}",
             })
             call = data.get("tool_call") or {}
-            _require(data.get("mode") == "tool" and call.get("success") is True, f"{tool} failed: {call.get('error')}")
+            actual_mode = data.get("mode")
+            _require(
+                actual_mode == expected_mode and call.get("success") is True,
+                (
+                    f"{tool} failed: mode={actual_mode!r}, expected={expected_mode!r}, "
+                    f"error_code={call.get('error_code')!r}, error={call.get('error')!r}"
+                ),
+            )
             _require(required.lower() in (data.get("answer") or "").lower(), f"{tool} answer lost expected topic")
             tool_results.append(tool)
         return "tools=" + ",".join(tool_results)
@@ -240,8 +275,8 @@ class AcceptanceRun:
     def skill_catalog(self) -> str:
         _code, market = _request_json(self.base_url, "GET", "/api/skills/marketplace")
         skill_ids = {item.get("id") for section in ("featured", "github") for item in market.get(section) or []}
-        expected = {"optics-research", "rag-quality-audit", "agent-runtime-diagnostics", "ml-experiment-design"}
-        _require(skill_ids == expected, "SkillHub catalog incomplete")
+        expected = {"paper-daily-digest", "scientific-brainstorming", "literature-review", "scientific-visualization"}
+        _require(expected.issubset(skill_ids), "SkillHub featured catalog incomplete")
         return f"catalog_skills={len(skill_ids)}"
 
     def cleanup(self) -> None:

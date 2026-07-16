@@ -1,0 +1,518 @@
+import importlib.util
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+APP_ROOT = Path(__file__).resolve().parents[1]
+if str(APP_ROOT) not in sys.path:
+    sys.path.insert(0, str(APP_ROOT))
+
+from internal.skills.paper_daily import PaperDailyDigestRunner
+from internal.skills.skillhub import SkillHubService
+
+
+FETCH_SCRIPT = APP_ROOT / "internal" / "skills" / "catalog" / "paper-daily-digest" / "scripts" / "fetch_papers.py"
+
+
+def load_fetch_module():
+    spec = importlib.util.spec_from_file_location("paper_daily_fetch_dedup_test", FETCH_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def write_pdf(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"%PDF" + content)
+
+
+def paper(track: str, index: int, path: Path) -> dict:
+    return {
+        "track": track,
+        "title": f"{track} paper {index}",
+        "doi": f"10.1000/{track}.{index}",
+        "arxiv_id": "",
+        "landing_url": f"https://example.org/{track}/{index}",
+        "pdf_url": f"https://example.org/{track}/{index}.pdf",
+        "pdf_path": str(path.resolve()),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
+class PaperDailyDedupTests(unittest.TestCase):
+    def test_scanned_page_uses_ocr_and_preserves_table_structure(self):
+        runner = object.__new__(PaperDailyDigestRunner)
+        empty_page = MagicMock()
+        empty_page.extract_text.return_value = ""
+        fake_reader = MagicMock(pages=[empty_page])
+        with patch("internal.skills.paper_daily.PdfReader", return_value=fake_reader), patch.object(
+            runner, "_ocr_page", return_value="OCR recovered acceptance angle 30 degrees"
+        ), patch.object(
+            runner, "_extract_page_tables", return_value=[[[['Metric', 'Value'], ['Efficiency', '91%']]]]
+        ):
+            pages, diagnostics = runner._extract_document(Path("scanned.pdf"))
+
+        self.assertIn("OCR recovered", pages[0])
+        self.assertIn("[Table 1]", pages[0])
+        self.assertIn("Efficiency | 91%", pages[0])
+        self.assertEqual(diagnostics["ocr_pages"], [1])
+        self.assertEqual(diagnostics["table_count"], 1)
+
+    def test_result_verification_requires_metric_value_and_baseline_context(self):
+        result = [{
+            "metric": "Accuracy", "value": "91%", "baseline": "88%",
+            "evidence_location": "p. 1, Table 2", "evidence_quote": "Accuracy 91% versus baseline 88%",
+        }]
+        pages = [
+            "We enrolled 91 participants and used 88 examples for calibration.",
+            "Table 2. Accuracy 91% versus baseline 88% on the held-out benchmark.",
+        ]
+
+        verified = PaperDailyDigestRunner._verify_results(result, pages)
+
+        self.assertTrue(verified[0]["evidence_verified"])
+        self.assertEqual(verified[0]["evidence_page"], 2)
+        self.assertEqual(verified[0]["verification_matches"]["metric"], True)
+        self.assertEqual(verified[0]["verification_matches"]["baseline"], True)
+
+    def test_figure_pipeline_explains_why_no_chart_is_generated(self):
+        path, caption, reason = PaperDailyDigestRunner._build_result_figure(
+            Path("paper.pdf"),
+            [{"metric": "Accuracy", "value": "91%", "baseline": "88%", "evidence_verified": False}],
+        )
+
+        self.assertEqual(path, "")
+        self.assertEqual(caption, "")
+        self.assertIn("未通过联合证据核验", reason)
+
+    def test_runner_has_cross_user_workers_and_reuses_content_analysis_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(), skillhub=skillhub, app_root=str(APP_ROOT),
+                output_root=str(root / "papers"), enable_scheduler=False,
+            )
+            self.assertGreaterEqual(runner._executor._max_workers, 2)
+            self.assertIsNot(runner._user_lock("alice"), runner._user_lock("bob"))
+
+            pdf = root / "paper.pdf"
+            content = b"%PDF-cached-analysis"
+            pdf.write_bytes(content)
+            sha = hashlib.sha256(content).hexdigest()
+            cache_root = root / "cache"
+            cache_root.mkdir()
+            cached = {
+                "title": "Cached paper", "overview_zh": "cached", "results": [],
+                "pdf_path": "/old/path.pdf", "sha256": sha,
+            }
+            (cache_root / f"{sha}.json").write_text(json.dumps(cached), encoding="utf-8")
+
+            result = runner._analyze_paper({"pdf_path": str(pdf), "sha256": sha}, cache_root=cache_root)
+
+            self.assertTrue(result["analysis_cache_hit"])
+            self.assertEqual(result["pdf_path"], str(pdf.resolve()))
+            runner.llm.chat.assert_not_called()
+            runner.shutdown()
+
+    def test_retention_expires_old_terminal_task_and_removes_only_its_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(), skillhub=skillhub, app_root=str(APP_ROOT),
+                output_root=str(root / "papers"), enable_scheduler=False,
+            )
+            old_dir = runner._task_run_dir("alice", "2026-05-01", "old")
+            old_dir.mkdir(parents=True)
+            (old_dir / "digest.docx").write_bytes(b"old")
+            runner._tasks["old"] = {
+                "task_id": "old", "user_id": "alice", "owner_hash": runner._owner_hash("alice"),
+                "date": "2026-05-01", "status": "completed", "run_dir": str(old_dir),
+                "artifacts": {"report": str(old_dir / "digest.docx")},
+            }
+
+            removed = runner._cleanup_expired_tasks(datetime.fromisoformat("2026-07-14T08:00:00+08:00"))
+
+            self.assertEqual(removed, 1)
+            self.assertFalse(old_dir.exists())
+            self.assertEqual(runner._tasks["old"]["status"], "expired")
+            self.assertEqual(runner._tasks["old"]["artifacts"], {})
+            runner.shutdown()
+
+    def test_invalid_completed_task_is_superseded_and_replacement_uses_immutable_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            skillhub.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(),
+                skillhub=skillhub,
+                app_root=str(APP_ROOT),
+                output_root=str(root / "papers"),
+                enable_scheduler=False,
+            )
+            stale_dir = runner._run_dir("alice", "2026-07-14")
+            runner._tasks["stale"] = {
+                "task_id": "stale",
+                "user_id": "alice",
+                "owner_hash": runner._owner_hash("alice"),
+                "date": "2026-07-14",
+                "status": "completed",
+                "created_at": "2026-07-14T08:00:00+08:00",
+                "run_dir": str(stale_dir),
+                "artifacts": {"report": str(stale_dir / "missing.docx")},
+            }
+            runner._executor.submit = MagicMock()
+
+            result = runner.start(user_id="alice", run_date="2026-07-14", per_track=2)
+
+            self.assertEqual(runner._tasks["stale"]["status"], "superseded")
+            self.assertEqual(runner._tasks["stale"]["superseded_by"], result["task_id"])
+            self.assertNotEqual(result["run_dir"], str(stale_dir))
+            self.assertIn(result["task_id"], Path(result["run_dir"]).parts)
+            self.assertEqual(Path(result["run_dir"]).name, "2026-07-14")
+            runner.shutdown()
+
+    def test_completed_same_day_task_is_reused_and_stale_pdf_is_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            skillhub.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(),
+                skillhub=skillhub,
+                app_root=str(APP_ROOT),
+                output_root=str(root / "papers"),
+                enable_scheduler=False,
+            )
+            run_dir = runner._run_dir("alice", "2026-07-14")
+            papers = []
+            for track in ("non-imaging-optics", "ai-agent"):
+                for index in (1, 2):
+                    path = run_dir / track / f"{index:02d}.pdf"
+                    write_pdf(path, f"-{track}-{index}".encode())
+                    papers.append(paper(track, index, path))
+            stale = run_dir / "ai-agent" / "99-stale.pdf"
+            write_pdf(stale, b"-stale")
+            manifest = run_dir / "manifest.json"
+            digest = run_dir / "digest.json"
+            report = run_dir / "digest.docx"
+            manifest.write_text(json.dumps({"complete": True, "papers": papers}), encoding="utf-8")
+            digest.write_text("{}", encoding="utf-8")
+            report.write_bytes(b"docx")
+            runner._tasks["existing"] = {
+                "task_id": "existing",
+                "user_id": "alice",
+                "owner_hash": runner._owner_hash("alice"),
+                "date": "2026-07-14",
+                "status": "completed",
+                "created_at": "2026-07-14T08:00:00+08:00",
+                "run_dir": str(run_dir),
+                "artifacts": {
+                    "pdfs": [item["pdf_path"] for item in papers],
+                    "manifest": str(manifest),
+                    "digest": str(digest),
+                    "report": str(report),
+                },
+            }
+            runner._executor.submit = MagicMock()
+
+            result = runner.start(user_id="alice", run_date="2026-07-14", per_track=2)
+
+            self.assertEqual(result["task_id"], "existing")
+            self.assertTrue(result["reused_existing"])
+            self.assertFalse(stale.exists())
+            runner._executor.submit.assert_not_called()
+            runner.shutdown()
+
+    def test_history_state_matches_doi_arxiv_title_url_and_sha(self):
+        module = load_fetch_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            previous = root / "2026-07-13"
+            previous.mkdir(parents=True)
+            previous_paper = {
+                "title": "A Frontier Agent Paper",
+                "doi": "https://doi.org/10.1000/Agent.1",
+                "arxiv_id": "2607.12345v2",
+                "landing_url": "https://example.org/paper",
+                "pdf_url": "https://example.org/paper.pdf",
+                "sha256": "ABCDEF",
+            }
+            (previous / "manifest.json").write_text(
+                json.dumps({"papers": [previous_paper]}), encoding="utf-8"
+            )
+
+            keys, hashes, count = module.load_history_state(root, root / "2026-07-14")
+
+            self.assertEqual(count, 1)
+            self.assertIn("doi:10.1000/agent.1", keys)
+            self.assertIn("arxiv:2607.12345", keys)
+            self.assertIn("title:afrontieragentpaper", keys)
+            self.assertIn("url:https://example.org/paper.pdf", keys)
+            self.assertIn("abcdef", hashes)
+
+    def test_identity_normalizes_tracking_urls_and_links_preprint_title(self):
+        module = load_fetch_module()
+        journal = {
+            "title": "Reliable Tool Use for Language Model Agents",
+            "landing_url": "https://EXAMPLE.org/paper/?utm_source=feed&b=2&a=1#results",
+        }
+        preprint = {
+            "title": "Reliable Tool-Use for Language Model Agents (Preprint)",
+            "landing_url": "https://example.org/paper?a=1&b=2",
+        }
+
+        journal_keys = module.paper_identity_keys(journal)
+
+        self.assertIn("url:https://example.org/paper?a=1&b=2", journal_keys)
+        self.assertTrue(module.identity_overlaps(preprint, journal_keys))
+
+    def test_downloaded_pdf_uses_content_addressed_filename(self):
+        module = load_fetch_module()
+        today = module.date.today().isoformat()
+        candidate = {
+            "title": "Reliable LLM Agent Tool Use Planning",
+            "authors": ["Test Author"],
+            "published": today,
+            "venue": "Test Conference",
+            "doi": "10.1000/content-addressed",
+            "arxiv_id": "",
+            "provider_id": "content-addressed",
+            "provider": "OpenAlex",
+            "landing_url": "https://example.org/content-addressed",
+            "pdf_url": "https://example.org/content-addressed.pdf",
+            "license": "cc-by",
+            "abstract_original": "LLM agent planning memory evaluation reliability and tool use.",
+            "citation_count": 1,
+        }
+
+        def download(_session, _url, target, _max_bytes):
+            content = b"%PDF-content-addressed"
+            target.write_bytes(content)
+            return hashlib.sha256(content).hexdigest(), len(content)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            module, "search_openalex", return_value=[candidate]
+        ), patch.object(module, "search_semantic_scholar", return_value=[]), patch.object(
+            module, "search_arxiv", return_value=[]
+        ), patch.object(module, "download_pdf", side_effect=download), patch.object(
+            module.time, "sleep", return_value=None
+        ):
+            selected, errors, _counts, _stats = module.fetch_track(
+                MagicMock(), "ai-agent", Path(tmp), 1, "", "", "", 1024 * 1024
+            )
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(Path(selected[0]["pdf_path"]).stem, selected[0]["sha256"])
+
+    def test_failed_source_is_circuit_broken_without_blocking_other_sources(self):
+        module = load_fetch_module()
+        today = module.date.today().isoformat()
+        semantic = {
+            "title": "Reliable LLM Agent Tool Use Planning",
+            "authors": ["Test Author"],
+            "published": today,
+            "venue": "Peer Reviewed Conference",
+            "doi": "10.1000/source-fallback",
+            "arxiv_id": "",
+            "provider_id": "source-fallback",
+            "provider": "Semantic Scholar",
+            "landing_url": "https://example.org/source-fallback",
+            "pdf_url": "https://example.org/source-fallback.pdf",
+            "license": "cc-by",
+            "abstract_original": "LLM agent planning memory evaluation reliability and tool use.",
+            "citation_count": 1,
+        }
+
+        def download(_session, _url, target, _max_bytes):
+            content = b"%PDF-source-fallback"
+            target.write_bytes(content)
+            return hashlib.sha256(content).hexdigest(), len(content)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            module, "search_openalex", side_effect=RuntimeError("HTTP 429")
+        ) as openalex, patch.object(
+            module, "search_semantic_scholar", return_value=[semantic]
+        ), patch.object(module, "search_arxiv", return_value=[]), patch.object(
+            module, "download_pdf", side_effect=download
+        ), patch.object(module.time, "sleep", return_value=None):
+            selected, errors, counts, _stats = module.fetch_track(
+                MagicMock(), "ai-agent", Path(tmp), 1, "", "", "", 1024 * 1024
+            )
+
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0]["provider"], "Semantic Scholar")
+        self.assertLessEqual(openalex.call_count, 2)
+        status = module.build_source_status(counts, errors)
+        self.assertEqual(status["OpenAlex"]["status"], "circuit_open")
+        self.assertEqual(status["Semantic Scholar"]["status"], "connected")
+
+    def test_selection_balances_latest_frontier_and_formal_publication_and_rejects_retracted(self):
+        module = load_fetch_module()
+
+        def candidate(title, published, venue, provider, suffix, **extra):
+            return {
+                "title": title,
+                "authors": ["Test Author"],
+                "published": published,
+                "venue": venue,
+                "doi": f"10.1000/{suffix}" if venue != "arXiv" else "",
+                "arxiv_id": f"2607.{suffix}" if venue == "arXiv" else "",
+                "provider_id": suffix,
+                "provider": provider,
+                "landing_url": f"https://example.org/{suffix}",
+                "pdf_url": f"https://example.org/{suffix}.pdf",
+                "license": "cc-by",
+                "abstract_original": "LLM agent planning memory evaluation reliability and tool use.",
+                "citation_count": 2,
+                **extra,
+            }
+
+        latest = candidate("Latest LLM Agent Tool Use", "2026-07-14", "arXiv", "arXiv", "10001")
+        ordinary = candidate("Another LLM Agent Planning Study", "2026-07-13", "arXiv", "arXiv", "10002")
+        formal = candidate(
+            "Verified LLM Agent Evaluation", "2026-06-01", "ACL", "OpenAlex", "formal",
+            peer_reviewed=True, publication_type="proceedings-article", retracted=False,
+        )
+        retracted = candidate(
+            "Retracted LLM Agent Reliability", "2026-07-14", "Nature", "OpenAlex", "retracted",
+            peer_reviewed=True, publication_type="journal-article", retracted=True,
+        )
+
+        def download(_session, url, target, _max_bytes):
+            content = f"%PDF-{url}".encode()
+            target.write_bytes(content)
+            return hashlib.sha256(content).hexdigest(), len(content)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            module, "search_openalex", return_value=[latest, ordinary, formal, retracted]
+        ), patch.object(module, "search_semantic_scholar", return_value=[]), patch.object(
+            module, "search_arxiv", return_value=[]
+        ), patch.object(module, "download_pdf", side_effect=download), patch.object(
+            module.time, "sleep", return_value=None
+        ):
+            selected, errors, _counts, _stats = module.fetch_track(
+                MagicMock(), "ai-agent", Path(tmp), 2, "", "", "", 1024 * 1024
+            )
+
+        self.assertEqual(errors, [])
+        self.assertEqual({item["provider_id"] for item in selected}, {"10001", "formal"})
+        self.assertEqual(next(item for item in selected if item["provider_id"] == "formal")["venue_tier"], "A*")
+
+    def test_complete_manifest_fast_path_does_not_create_network_session(self):
+        module = load_fetch_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "2026-07-14"
+            papers = []
+            for track in module.TRACKS:
+                for index in (1, 2):
+                    path = run_dir / track / f"{index:02d}.pdf"
+                    write_pdf(path, f"-{track}-{index}".encode())
+                    papers.append(paper(track, index, path))
+            stale = run_dir / "non-imaging-optics" / "99-stale.pdf"
+            write_pdf(stale, b"-stale")
+            manifest_path = run_dir / "manifest.json"
+            manifest_path.write_text(json.dumps({"complete": True, "papers": papers}), encoding="utf-8")
+
+            argv = ["fetch_papers.py", "--output-root", str(root), "--date", "2026-07-14"]
+            with patch.object(sys, "argv", argv), patch.object(
+                module.requests, "Session", side_effect=AssertionError("network session must not be created")
+            ):
+                code = module.main()
+
+            self.assertEqual(code, 0)
+            self.assertFalse(stale.exists())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["deduplication"]["network_downloads"], 0)
+            self.assertEqual(manifest["deduplication"]["reused_current_run"], 4)
+
+    def test_history_candidate_is_filtered_before_enrichment_or_download(self):
+        module = load_fetch_module()
+        previous = {
+            "title": "Historical LLM Agent Tool Use Study",
+            "doi": "10.1000/already-downloaded",
+            "arxiv_id": "2607.12345v2",
+            "landing_url": "https://example.org/historical",
+            "pdf_url": "https://example.org/historical.pdf",
+        }
+        excluded = module.paper_identity_keys(previous)
+        today = module.date.today().isoformat()
+
+        def candidate(index: int) -> dict:
+            return {
+                "title": f"LLM Agent Tool Use Planning Study {index}",
+                "authors": ["Test Author"],
+                "published": today,
+                "venue": "Test Conference",
+                "doi": f"10.1000/fresh-{index}",
+                "arxiv_id": "",
+                "provider_id": f"fresh-{index}",
+                "provider": "OpenAlex",
+                "landing_url": f"https://example.org/fresh-{index}",
+                "pdf_url": f"https://example.org/fresh-{index}.pdf",
+                "license": "cc-by",
+                "abstract_original": "LLM agent planning, memory, evaluation and reliable tool use.",
+                "citation_count": index,
+            }
+
+        duplicate = {**previous, **candidate(0), "doi": previous["doi"], "arxiv_id": previous["arxiv_id"]}
+        duplicate["title"] = previous["title"]
+        duplicate["landing_url"] = previous["landing_url"]
+        duplicate["pdf_url"] = previous["pdf_url"]
+        fresh = [candidate(index) for index in range(1, 5)]
+
+        def enrich(_session, item, _mailto):
+            self.assertNotEqual(item["doi"], previous["doi"])
+            return item
+
+        def download(_session, url, target, _max_bytes):
+            self.assertNotEqual(url, previous["pdf_url"])
+            content = f"%PDF-{url}".encode()
+            target.write_bytes(content)
+            return hashlib.sha256(content).hexdigest(), len(content)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            module, "search_openalex", return_value=[duplicate, *fresh]
+        ), patch.object(module, "search_semantic_scholar", return_value=[]), patch.object(
+            module, "search_arxiv", return_value=[]
+        ), patch.object(module, "enrich_unpaywall", side_effect=enrich), patch.object(
+            module, "download_pdf", side_effect=download
+        ) as download_mock, patch.object(module.time, "sleep", return_value=None):
+            selected, errors, _counts, stats = module.fetch_track(
+                MagicMock(),
+                "ai-agent",
+                Path(tmp),
+                1,
+                "",
+                "",
+                "",
+                1024 * 1024,
+                excluded_keys=excluded,
+                known_hashes=set(),
+            )
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(selected), 1)
+        self.assertNotEqual(selected[0]["doi"], previous["doi"])
+        self.assertGreaterEqual(stats["history_skipped"], 1)
+        self.assertEqual(download_mock.call_count, 1)
+
+    def test_lifecycle_smoke_uses_dry_run_language(self):
+        source = (APP_ROOT / "scripts" / "skill_lifecycle_smoke.py").read_text(encoding="utf-8")
+        self.assertIn("请预演论文日报", source)
+        self.assertIn("不要联网或真正下载论文", source)
+        self.assertNotIn("请运行论文日报，说明如何下载", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

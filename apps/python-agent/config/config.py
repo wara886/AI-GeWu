@@ -33,6 +33,17 @@ def _env_int(name: str, current: int) -> int:
         return current
 
 
+def _env_float(name: str, current: float) -> float:
+    value = os.environ.get(name)
+    if value is None:
+        return current
+    try:
+        return float(value)
+    except ValueError:
+        logger.warning("忽略无效浮点环境变量 %s=%r", name, value)
+        return current
+
+
 def _env_list(name: str, current: List[str]) -> List[str]:
     value = os.environ.get(name)
     if value is None:
@@ -139,7 +150,7 @@ class APIConfig:
         self.rag_generation_timeout_ms = 20000
         self.rag_generation_fallback_max_chars = 2400
         self.rag_answer_gate_enabled = True
-        self.rag_answer_gate_top_k = 5
+        self.rag_answer_gate_top_k = 8
         self.rag_answer_gate_confidence_threshold = 0.22
         self.rag_answer_gate_min_term_coverage = 0.12
         self.rag_answer_gate_metadata_min = 3.0
@@ -150,23 +161,25 @@ class APIConfig:
         self.rag_upload_boost_recent_docs = 3
         self.rag_upload_boost_weight = 4.0
         self.rag_upload_boost_max_chunks = 12
-        self.rag_metadata_boost_enabled = True
+        self.rag_metadata_boost_enabled = False
         self.rag_metadata_boost_weight = 0.75
         self.rag_rerank_enabled = False
         self.rag_reranker_provider = "none"
+        self.rag_reranker_model_id = "BAAI/bge-reranker-v2-m3"
         self.rag_reranker_model_path = ""
         self.rag_reranker_device = "auto"
         self.rag_reranker_batch_size = 4
         self.rag_reranker_candidate_top_k = 20
         self.rag_reranker_max_length = 512
-        self.rag_reranker_input_mode = "metadata_context"
-        self.rag_reranker_input_neighbor_window = 1
+        self.rag_reranker_input_mode = "raw"
+        self.rag_reranker_input_neighbor_window = 0
+        self.rag_reranker_query_mode = "original"
         self.rag_reranker_final_score_mode = "rerank_candidate_group_z"
         self.rag_reranker_candidate_score_weight = 0.1
-        self.rag_reranker_group_score_mode = "doc"
+        self.rag_reranker_group_score_mode = "source"
         self.rag_reranker_group_score_weight = 1.1
         self.rag_reranker_group_score_top_n = 2
-        self.rag_reranker_metadata_score_weight = 0.8
+        self.rag_reranker_metadata_score_weight = 0.5
         self.enable_hybrid_search = False
         self.rag_milvus_dim = 1024
 
@@ -182,8 +195,14 @@ class APIConfig:
         self.memory_consolidation_trigger = 5
         self.conversation_summary_enabled = True
         self.conversation_summary_trigger_messages = 12
+        self.conversation_summary_trigger_tokens = 3200
         self.conversation_summary_keep_recent_messages = 6
         self.conversation_summary_max_chars = 900
+        self.llm_input_cost_per_million = 0.0
+        self.llm_output_cost_per_million = 0.0
+        self.embedding_cost_per_million_tokens = 0.0
+        self.reranker_cost_per_1000_candidates = 0.0
+        self.search_cost_per_request = 0.0
 
         # Harness / runtime
         self.max_retries = 3
@@ -216,6 +235,14 @@ class APIConfig:
         # Server
         self.server_port = "8080"
         self.cors_origins: List[str] = []
+        self.deployment_env = "development"
+        self.auth_required = False
+        self.upload_max_mb = 20
+        self.user_daily_upload_mb = 100
+        self.artifact_max_download_mb = 50
+        self.chat_rate_limit_per_minute = 60
+        self.user_daily_input_tokens = 1_000_000
+        self.user_daily_output_tokens = 250_000
 
     def is_real_llm(self) -> bool:
         return _has_real_secret(self.llm_api_key)
@@ -340,7 +367,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_generation_fallback_max_chars = rag.get("generation_fallback_max_chars", 2400)
         answer_gate = rag.get("answer_gate", {}) or {}
         c.rag_answer_gate_enabled = bool(answer_gate.get("enabled", True))
-        c.rag_answer_gate_top_k = answer_gate.get("top_k", 5)
+        c.rag_answer_gate_top_k = answer_gate.get("top_k", 8)
         c.rag_answer_gate_confidence_threshold = answer_gate.get("confidence_threshold", 0.22)
         c.rag_answer_gate_min_term_coverage = answer_gate.get("min_term_coverage", 0.12)
         c.rag_answer_gate_metadata_min = answer_gate.get("metadata_min", 3.0)
@@ -353,23 +380,25 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_upload_boost_weight = upload_boost.get("weight", 4.0)
         c.rag_upload_boost_max_chunks = upload_boost.get("max_chunks", 12)
         metadata_boost = rag.get("metadata_boost", {}) or {}
-        c.rag_metadata_boost_enabled = bool(metadata_boost.get("enabled", True))
+        c.rag_metadata_boost_enabled = bool(metadata_boost.get("enabled", False))
         c.rag_metadata_boost_weight = metadata_boost.get("weight", 0.75)
         c.rag_rerank_enabled = rag.get("rerank_enabled", False)
         c.rag_reranker_provider = rag.get("reranker_provider", "none")
+        c.rag_reranker_model_id = rag.get("reranker_model_id", "BAAI/bge-reranker-v2-m3")
         c.rag_reranker_model_path = rag.get("reranker_model_path", "")
         c.rag_reranker_device = rag.get("reranker_device", "auto")
         c.rag_reranker_batch_size = rag.get("reranker_batch_size", 4)
         c.rag_reranker_candidate_top_k = rag.get("reranker_candidate_top_k", 20)
         c.rag_reranker_max_length = rag.get("reranker_max_length", 512)
-        c.rag_reranker_input_mode = rag.get("reranker_input_mode", "metadata_context")
-        c.rag_reranker_input_neighbor_window = rag.get("reranker_input_neighbor_window", 1)
+        c.rag_reranker_input_mode = rag.get("reranker_input_mode", "raw")
+        c.rag_reranker_input_neighbor_window = rag.get("reranker_input_neighbor_window", 0)
+        c.rag_reranker_query_mode = rag.get("reranker_query_mode", "original")
         c.rag_reranker_final_score_mode = rag.get("reranker_final_score_mode", "rerank_candidate_group_z")
         c.rag_reranker_candidate_score_weight = rag.get("reranker_candidate_score_weight", 0.1)
-        c.rag_reranker_group_score_mode = rag.get("reranker_group_score_mode", "doc")
+        c.rag_reranker_group_score_mode = rag.get("reranker_group_score_mode", "source")
         c.rag_reranker_group_score_weight = rag.get("reranker_group_score_weight", 1.1)
         c.rag_reranker_group_score_top_n = rag.get("reranker_group_score_top_n", 2)
-        c.rag_reranker_metadata_score_weight = rag.get("reranker_metadata_score_weight", 0.8)
+        c.rag_reranker_metadata_score_weight = rag.get("reranker_metadata_score_weight", 0.5)
         c.enable_hybrid_search = rag.get("enable_hybrid_search", False)
         c.rag_milvus_dim = rag.get("rag_milvus_dim", 1024)
 
@@ -387,8 +416,13 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         summary = memory.get("conversation_summary", {})
         c.conversation_summary_enabled = bool(summary.get("enabled", True))
         c.conversation_summary_trigger_messages = summary.get("trigger_messages", 12)
+        c.conversation_summary_trigger_tokens = summary.get("trigger_tokens", 3200)
         c.conversation_summary_keep_recent_messages = summary.get("keep_recent_messages", 6)
         c.conversation_summary_max_chars = summary.get("max_chars", 900)
+
+    if observability := data.get("observability"):
+        c.llm_input_cost_per_million = float(observability.get("llm_input_cost_per_million", 0.0) or 0.0)
+        c.llm_output_cost_per_million = float(observability.get("llm_output_cost_per_million", 0.0) or 0.0)
 
     if harness := data.get("harness"):
         c.max_retries = harness.get("max_retries", 3)
@@ -423,6 +457,14 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     if server := data.get("server"):
         c.server_port = server.get("port", "8080")
         c.cors_origins = server.get("cors_origins", []) or []
+        c.deployment_env = str(server.get("deployment_env", c.deployment_env) or c.deployment_env).lower()
+        c.auth_required = bool(server.get("auth_required", c.auth_required))
+        c.upload_max_mb = int(server.get("upload_max_mb", c.upload_max_mb))
+        c.user_daily_upload_mb = int(server.get("user_daily_upload_mb", c.user_daily_upload_mb))
+        c.artifact_max_download_mb = int(server.get("artifact_max_download_mb", c.artifact_max_download_mb))
+        c.chat_rate_limit_per_minute = int(server.get("chat_rate_limit_per_minute", c.chat_rate_limit_per_minute))
+        c.user_daily_input_tokens = int(server.get("user_daily_input_tokens", c.user_daily_input_tokens))
+        c.user_daily_output_tokens = int(server.get("user_daily_output_tokens", c.user_daily_output_tokens))
 
     # 容器和部署环境通过环境变量覆盖文件配置，避免在镜像中写死服务地址和密钥。
     c.llm_api_url = os.environ.get("AGI_LLM_API_URL", c.llm_api_url)
@@ -430,6 +472,11 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.llm_model = os.environ.get("AGI_LLM_MODEL", c.llm_model)
     c.llm_provider = os.environ.get("AGI_LLM_PROVIDER", c.llm_provider)
     c.llm_timeout_s = _env_int("AGI_LLM_TIMEOUT_S", c.llm_timeout_s)
+    c.llm_input_cost_per_million = _env_float("AGI_LLM_INPUT_COST_PER_MILLION", c.llm_input_cost_per_million)
+    c.llm_output_cost_per_million = _env_float("AGI_LLM_OUTPUT_COST_PER_MILLION", c.llm_output_cost_per_million)
+    c.embedding_cost_per_million_tokens = _env_float("AGI_EMBEDDING_COST_PER_MILLION_TOKENS", c.embedding_cost_per_million_tokens)
+    c.reranker_cost_per_1000_candidates = _env_float("AGI_RERANKER_COST_PER_1000_CANDIDATES", c.reranker_cost_per_1000_candidates)
+    c.search_cost_per_request = _env_float("AGI_SEARCH_COST_PER_REQUEST", c.search_cost_per_request)
     _apply_llm_provider_fallback(c)
     c.embedding_api_url = os.environ.get("AGI_EMBEDDING_API_URL", c.embedding_api_url)
     c.embedding_api_key = os.environ.get("AGI_EMBEDDING_API_KEY", c.embedding_api_key)
@@ -461,6 +508,15 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.skillhub_enabled = _env_bool("AGI_SKILLHUB_ENABLED", c.skillhub_enabled)
     c.skillhub_data_dir = os.environ.get("AGI_SKILLHUB_DATA_DIR", c.skillhub_data_dir)
     c.server_port = os.environ.get("AGI_SERVER_PORT", str(c.server_port))
+    c.deployment_env = os.environ.get("AGI_DEPLOYMENT_ENV", c.deployment_env).strip().lower()
+    c.auth_required = _env_bool("AGI_AUTH_REQUIRED", c.auth_required or c.deployment_env == "production")
+    c.upload_max_mb = _env_int("AGI_UPLOAD_MAX_MB", c.upload_max_mb)
+    c.user_daily_upload_mb = _env_int("AGI_USER_DAILY_UPLOAD_MB", c.user_daily_upload_mb)
+    c.artifact_max_download_mb = _env_int("AGI_ARTIFACT_MAX_DOWNLOAD_MB", c.artifact_max_download_mb)
+    c.chat_rate_limit_per_minute = _env_int("AGI_CHAT_RATE_LIMIT_PER_MINUTE", c.chat_rate_limit_per_minute)
+    c.user_daily_input_tokens = _env_int("AGI_USER_DAILY_INPUT_TOKENS", c.user_daily_input_tokens)
+    c.user_daily_output_tokens = _env_int("AGI_USER_DAILY_OUTPUT_TOKENS", c.user_daily_output_tokens)
+    c.cors_origins = _env_list("AGI_CORS_ORIGINS", c.cors_origins)
     c.sandbox_backend = os.environ.get("AGI_SANDBOX_BACKEND", c.sandbox_backend)
     c.sandbox_image = os.environ.get("AGI_SANDBOX_IMAGE", c.sandbox_image)
     c.sandbox_timeout_s = _env_int("AGI_SANDBOX_TIMEOUT_S", c.sandbox_timeout_s)
@@ -536,6 +592,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
             logger.warning("忽略无效浮点环境变量 AGI_RAG_METADATA_BOOST_WEIGHT=%r", metadata_weight)
     c.rag_rerank_enabled = _env_bool("AGI_RAG_RERANK_ENABLED", c.rag_rerank_enabled)
     c.rag_reranker_provider = os.environ.get("AGI_RAG_RERANKER_PROVIDER", c.rag_reranker_provider)
+    c.rag_reranker_model_id = os.environ.get("AGI_RAG_RERANKER_MODEL_ID", c.rag_reranker_model_id)
     c.rag_reranker_model_path = os.environ.get("AGI_RAG_RERANKER_MODEL_PATH", c.rag_reranker_model_path)
     c.rag_reranker_device = os.environ.get("AGI_RAG_RERANKER_DEVICE", c.rag_reranker_device)
     c.rag_reranker_batch_size = _env_int("AGI_RAG_RERANKER_BATCH_SIZE", c.rag_reranker_batch_size)
@@ -545,6 +602,10 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.rag_reranker_input_neighbor_window = _env_int(
         "AGI_RAG_RERANKER_INPUT_NEIGHBOR_WINDOW",
         c.rag_reranker_input_neighbor_window,
+    )
+    c.rag_reranker_query_mode = os.environ.get(
+        "AGI_RAG_RERANKER_QUERY_MODE",
+        c.rag_reranker_query_mode,
     )
     c.rag_reranker_final_score_mode = os.environ.get(
         "AGI_RAG_RERANKER_FINAL_SCORE_MODE",
@@ -618,6 +679,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.rag_reranker_provider = (c.rag_reranker_provider or "none").strip().lower()
     if c.rag_reranker_provider not in {"none", "local"}:
         c.rag_reranker_provider = "none"
+    c.rag_reranker_model_id = (c.rag_reranker_model_id or "BAAI/bge-reranker-v2-m3").strip()
     c.rag_reranker_device = (c.rag_reranker_device or "auto").strip().lower()
     if c.rag_reranker_device not in {"auto", "cpu", "mps", "cuda"}:
         c.rag_reranker_device = "auto"
@@ -627,25 +689,28 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_reranker_candidate_top_k = 20
     if c.rag_reranker_max_length <= 0:
         c.rag_reranker_max_length = 512
-    c.rag_reranker_input_mode = (c.rag_reranker_input_mode or "metadata_context").strip().lower()
+    c.rag_reranker_input_mode = (c.rag_reranker_input_mode or "raw").strip().lower()
     if c.rag_reranker_input_mode not in {"raw", "metadata_context"}:
-        c.rag_reranker_input_mode = "metadata_context"
+        c.rag_reranker_input_mode = "raw"
     if c.rag_reranker_input_neighbor_window < 0:
-        c.rag_reranker_input_neighbor_window = 1
+        c.rag_reranker_input_neighbor_window = 0
+    c.rag_reranker_query_mode = (c.rag_reranker_query_mode or "original").strip().lower()
+    if c.rag_reranker_query_mode not in {"original", "original_plus_variants"}:
+        c.rag_reranker_query_mode = "original"
     c.rag_reranker_final_score_mode = (c.rag_reranker_final_score_mode or "rerank_candidate_group_z").strip().lower()
     if c.rag_reranker_final_score_mode not in {"rerank", "rerank_candidate_z", "rerank_candidate_group_z"}:
         c.rag_reranker_final_score_mode = "rerank_candidate_group_z"
     if c.rag_reranker_candidate_score_weight < 0:
         c.rag_reranker_candidate_score_weight = 0.1
-    c.rag_reranker_group_score_mode = (c.rag_reranker_group_score_mode or "doc").strip().lower()
-    if c.rag_reranker_group_score_mode not in {"doc", "parent", "section"}:
-        c.rag_reranker_group_score_mode = "doc"
+    c.rag_reranker_group_score_mode = (c.rag_reranker_group_score_mode or "source").strip().lower()
+    if c.rag_reranker_group_score_mode not in {"doc", "source", "parent", "section"}:
+        c.rag_reranker_group_score_mode = "source"
     if c.rag_reranker_group_score_weight < 0:
         c.rag_reranker_group_score_weight = 1.1
     if c.rag_reranker_group_score_top_n <= 0:
         c.rag_reranker_group_score_top_n = 2
     if c.rag_reranker_metadata_score_weight < 0:
-        c.rag_reranker_metadata_score_weight = 0.8
+        c.rag_reranker_metadata_score_weight = 0.5
     if c.rag_milvus_dim <= 0:
         c.rag_milvus_dim = 1024
     if c.rag_rewrite_num_queries <= 0:
@@ -661,7 +726,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     if c.rag_generation_fallback_max_chars <= 0:
         c.rag_generation_fallback_max_chars = 2400
     if c.rag_answer_gate_top_k <= 0:
-        c.rag_answer_gate_top_k = 5
+        c.rag_answer_gate_top_k = 8
     if c.rag_answer_gate_confidence_threshold < 0:
         c.rag_answer_gate_confidence_threshold = 0.22
     if c.rag_answer_gate_min_term_coverage < 0:
@@ -708,6 +773,8 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.memory_consolidation_trigger = 5
     if c.conversation_summary_trigger_messages <= 0:
         c.conversation_summary_trigger_messages = 12
+    if c.conversation_summary_trigger_tokens <= 0:
+        c.conversation_summary_trigger_tokens = 3200
     if c.conversation_summary_keep_recent_messages <= 0:
         c.conversation_summary_keep_recent_messages = 6
     if c.conversation_summary_max_chars <= 0:

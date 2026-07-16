@@ -1,0 +1,309 @@
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+
+APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if APP_ROOT not in sys.path:
+    sys.path.insert(0, APP_ROOT)
+
+from internal.agent.agent import ChatOptions, UnifiedAgent
+from internal.rag.query_variants import build_query_variants
+from internal.rag.rag import Engine
+from internal.skills import SkillHubService
+from internal.tools.tools import ToolResult
+
+
+class ProductBlackboxRegressionTests(unittest.TestCase):
+    """Regression contracts captured from the July 14 real-client screenshots."""
+
+    def test_configured_llm_failure_is_not_presented_as_mock_success(self):
+        from internal.llm.llm import Client, MODEL_UNAVAILABLE_MESSAGE, Message
+
+        cfg = SimpleNamespace(
+            is_real_llm=lambda: True,
+            llm_model="demo",
+            temperature=0.1,
+            llm_api_key="configured",
+            llm_api_url="https://example.test/chat",
+        )
+        client = Client(cfg)
+        client._call_chat = MagicMock(side_effect=RuntimeError("402 insufficient balance"))
+
+        answer = client.chat([Message(role="user", content="红烧肉怎么做？")])
+
+        self.assertEqual(answer, MODEL_UNAVAILABLE_MESSAGE)
+        self.assertNotIn("模拟 LLM", answer)
+
+    def test_paper_skill_natural_language_alias_routes_and_executes(self):
+        query = "使用论文下载skill"
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+            service.install("paper-daily-digest", user_id="alice")
+            matches = service.active_instructions(
+                query,
+                user_id="alice",
+                max_skills=1,
+                allow_embedding=False,
+            )
+
+        self.assertEqual(matches[0]["id"], "paper-daily-digest")
+        self.assertIn(matches[0]["match_reason"], {"keyword", "semantic_alias"})
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._request_local = threading.local()
+        agent._request_local.user_id = "alice"
+        agent._request_local.skill_matches = matches
+        agent._active_skill_prompt = MagicMock(return_value="skill prompt")
+        agent.paper_daily_runner = MagicMock()
+        agent.paper_daily_runner.start.return_value = {
+            "task_id": "paper-task",
+            "status": "queued",
+            "run_dir": "/tmp/papers/2026-07-14",
+        }
+
+        execution = agent._maybe_execute_skill_request(query)
+
+        self.assertIsNotNone(execution)
+        answer, tool_call = execution
+        self.assertIn("paper-task", answer)
+        self.assertEqual(tool_call["params"]["mode"], "execute")
+        agent.paper_daily_runner.start.assert_called_once()
+
+    def test_paper_skill_information_question_does_not_start_download(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._request_local = threading.local()
+        agent._request_local.user_id = "alice"
+        agent._request_local.skill_matches = [{"id": "paper-daily-digest"}]
+        agent._active_skill_prompt = MagicMock(return_value="skill prompt")
+        agent.paper_daily_runner = MagicMock()
+
+        execution = agent._maybe_execute_skill_request("论文下载 Skill 有什么功能，怎么使用？")
+
+        self.assertIsNone(execution)
+        agent.paper_daily_runner.start.assert_not_called()
+        agent.paper_daily_runner.plan.assert_not_called()
+
+    def test_explicit_web_language_is_synthesized_instead_of_returning_raw_tool_text(self):
+        with open(os.path.join(APP_ROOT, "internal", "agent", "agent.py"), encoding="utf-8") as handle:
+            source = handle.read()
+
+        marker = "elif priority_direct_tools:"
+        direct_blocks = source.split(marker)[1:]
+        self.assertGreaterEqual(len(direct_blocks), 2)
+        for block in direct_blocks[:2]:
+            branch = block.split("elif opts.use_web", 1)[0]
+            self.assertIn(
+                "_chat_with_web_search",
+                branch,
+                "显式“联网搜索”不能通过 _run_fast_tool 直接回显 Tavily 原始文本",
+            )
+
+    def test_explicit_web_language_skips_intent_clarification(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._request_local = threading.local()
+        agent._request_local.user_id = "alice"
+        agent.skillhub = MagicMock()
+        agent.skillhub.active_instructions.return_value = []
+        agent.rag = SimpleNamespace(loaded=True)
+        agent.tool_executor = SimpleNamespace(
+            _tool_map={"search_web": SimpleNamespace(name="search_web")}
+        )
+        agent._should_auto_use_rag = lambda *_args, **_kwargs: False
+        agent._is_learning_plan_request = lambda _query: False
+
+        result = agent._maybe_clarify_intent(
+            "联网搜索 FastAPI 官方文档中 Depends 的作用，并给出来源链接。",
+            ChatOptions(explicit=False),
+        )
+
+        self.assertEqual(result, {})
+
+    def test_compound_web_queries_are_collected_concurrently(self):
+        class SlowExecutor:
+            def call_structured(self, _tool_name, args):
+                time.sleep(0.15)
+                return ToolResult(
+                    success=True,
+                    payload=(
+                        f"Tavily 搜索结果：{args['query']}\n\n"
+                        "1. 官方来源\nhttps://example.com/source\n可核验证据"
+                    ),
+                )
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = SlowExecutor()
+        agent.llm = SimpleNamespace()
+        agent.cfg = SimpleNamespace(search_cost_per_request=0.0)
+        agent._record_tool_trace = lambda *_args, **_kwargs: None
+        agent._current_runtime = lambda: None
+
+        started = time.monotonic()
+        evidence, tool_call = agent._collect_web_evidence("周杰伦最新的作品是什么？梅西进世界杯了吗？")
+        elapsed = time.monotonic() - started
+
+        self.assertTrue(tool_call["success"])
+        self.assertEqual(tool_call["metadata"]["query_count"], "2")
+        self.assertIn("周杰伦", evidence)
+        self.assertIn("梅西", evidence)
+        self.assertLess(elapsed, 0.24, "两个独立搜索串行执行，导致真实客户端等待约 40 秒")
+
+    def test_diskann_rewrite_preserves_optimization_and_storage_semantics(self):
+        variants = build_query_variants("Milvus 的 DISKANN 磁盘索引应该如何优化？", max_variants=4)
+        joined = " ".join(variants).lower()
+
+        self.assertIn("diskann", joined)
+        self.assertTrue(
+            any(term in joined for term in ("on_disk", "disk-based", "磁盘索引")),
+            variants,
+        )
+        self.assertTrue(
+            any(term in joined for term in ("optimiz", "tuning", "调优", "优化")),
+            variants,
+        )
+
+    def test_diskann_official_configuration_evidence_passes_answer_gate(self):
+        engine = Engine.__new__(Engine)
+        engine.cfg = SimpleNamespace(
+            rag_answer_gate_enabled=True,
+            rag_answer_gate_top_k=5,
+            rag_answer_gate_direct_min=2.0,
+            rag_answer_gate_metadata_min=3.0,
+            rag_answer_gate_min_term_coverage=0.12,
+            rag_answer_gate_confidence_threshold=0.22,
+        )
+        row = {
+            "title": "Enable DISKANN in Milvus",
+            "source_path": "site/en/userGuide/indexes/floating-vector/diskann.md",
+            "content": (
+                "Configure DISKANN in milvus.yaml. Set queryNode enableDisk: true so query nodes "
+                "load and search using the on-disk index. Optimize Storage for DISKANN by mounting "
+                "Milvus data on a fast NVMe SSD for indexing and search operations."
+            ),
+            "metadata_score": 10.0,
+        }
+
+        gate = engine._evaluate_answer_evidence(
+            "Milvus 的 DISKANN 磁盘索引应该如何优化？",
+            [row],
+            row["content"],
+        )
+
+        self.assertEqual(gate["decision"], "allow", gate)
+        self.assertGreaterEqual(gate["direct_evidence_max"], 2.0)
+
+    def test_diskann_insufficient_generation_is_replaced_with_grounded_evidence(self):
+        engine = Engine.__new__(Engine)
+        context = (
+            "Enable DISKANN in Milvus. In milvus.yaml set indexNode enableDisk: true and "
+            "queryNode enableDisk: true to load and search using the on-disk index. "
+            "Optimize Storage for DISKANN by mounting the data directory on an NVMe SSD. "
+            "Restart Milvus for the settings to take effect."
+        )
+
+        answer = engine._correct_generated_answer(
+            "Milvus 的 DISKANN 磁盘索引应该如何优化？",
+            "上下文未提供具体优化参数。",
+            context,
+        )
+
+        self.assertIn("enableDisk", answer)
+        self.assertIn("NVMe SSD", answer)
+        self.assertIn("重启", answer)
+        self.assertNotIn("上下文未提供", answer)
+
+    def test_cpc_insufficient_generation_is_replaced_with_grounded_definition_and_formula(self):
+        engine = Engine.__new__(Engine)
+        context = (
+            "CPC stands for Compound Parabolic Concentrator（复合抛物面聚光器）. "
+            "In non-imaging optics it concentrates rays accepted within a designed angular range rather than forming an image. "
+            "For a lossless rotationally symmetric concentrator in air, Cmax = 1 / sin(theta_a)^2, "
+            "where theta_a is the acceptance half-angle."
+        )
+
+        answer = engine._correct_generated_answer(
+            "CPC 在非成像光学中的含义是什么？理想最大聚光比公式是什么？",
+            "上下文未提供 CPC 的完整含义和公式。",
+            context,
+        )
+
+        self.assertIn("Compound Parabolic Concentrator", answer)
+        self.assertIn("复合抛物面聚光器", answer)
+        self.assertIn(r"C_{\max}", answer)
+        self.assertIn(r"\sin^2", answer)
+        self.assertNotIn("上下文未提供", answer)
+
+    def test_cpc_model_unavailable_uses_grounded_formula_fallback(self):
+        engine = Engine.__new__(Engine)
+        context = (
+            "CPC stands for Compound Parabolic Concentrator（复合抛物面聚光器） in non-imaging optics. "
+            "For a lossless rotationally symmetric concentrator in air, Cmax = 1 / sin(theta_a)^2, "
+            "where theta_a is the acceptance half-angle."
+        )
+
+        answer = engine._correct_generated_answer(
+            "CPC 理想最大聚光比公式是什么？",
+            "模型服务暂时不可用，请检查账户状态或稍后重试。",
+            context,
+        )
+
+        self.assertIn(r"C_{\max}", answer)
+        self.assertIn(r"\sin^2", answer)
+        self.assertNotIn("模型服务暂时不可用", answer)
+
+    def test_named_upload_formula_does_not_require_cpc_definition(self):
+        engine = Engine.__new__(Engine)
+        context = (
+            "In a lossless passive rotationally symmetric concentrator in air, "
+            "Cmax = 1 / sin(theta_a)^2, where theta_a is the acceptance half-angle."
+        )
+
+        answer = engine._correct_generated_answer(
+            "根据刚上传的 release-optics.md，Cmax 与 theta_a 的关系是什么？",
+            "模型服务暂时不可用，请检查账户状态或稍后重试。",
+            context,
+        )
+
+        self.assertIn(r"C_{\max}", answer)
+        self.assertIn(r"\sin^2", answer)
+        self.assertIn("无损", answer)
+
+    def test_skill_action_layout_wraps_without_vertical_character_breaking(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        actions_css = html.split(".skill-actions {", 1)[1].split("}", 1)[0]
+        button_css = html.split(".skill-action-btn {", 1)[1].split("}", 1)[0]
+        self.assertIn("flex-wrap: wrap", actions_css)
+        self.assertIn("white-space: nowrap", button_css)
+
+    def test_plain_scientific_formula_is_normalized_before_katex_rendering(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("function normalizeScientificMath", html)
+        self.assertIn("normalizeScientificMath(rawSource)", html)
+
+    def test_compression_count_is_observed_independently_from_summary_version(self):
+        with open(os.path.join(APP_ROOT, "internal", "agent", "agent.py"), encoding="utf-8") as handle:
+            source = handle.read()
+
+        self.assertNotIn('"compression_count_total": summary.version', source)
+        self.assertIn('"compression_trigger_reason"', source)
+        self.assertIn('"compressed_message_count"', source)
+
+    def test_unconfigured_component_cost_is_not_rendered_as_zero(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("componentCostConfigured", html)
+        self.assertIn("费用未配置", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,6 +6,10 @@ This note defines a small, auditable non-imaging optics calculation used by
 the AGI-Saber research workflow. It is not a substitute for optical simulation
 or a manufactured-system tolerance analysis.
 
+CPC stands for **Compound Parabolic Concentrator**（复合抛物面聚光器）. It is
+a non-imaging concentrator designed to accept rays within a specified angular
+range instead of forming an image.
+
 ## Ideal concentration limit
 
 For a lossless, rotationally symmetric concentrator in air, conservation of

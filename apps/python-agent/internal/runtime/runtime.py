@@ -75,6 +75,15 @@ class RuntimeState:
         self._touch("interrupt", step=self.current_step)
 
     def snapshot(self) -> Dict[str, Any]:
+        end = self.completed_at or self.updated_at or time.time()
+        previous = self.started_at
+        timeline = []
+        for item in self.events:
+            event = dict(item)
+            ts = float(event.get("ts") or previous)
+            event["delta_ms"] = max(0, int((ts - previous) * 1000))
+            previous = ts
+            timeline.append(event)
         return {
             "task_id": self.task_id,
             "query": self.query,
@@ -88,7 +97,8 @@ class RuntimeState:
             "completed_at": self.completed_at,
             "interrupted_at": self.interrupted_at,
             "error": self.error,
-            "events": list(self.events),
+            "events": timeline,
+            "total_duration_ms": max(0, int((end - self.started_at) * 1000)),
             "graph": self.graph(),
         }
 

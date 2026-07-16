@@ -1,0 +1,4 @@
+interface:
+  display_name: "论文前沿日报"
+  short_description: "检索非成像光学与 Agent 前沿论文并生成中文 Word 日报"
+  default_prompt: "Use $paper-daily-digest to collect today’s four frontier papers and produce the Chinese Word digest."

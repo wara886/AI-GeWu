@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from internal.rag.meta_tags import classify_meta_tags
+from internal.rag.chunk_metadata import logical_source_id, section_at
 
 
 SUPPORTED_SUFFIXES = {".md", ".markdown", ".txt", ".adoc"}
@@ -159,7 +160,12 @@ def build_learning_chunks(
         doc_id = stable_doc_id(rel_path, title)
         chunks = split_learning_text(text, chunk_size=chunk_size, overlap=overlap)
         source_url = f"{source_url_base.rstrip('/')}/{rel_path}" if source_url_base else ""
+        search_cursor = 0
         for idx, chunk_text in enumerate(chunks):
+            chunk_offset = text.find(chunk_text, search_cursor)
+            if chunk_offset < 0:
+                chunk_offset = max(0, text.find(chunk_text))
+            search_cursor = max(search_cursor, chunk_offset + max(1, len(chunk_text) - overlap))
             content = format_learning_chunk_content(
                 title=title,
                 source_path=rel_path,
@@ -175,6 +181,12 @@ def build_learning_chunks(
                 domain=domain,
                 tags=tags,
                 language=language,
+            )
+            metadata.update(section_at(text, chunk_offset, fallback_title=title))
+            metadata["logical_source_id"] = logical_source_id(
+                doc_id=doc_id,
+                source_path=rel_path,
+                source_url=source_url,
             )
             output.append(LearningChunk(
                 content=content,
@@ -279,6 +291,7 @@ def import_learning_chunks(chunks: List[LearningChunk], inf, *, llm=None, with_e
             source_url=chunk.source_url,
             language=chunk.language,
             domain=chunk.domain,
+            metadata=chunk.metadata,
         )
 
         if with_embeddings and embedding and getattr(inf.ready, "milvus", "") == "connected":

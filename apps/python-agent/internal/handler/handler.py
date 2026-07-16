@@ -2,18 +2,22 @@
 import logging
 import os
 import asyncio
+import hashlib
 import ipaddress
 import json
 import socket
+import threading
 import time
+from collections import defaultdict, deque
 from io import BytesIO
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import requests
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -22,6 +26,7 @@ from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
 from internal.sandbox import sandbox_status
+from internal.skills import PaperDailyDigestRunner
 from internal.tools.tools import ToolError, ToolResult
 
 logger = logging.getLogger(__name__)
@@ -148,7 +153,7 @@ def _call_mcp_endpoint(endpoint: str, args: Dict[str, Any]) -> ToolResult:
         )
 
 try:
-    from PyPDF2 import PdfReader
+    from pypdf import PdfReader
     _HAS_PDF = True
 except ImportError:
     _HAS_PDF = False
@@ -215,6 +220,15 @@ class DocumentIngestRequest(BaseModel):
     version_id: str = ""
 
 
+class DocumentMetadataUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    source_url: Optional[str] = None
+    language: Optional[str] = None
+    domain: Optional[str] = None
+    tags: Optional[List[str]] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
 class MemoryQuarantineRequest(BaseModel):
     id: int = Field(..., gt=0)
     reason: str = ""
@@ -244,6 +258,20 @@ class SkillInstallRequest(BaseModel):
 class SkillToggleRequest(BaseModel):
     skill_id: str = Field(..., min_length=1)
     enabled: bool = True
+
+
+class PaperDailyRunRequest(BaseModel):
+    mode: str = "dry-run"
+    date: str = ""
+    per_track: int = Field(default=2, ge=1, le=2)
+    mailto: str = ""
+
+
+class PaperDailyScheduleRequest(BaseModel):
+    enabled: bool = True
+    time_local: str = "08:00"
+    timezone: str = "Asia/Shanghai"
+    mailto: str = ""
 
 
 # ─── 工具函数 ───────────────────────────────────────────────────────────────
@@ -294,6 +322,7 @@ def _response_to_dict(resp: Response) -> Dict[str, Any]:
         "conversation_compressed": resp.conversation_compressed,
         "intent_result": resp.intent_result,
         "skill_traces": resp.skill_traces,
+        "usage": resp.usage,
         "interrupted": resp.interrupted,
         "success": resp.success,
     }
@@ -549,11 +578,31 @@ def _stream_runtime_events(data: Dict[str, Any]) -> List[tuple[str, Dict[str, An
 
 def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> FastAPI:
     app = FastAPI(title="AGI Assistant", version="1.0")
-    auth = AuthService(inf)
+    production = str(getattr(cfg, "deployment_env", "development") or "development").lower() == "production"
+    auth_secret = str(os.environ.get("AGI_AUTH_SECRET") or "")
+    if production:
+        security_errors = []
+        if len(auth_secret.encode("utf-8")) < 32 or auth_secret == "local-dev-auth-secret-change-me-32b":
+            security_errors.append("AGI_AUTH_SECRET 必须是至少 32 字节的非默认随机值")
+        if not bool(getattr(cfg, "auth_required", False)):
+            security_errors.append("生产环境必须开启 AGI_AUTH_REQUIRED")
+        if str(os.environ.get("AGI_TLS_TERMINATED") or "").lower() not in {"1", "true", "yes", "on"}:
+            security_errors.append("生产环境必须由 HTTPS 反向代理终止 TLS，并设置 AGI_TLS_TERMINATED=true")
+        configured_origins = list(getattr(cfg, "cors_origins", None) or [])
+        if not configured_origins or "*" in configured_origins:
+            security_errors.append("生产环境必须显式配置 AGI_CORS_ORIGINS，且不能使用 *")
+        if security_errors:
+            raise RuntimeError("生产安全门禁未通过：" + "；".join(security_errors))
+    auth = AuthService(inf, secret=auth_secret or None)
     skillhub = agent.skillhub
+    paper_daily_runner = PaperDailyDigestRunner(
+        llm=agent.llm, skillhub=skillhub,
+        usage_recorder=getattr(inf, "record_usage_event", None),
+    )
+    agent.paper_daily_runner = paper_daily_runner
 
     # CORS：开发期允许全部，生产可由 cfg.cors_origins 收紧
-    origins = getattr(cfg, "cors_origins", None) or ["*"]
+    origins = getattr(cfg, "cors_origins", None) or ["http://127.0.0.1:8080", "http://localhost:8080"]
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
@@ -561,6 +610,26 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    rate_lock = threading.RLock()
+    rate_buckets: Dict[str, deque] = defaultdict(deque)
+    rate_limit = max(1, int(getattr(cfg, "chat_rate_limit_per_minute", 60) or 60))
+
+    @app.middleware("http")
+    async def bounded_api_rate_limit(request, call_next):
+        if request.method == "POST" and request.url.path in {"/api/chat", "/api/chat/stream", "/api/upload", "/api/skills/paper-daily-digest/run"}:
+            auth_header = str(request.headers.get("authorization") or "")
+            remote = str(getattr(request.client, "host", "unknown") or "unknown")
+            identity = hashlib.sha256((auth_header or remote).encode("utf-8")).hexdigest()[:24]
+            now = time.monotonic()
+            with rate_lock:
+                bucket = rate_buckets[identity]
+                while bucket and now - bucket[0] >= 60:
+                    bucket.popleft()
+                if len(bucket) >= rate_limit:
+                    return JSONResponse(status_code=429, content={"detail": {"code": "rate_limit", "error": "请求过于频繁，请稍后重试"}})
+                bucket.append(now)
+        return await call_next(request)
 
     @app.get("/health")
     async def health():
@@ -590,6 +659,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     def _user_id_from_auth(authorization: Optional[str], fallback: str = "default_user") -> str:
         if not authorization:
+            if bool(getattr(cfg, "auth_required", False)):
+                raise HTTPException(status_code=401, detail={"code": "missing_token", "error": "缺少 Authorization 头"})
             return fallback or "default_user"
         if not authorization.lower().startswith("bearer "):
             raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": "无效的 Authorization 头"})
@@ -599,6 +670,23 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             return str(payload.get("sub") or fallback or "default_user")
         except TokenError as e:
             raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": str(e)})
+
+    def _check_token_quota(user_id: str) -> Dict[str, Any]:
+        usage = inf.daily_usage(user_id) if hasattr(inf, "daily_usage") else {"input_tokens": 0, "output_tokens": 0}
+        if int(usage.get("input_tokens") or 0) >= int(getattr(cfg, "user_daily_input_tokens", 1_000_000)):
+            raise HTTPException(status_code=429, detail={"code": "input_token_quota", "error": "今日输入 Token 配额已用完"})
+        if int(usage.get("output_tokens") or 0) >= int(getattr(cfg, "user_daily_output_tokens", 250_000)):
+            raise HTTPException(status_code=429, detail={"code": "output_token_quota", "error": "今日输出 Token 配额已用完"})
+        return usage
+
+    def _record_chat_usage(user_id: str, data: Dict[str, Any]) -> None:
+        usage = dict(data.get("usage") or {})
+        if hasattr(inf, "record_usage_event"):
+            inf.record_usage_event(
+                user_id, "chat", input_tokens=int(usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output_tokens") or 0), cost=float(usage.get("estimated_cost") or 0.0),
+                metadata={"mode": data.get("mode") or "chat"},
+            )
 
     def _payload_from_auth(authorization: Optional[str]) -> Dict[str, Any]:
         if not authorization:
@@ -645,6 +733,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def chat(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
         try:
             user_id = _user_id_from_auth(authorization, req.user_id)
+            _check_token_quota(user_id)
             opts = ChatOptions(
                 use_rag=req.use_rag,
                 use_web=req.use_web,
@@ -655,7 +744,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 intent_override_note=req.intent_override_note,
             )
             resp = await asyncio.to_thread(agent.process_with_options, req.message, opts)
-            return _response_to_dict(resp)
+            data = _response_to_dict(resp)
+            _record_chat_usage(user_id, data)
+            return data
         except HTTPException:
             raise
         except Exception as e:
@@ -684,6 +775,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     @app.post("/api/chat/stream")
     async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
         user_id = _user_id_from_auth(authorization, req.user_id)
+        _check_token_quota(user_id)
 
         async def event_generator():
             started = time.monotonic()
@@ -743,6 +835,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 return
 
             data = _response_to_dict(resp)
+            _record_chat_usage(user_id, data)
             if req.use_rag and data.get("rag_diagnostics"):
                 yield _sse_event("stage", {
                     "stage": "diagnostics",
@@ -777,18 +870,29 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         )
 
     @app.post("/api/upload")
-    async def upload(file: UploadFile = File(...)):
+    async def upload(file: UploadFile = File(...), authorization: Optional[str] = Header(default=None)):
         try:
-            content = await file.read()
+            user_id = _user_id_from_auth(authorization, "default_user")
+            filename = str(file.filename or "Uploaded Document")
+            if Path(filename).suffix.lower() not in {".txt", ".md", ".pdf"}:
+                raise HTTPException(status_code=415, detail="仅支持 .txt、.md 和 .pdf")
+            max_bytes = max(1, int(getattr(cfg, "upload_max_mb", 20))) * 1024 * 1024
+            content = await file.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise HTTPException(status_code=413, detail=f"单个文件不能超过 {getattr(cfg, 'upload_max_mb', 20)} MB")
+            daily = inf.daily_usage(user_id) if hasattr(inf, "daily_usage") else {"upload_bytes": 0}
+            daily_limit = max(1, int(getattr(cfg, "user_daily_upload_mb", 100))) * 1024 * 1024
+            if int(daily.get("upload_bytes") or 0) + len(content) > daily_limit:
+                raise HTTPException(status_code=429, detail="今日上传容量配额已用完")
             text = extract_text_from_file(file, content)
             if not text.strip():
                 return {"chunk_count": 0, "success": False, "message": "文件内容为空"}
-            filename = file.filename or "Uploaded Document"
             chunk_count = await asyncio.to_thread(
                 agent.rag_ingest,
                 text,
                 title=filename,
                 source_path="upload",
+                owner_id=user_id,
             )
             if chunk_count <= 0:
                 return {
@@ -798,8 +902,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                     "success": False,
                     "message": "上传未写入知识库，请确认 PostgreSQL/Elasticsearch 服务已启动",
                 }
-            docs = inf.list_uploaded_documents(limit=1)
+            docs = inf.list_uploaded_documents(limit=1, owner_id=user_id)
             latest_doc = docs[0] if docs else {}
+            if hasattr(inf, "record_usage_event"):
+                inf.record_usage_event(user_id, "upload", units=len(content), metadata={"filename": filename, "chunks": chunk_count})
             return {
                 "chunk_count": chunk_count,
                 "doc_id": latest_doc.get("doc_id", ""),
@@ -813,10 +919,11 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.get("/api/uploaded-documents")
-    async def uploaded_documents(limit: int = 50):
+    async def uploaded_documents(limit: int = 50, authorization: Optional[str] = Header(default=None)):
         try:
+            user_id = _user_id_from_auth(authorization, "default_user")
             return {
-                "documents": inf.list_uploaded_documents(limit=limit),
+                "documents": inf.list_uploaded_documents(limit=limit, owner_id=user_id),
                 "success": True,
             }
         except Exception as e:
@@ -824,31 +931,64 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.delete("/api/documents/{doc_id}")
-    async def delete_document(doc_id: str):
+    async def delete_document(doc_id: str, authorization: Optional[str] = Header(default=None)):
         try:
+            owner = _user_id_from_auth(authorization, "default_user")
+            if hasattr(inf, "delete_uploaded_document_status"):
+                result = await asyncio.to_thread(inf.delete_uploaded_document_status, doc_id, owner_id=owner)
+                return {**result, "success": result.get("status") == "completed", "accepted": True}
             deleted = await asyncio.to_thread(inf.delete_uploaded_document, doc_id)
-            return {"deleted_chunks": deleted, "success": True}
+            return {"deleted_chunks": deleted, "success": True, "status": "completed"}
         except Exception as e:
             logger.error("文档删除接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/documents/delete")
-    async def delete_document_post(req: DocumentDeleteRequest):
+    async def delete_document_post(req: DocumentDeleteRequest, authorization: Optional[str] = Header(default=None)):
         try:
+            owner = _user_id_from_auth(authorization, "default_user")
+            if hasattr(inf, "delete_uploaded_document_status"):
+                result = await asyncio.to_thread(inf.delete_uploaded_document_status, req.doc_id, owner_id=owner)
+                return {**result, "success": result.get("status") == "completed", "accepted": True}
             deleted = await asyncio.to_thread(inf.delete_uploaded_document, req.doc_id)
-            return {"deleted_chunks": deleted, "success": True}
+            return {"deleted_chunks": deleted, "success": True, "status": "completed"}
         except Exception as e:
             logger.error("文档删除接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/docs/delete")
-    async def delete_docs_post(req: DocumentHashDeleteRequest):
+    async def delete_docs_post(req: DocumentHashDeleteRequest, authorization: Optional[str] = Header(default=None)):
         try:
+            owner = _user_id_from_auth(authorization, "default_user")
+            if hasattr(inf, "delete_uploaded_document_status"):
+                result = await asyncio.to_thread(inf.delete_uploaded_document_status, req.doc_hash, owner_id=owner)
+                return {"ok": result.get("status") == "completed", "doc_hash": req.doc_hash, **result, "success": result.get("status") == "completed"}
             deleted = await asyncio.to_thread(inf.delete_uploaded_document, req.doc_hash)
             return {"ok": True, "doc_hash": req.doc_hash, "deleted_chunks": deleted, "success": True}
         except Exception as e:
             logger.error("文档删除接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/rag/consistency")
+    async def rag_consistency_audit(
+        repair_orphans: bool = False,
+        limit: int = 5000,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        _user_id_from_auth(authorization, "default_user")
+        try:
+            if repair_orphans and str(os.environ.get("AGI_ALLOW_RAG_REPAIR") or "").lower() not in {"1", "true", "yes", "on"}:
+                raise HTTPException(status_code=403, detail="修复操作需显式开启 AGI_ALLOW_RAG_REPAIR")
+            return await asyncio.to_thread(inf.audit_rag_consistency, limit=limit, repair_orphans=repair_orphans)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/rag/consistency/retry")
+    async def rag_consistency_retry(authorization: Optional[str] = Header(default=None)):
+        _user_id_from_auth(authorization, "default_user")
+        return await asyncio.to_thread(inf.retry_rag_consistency_jobs, limit=50)
 
     @app.get("/api/documents")
     async def documents_list(limit: int = 50):
@@ -858,13 +998,43 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             docs = await asyncio.to_thread(inf.list_documents, limit=bounded_limit)
         if not docs and hasattr(inf, "list_uploaded_documents"):
             docs = await asyncio.to_thread(inf.list_uploaded_documents, limit=bounded_limit)
-        if len(docs) < bounded_limit and hasattr(inf, "list_rag_documents"):
+        rag_docs = []
+        if hasattr(inf, "list_rag_documents"):
+            # Fetch enough rows to enrich versioned documents even when the
+            # visible list has already reached its requested limit.
+            rag_docs = await asyncio.to_thread(inf.list_rag_documents, limit=200)
+        indexed_by_source = {
+            str(item.get("source_path") or ""): item
+            for item in rag_docs
+            if str(item.get("source_path") or "")
+        }
+        for item in docs:
+            document_id = str(item.get("id") or item.get("doc_id") or "")
+            indexed = indexed_by_source.get(f"document:{document_id}")
+            if indexed:
+                item.update({
+                    "rag_index_status": "indexed",
+                    "rag_doc_id": indexed.get("doc_id") or indexed.get("doc_hash") or "",
+                    "rag_chunk_count": int(indexed.get("chunk_count") or 0),
+                })
+            elif item.get("latest_version_id"):
+                item.update({"rag_index_status": "not_indexed", "rag_chunk_count": 0})
+            elif item.get("chunk_count"):
+                item.setdefault("rag_index_status", "indexed")
+                item.setdefault("rag_chunk_count", int(item.get("chunk_count") or 0))
+        if len(docs) < bounded_limit and rag_docs:
             seen = {str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "") for item in docs}
-            rag_docs = await asyncio.to_thread(inf.list_rag_documents, limit=bounded_limit)
+            linked_sources = {
+                f"document:{str(item.get('id') or item.get('doc_id') or '')}"
+                for item in docs
+                if str(item.get("id") or item.get("doc_id") or "")
+            }
             for item in rag_docs:
                 key = str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "")
-                if key and key in seen:
+                if (key and key in seen) or str(item.get("source_path") or "") in linked_sources:
                     continue
+                item.setdefault("rag_index_status", "indexed")
+                item.setdefault("rag_chunk_count", int(item.get("chunk_count") or 0))
                 docs.append(item)
                 if len(docs) >= bounded_limit:
                     break
@@ -968,6 +1138,18 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         data["source_document_id"] = document_id
         data["version_id"] = req.version_id or "rag_chunks"
         return data
+
+    @app.patch("/api/documents/{document_id}/metadata")
+    async def document_metadata_update(document_id: str, req: DocumentMetadataUpdateRequest):
+        updates = req.model_dump(exclude_none=True)
+        try:
+            result = await asyncio.to_thread(inf.update_rag_document_metadata, document_id, updates)
+            return {**result, "success": True}
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            logger.error("文档元数据增量更新失败: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
 
     def _rag_retrieve_request(req: RAGQueryRequest):
         try:
@@ -1092,6 +1274,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "rag_metadata_boost_weight": cfg.rag_metadata_boost_weight,
             "rag_reranker_provider": cfg.rag_reranker_provider,
             "neo4j_enabled": cfg.neo4j_enabled,
+            "llm_usage": agent.llm.usage_totals() if hasattr(agent.llm, "usage_totals") else {},
         }
 
     @app.get("/api/tools")
@@ -1099,25 +1282,28 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return {"tools": agent.get_tools()}
 
     @app.get("/api/skills/installed")
-    async def skills_installed():
+    async def skills_installed(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         try:
-            return await asyncio.to_thread(skillhub.installed)
+            owner = _user_id_from_auth(authorization, user_id)
+            return await asyncio.to_thread(skillhub.installed, owner)
         except Exception as e:
             logger.error("SkillHub installed 接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.get("/api/skills/marketplace")
-    async def skills_marketplace():
+    async def skills_marketplace(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         try:
-            return await asyncio.to_thread(skillhub.marketplace_payload)
+            owner = _user_id_from_auth(authorization, user_id)
+            return await asyncio.to_thread(skillhub.marketplace_payload, owner)
         except Exception as e:
             logger.error("SkillHub marketplace 接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/skills/install")
-    async def skills_install(req: SkillInstallRequest):
+    async def skills_install(req: SkillInstallRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         try:
-            return await asyncio.to_thread(skillhub.install, req.skill_id)
+            owner = _user_id_from_auth(authorization, user_id)
+            return await asyncio.to_thread(skillhub.install, req.skill_id, owner)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
@@ -1125,9 +1311,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/skills/uninstall")
-    async def skills_uninstall(req: SkillInstallRequest):
+    async def skills_uninstall(req: SkillInstallRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         try:
-            return await asyncio.to_thread(skillhub.uninstall, req.skill_id)
+            owner = _user_id_from_auth(authorization, user_id)
+            return await asyncio.to_thread(skillhub.uninstall, req.skill_id, owner)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
@@ -1135,13 +1322,144 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/skills/toggle")
-    async def skills_toggle(req: SkillToggleRequest):
+    async def skills_toggle(req: SkillToggleRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         try:
-            return await asyncio.to_thread(skillhub.toggle, req.skill_id, req.enabled)
+            owner = _user_id_from_auth(authorization, user_id)
+            return await asyncio.to_thread(skillhub.toggle, req.skill_id, req.enabled, owner)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
             logger.error("SkillHub toggle 接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/skills/paper-daily-digest/run")
+    async def paper_daily_digest_run(
+        req: PaperDailyRunRequest,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        try:
+            owner = _user_id_from_auth(authorization, user_id)
+            mode = str(req.mode or "dry-run").strip().lower()
+            if mode in {"dry-run", "dry_run", "plan"}:
+                return await asyncio.to_thread(
+                    paper_daily_runner.plan,
+                    user_id=owner,
+                    run_date=req.date,
+                    per_track=req.per_track,
+                )
+            if mode not in {"execute", "run"}:
+                raise ValueError("mode 仅支持 dry-run 或 execute")
+            return await asyncio.to_thread(
+                paper_daily_runner.start,
+                user_id=owner,
+                run_date=req.date,
+                per_track=req.per_track,
+                mailto=req.mailto,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            logger.error("论文日报执行接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/skills/paper-daily-digest/tasks/{task_id}")
+    async def paper_daily_digest_status(
+        task_id: str,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        try:
+            owner = _user_id_from_auth(authorization, user_id)
+            return await asyncio.to_thread(paper_daily_runner.status, task_id, user_id=owner)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            logger.error("论文日报状态接口错误: %s", e)
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/skills/paper-daily-digest/tasks/{task_id}/artifacts/{artifact_key}")
+    async def paper_daily_digest_artifact(
+        task_id: str,
+        artifact_key: str,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        try:
+            owner = _user_id_from_auth(authorization, user_id)
+            task = await asyncio.to_thread(paper_daily_runner.status, task_id, user_id=owner)
+            artifacts = dict(task.get("artifacts") or {})
+            if artifact_key.startswith("pdf-"):
+                index = int(artifact_key.split("-", 1)[1])
+                paths = list(artifacts.get("pdfs") or [])
+                value = paths[index] if 0 <= index < len(paths) else ""
+            else:
+                value = artifacts.get(artifact_key) if artifact_key in {"manifest", "analysis", "digest", "report"} else ""
+            path = Path(str(value or "")).expanduser().resolve()
+            root = paper_daily_runner.output_root.resolve()
+            if not path.is_file() or (path != root and root not in path.parents):
+                raise HTTPException(status_code=404, detail="产物不存在")
+            max_bytes = max(1, int(getattr(cfg, "artifact_max_download_mb", 50))) * 1024 * 1024
+            if path.stat().st_size > max_bytes:
+                raise HTTPException(status_code=413, detail="产物超过下载大小上限")
+            return FileResponse(path, filename=path.name)
+        except (KeyError, ValueError, IndexError):
+            raise HTTPException(status_code=404, detail="产物不存在")
+
+    @app.post("/api/skills/paper-daily-digest/tasks/{task_id}/cancel")
+    async def paper_daily_digest_cancel(
+        task_id: str,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        try:
+            owner = _user_id_from_auth(authorization, user_id)
+            return await asyncio.to_thread(paper_daily_runner.cancel, task_id, user_id=owner)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+
+    @app.post("/api/skills/paper-daily-digest/tasks/{task_id}/retry")
+    async def paper_daily_digest_retry(
+        task_id: str,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        try:
+            owner = _user_id_from_auth(authorization, user_id)
+            return await asyncio.to_thread(paper_daily_runner.retry, task_id, user_id=owner)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.get("/api/skills/paper-daily-digest/schedule")
+    async def paper_daily_digest_schedule_get(
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        return await asyncio.to_thread(paper_daily_runner.get_schedule, user_id=owner)
+
+    @app.post("/api/skills/paper-daily-digest/schedule")
+    async def paper_daily_digest_schedule_set(
+        req: PaperDailyScheduleRequest,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        try:
+            owner = _user_id_from_auth(authorization, user_id)
+            return await asyncio.to_thread(
+                paper_daily_runner.set_schedule,
+                user_id=owner,
+                enabled=req.enabled,
+                time_local=req.time_local,
+                timezone=req.timezone,
+                mailto=req.mailto,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            logger.error("论文日报定时设置接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.get("/api/memory")
