@@ -75,6 +75,14 @@ class Config:
         })
 
     @property
+    def reranker_model_id(self) -> str:
+        return str(self._raw.get("reranker", {}).get("model_id", "BAAI/bge-reranker-v2-m3"))
+
+    @property
+    def reranker_max_length(self) -> int:
+        return int(self._raw.get("reranker", {}).get("max_length", 512))
+
+    @property
     def recall_k_list(self):
         return self._raw.get("evaluation", {}).get("recall_k", [1, 3, 5, 10])
 

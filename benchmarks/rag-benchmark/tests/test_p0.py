@@ -1,4 +1,5 @@
 import importlib.util
+import csv
 import json
 import os
 import pickle
@@ -50,6 +51,388 @@ class _FakeBM25:
 
 
 class P0BenchmarkTests(unittest.TestCase):
+    def _load_rerank_scan_script(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "09_rerank_fusion_scan.py"
+        spec = importlib.util.spec_from_file_location("rerank_scan_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        spec.loader.exec_module(module)
+        return module
+
+    def _load_learned_ranking_script(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "10_learned_ranking.py"
+        spec = importlib.util.spec_from_file_location("learned_ranking_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        spec.loader.exec_module(module)
+        return module
+
+    def _load_v220_prepare_script(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "12_prepare_v220.py"
+        spec = importlib.util.spec_from_file_location("prepare_v220_script", script_path)
+        module = importlib.util.module_from_spec(spec)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_v220_policy_requires_double_review_of_all_queries(self):
+        from benchmark_policy import get_policy
+
+        policy = get_policy("v2.20")
+
+        self.assertEqual(policy.query_count, 150)
+        self.assertEqual(policy.min_reviewed, 150)
+        self.assertEqual(policy.default_queries, "data/golden_queries/v2_20/queries.jsonl")
+
+    def test_v220_preparation_freezes_source_and_is_idempotent(self):
+        module = self._load_v220_prepare_script()
+        rows = [
+            {
+                "qid": "q1", "query_type": "factual", "query": "Q?",
+                "reference_answer": "A", "relevant_chunks": {"c1": 2},
+                "reviewed": True,
+                "metadata": {"benchmark_version": "v2", "human_reviewer": "old"},
+            },
+            {
+                "qid": "q2", "query_type": "procedural", "query": "How?",
+                "reference_answer": "B", "relevant_chunks": {"c2": 1},
+                "reviewed": False, "metadata": {"benchmark_version": "v2"},
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "queries.jsonl"
+            source.write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+                encoding="utf-8",
+            )
+            output = root / "v2_20"
+
+            first = module.prepare_v220(source, output)
+            second = module.prepare_v220(source, output)
+            working = [json.loads(line) for line in (output / "queries.jsonl").read_text().splitlines()]
+            with (output / "double_review.csv").open(encoding="utf-8-sig", newline="") as handle:
+                review_rows = list(csv.DictReader(handle))
+
+            self.assertEqual(first, second)
+            self.assertEqual((output / "source_queries_v2_19.jsonl").read_bytes(), source.read_bytes())
+            self.assertEqual(first["source_sha256"], first["frozen_copy_sha256"])
+            self.assertEqual(len(review_rows), 2)
+            self.assertTrue(all(not row["reviewed"] for row in working))
+            self.assertTrue(all(row["metadata"]["review_status"] == "pending_double_review" for row in working))
+
+    def test_learned_ranking_split_is_deterministic_stratified_and_disjoint(self):
+        module = self._load_learned_ranking_script()
+        self.assertEqual(module.BENCHMARK_VERSION, "v2.20")
+        self.assertEqual(
+            module.get_policy(module.BENCHMARK_VERSION).default_queries,
+            "data/golden_queries/v2_20/queries.jsonl",
+        )
+        queries = []
+        for query_type in ("factual", "procedural"):
+            for origin in ("document", "scenario"):
+                for index in range(10):
+                    queries.append({
+                        "qid": f"{query_type}-{origin}-{index}",
+                        "query_type": query_type,
+                        "metadata": {"query_origin": origin},
+                    })
+
+        first = module.deterministic_split(queries)
+        second = module.deterministic_split(reversed(queries))
+
+        self.assertEqual(first, second)
+        self.assertEqual(len(first), len(queries))
+        self.assertEqual(list(first.values()).count("train"), 24)
+        self.assertEqual(list(first.values()).count("validation"), 8)
+        self.assertEqual(list(first.values()).count("final"), 8)
+        for query_type in ("factual", "procedural"):
+            for origin in ("document", "scenario"):
+                values = [
+                    first[query["qid"]]
+                    for query in queries
+                    if query["query_type"] == query_type
+                    and query["metadata"]["query_origin"] == origin
+                ]
+                self.assertEqual(values.count("train"), 6)
+                self.assertEqual(values.count("validation"), 2)
+                self.assertEqual(values.count("final"), 2)
+
+    def test_learned_ranking_validation_snapshot_excludes_final_partition(self):
+        module = self._load_learned_ranking_script()
+        queries = [
+            {"qid": f"q{index}", "query_type": "factual", "metadata": {"query_origin": "document"}}
+            for index in range(10)
+        ]
+        split = module.deterministic_split(queries)
+
+        visible = {query["qid"] for query in queries if split[query["qid"]] != "final"}
+        final = {query["qid"] for query in queries if split[query["qid"]] == "final"}
+
+        self.assertEqual(len(visible), 8)
+        self.assertEqual(len(final), 2)
+        self.assertTrue(visible.isdisjoint(final))
+
+    def test_query_balanced_training_weights_each_query_independently(self):
+        module = self._load_learned_ranking_script()
+        items = [
+            {
+                "qid": "train",
+                "features": module.np.asarray([[1.0], [2.0], [3.0], [4.0]]),
+                "targets": module.np.asarray([2.0, 1.0, 0.0, 0.0]),
+            },
+            {
+                "qid": "final",
+                "features": module.np.asarray([[999.0], [0.0]]),
+                "targets": module.np.asarray([2.0, 0.0]),
+            },
+        ]
+
+        features, targets, weights = module.query_balanced_training_data(
+            items,
+            {"train": "train", "final": "final"},
+            positive_group_weight=4.0,
+            binary_targets=False,
+        )
+
+        self.assertEqual(features.shape, (4, 1))
+        self.assertEqual(targets.tolist(), [2.0, 1.0, 0.0, 0.0])
+        self.assertEqual(weights.tolist(), [2.0, 2.0, 0.5, 0.5])
+
+    def test_qrel_review_packet_flags_breadth_without_changing_labels(self):
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "13_qrel_review_packet.py"
+        spec = importlib.util.spec_from_file_location("qrel_review_packet", script_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        queries = [{
+            "qid": "q1",
+            "query": "question",
+            "query_type": "factual",
+            "reference_answer": "answer",
+            "reviewed": False,
+            "metadata": {"review_status": "pending_double_review"},
+            "relevant_chunks": {f"c{i}": 2 for i in range(11)},
+        }]
+        chunks = {
+            f"c{i}": {
+                "chunk_id": f"c{i}", "doc_id": f"d{i}", "domain": f"domain-{i % 3}",
+                "title": f"title {i}", "source_path": f"path/{i}", "text": f"evidence {i}",
+            }
+            for i in range(11)
+        }
+
+        packet = module.build_review_evidence(queries, chunks)
+        summary = module.summarize_review_evidence(packet)
+
+        self.assertEqual(packet[0]["relevant_count"], 11)
+        self.assertIn("top10_capacity_limited", packet[0]["flags"])
+        self.assertIn("broad_document_spread", packet[0]["flags"])
+        self.assertIn("cross_domain_labels", packet[0]["flags"])
+        self.assertEqual(summary["reviewed_count"], 0)
+        self.assertEqual(summary["current_label_count"], 11)
+
+    def test_learned_ranking_emits_distinct_diagnostic_classes(self):
+        module = self._load_learned_ranking_script()
+        rows = [
+            {"qid": "miss", "hit@10": 0.0, "ndcg@10": 0.0, "relevant_count": 1, "recall@10": 0.0, "relevant_ranks": []},
+            {"qid": "low", "hit@10": 1.0, "ndcg@10": 0.4, "relevant_count": 1, "recall@10": 1.0, "relevant_ranks": [3]},
+            {
+                "qid": "multi", "hit@10": 1.0, "ndcg@10": 0.9,
+                "relevant_count": 2, "candidate_relevant_count": 2,
+                "candidate_recall_ceiling@10": 1.0,
+                "recall@10": 0.5, "relevant_ranks": [1, 11],
+            },
+            {"qid": "rank", "hit@10": 1.0, "ndcg@10": 0.9, "relevant_count": 1, "recall@10": 1.0, "relevant_ranks": [2]},
+        ]
+
+        diagnostics = module.classify_diagnostics(rows)
+
+        self.assertEqual(
+            set(diagnostics),
+            {
+                "miss", "candidate_coverage_gap", "top10_capacity_limited",
+                "low_ndcg", "multi_evidence_missing", "ranking_error",
+            },
+        )
+        self.assertEqual([row["qid"] for row in diagnostics["miss"]], ["miss"])
+        self.assertEqual([row["qid"] for row in diagnostics["multi_evidence_missing"]], ["multi"])
+        self.assertEqual({row["qid"] for row in diagnostics["ranking_error"]}, {"low", "rank"})
+
+    def test_candidate_miss_is_not_confused_with_a_top10_ranking_miss(self):
+        module = self._load_learned_ranking_script()
+        rows = [
+            {"qid": "absent", "hit@10": 0.0, "ndcg@10": 0.0, "relevant_count": 1, "recall@10": 0.0, "relevant_ranks": []},
+            {"qid": "rank20", "hit@10": 0.0, "ndcg@10": 0.0, "relevant_count": 1, "recall@10": 0.0, "relevant_ranks": [20]},
+        ]
+
+        diagnostics = module.classify_diagnostics(rows)
+
+        self.assertEqual([row["qid"] for row in diagnostics["miss"]], ["absent"])
+        self.assertIn("rank20", {row["qid"] for row in diagnostics["ranking_error"]})
+
+    def test_multi_evidence_diagnostic_respects_top10_and_candidate_ceiling(self):
+        module = self._load_learned_ranking_script()
+        rows = [
+            {
+                "qid": "capacity", "hit@10": 1.0, "ndcg@10": 1.0,
+                "relevant_count": 19, "candidate_relevant_count": 19,
+                "recall@10": 10 / 19, "candidate_recall_ceiling@10": 10 / 19,
+                "relevant_ranks": list(range(1, 20)),
+            },
+            {
+                "qid": "candidate-gap", "hit@10": 1.0, "ndcg@10": 1.0,
+                "relevant_count": 8, "candidate_relevant_count": 1,
+                "recall@10": 1 / 8, "candidate_recall_ceiling@10": 1 / 8,
+                "relevant_ranks": [1],
+            },
+            {
+                "qid": "ranking-gap", "hit@10": 1.0, "ndcg@10": 0.5,
+                "relevant_count": 8, "candidate_relevant_count": 8,
+                "recall@10": 3 / 8, "candidate_recall_ceiling@10": 1.0,
+                "relevant_ranks": [1, 2, 3, 11, 12, 13, 14, 15],
+            },
+        ]
+
+        diagnostics = module.classify_diagnostics(rows)
+
+        self.assertEqual([row["qid"] for row in diagnostics["top10_capacity_limited"]], ["capacity"])
+        self.assertEqual([row["qid"] for row in diagnostics["candidate_coverage_gap"]], ["candidate-gap"])
+        self.assertEqual([row["qid"] for row in diagnostics["multi_evidence_missing"]], ["ranking-gap"])
+
+        summary = module.summarize_candidate_ceiling([
+            {
+                "candidate_recall": 0.5,
+                "candidate_recall_ceiling@10": 0.5,
+                "candidate_oracle_ndcg@10": 0.8,
+                "ndcg@10": 0.4,
+            },
+            {
+                "candidate_recall": 1.0,
+                "candidate_recall_ceiling@10": 1.0,
+                "candidate_oracle_ndcg@10": 1.0,
+                "ndcg@10": 0.9,
+            },
+        ])
+        self.assertAlmostEqual(summary["candidate_recall"], 0.75)
+        self.assertAlmostEqual(summary["candidate_oracle_ndcg@10"], 0.9)
+        self.assertAlmostEqual(summary["observed_ndcg@10"], 0.65)
+        self.assertAlmostEqual(summary["ranking_efficiency"], 0.65 / 0.9)
+
+    def test_listwise_reranker_pool_parser_and_fallback_are_deterministic(self):
+        from retrieval.llm_listwise import apply_ranking, build_candidate_pool, build_prompt, parse_ranking
+
+        candidates = [
+            {"chunk_id": "a", "rerank_score": 3.0, "pre_score": 0.1, "metadata_score": 0.0, "text": "alpha"},
+            {"chunk_id": "b", "rerank_score": 1.0, "pre_score": 0.9, "metadata_score": 0.0, "text": "beta"},
+            {"chunk_id": "c", "rerank_score": 0.0, "pre_score": 0.0, "metadata_score": 2.0, "text": "gamma"},
+        ]
+        pool = build_candidate_pool(candidates, limit=10)
+        _prompt, aliases = build_prompt("query", pool)
+        ranking = parse_ranking('```json\n{"ranking":["c003","c001","bad","c003"]}\n```', aliases)
+        ordered = apply_ranking(ranking, aliases, candidates)
+
+        self.assertEqual([row["chunk_id"] for row in pool], ["a", "b", "c"])
+        self.assertEqual(ranking, ["c003", "c001"])
+        self.assertEqual([row["chunk_id"] for row in ordered], ["c", "a", "b"])
+
+    def test_listwise_cache_key_changes_when_rank_signals_change(self):
+        from retrieval.llm_listwise import CachedListwiseReranker, build_candidate_pool, build_prompt
+
+        left = [
+            {"chunk_id": "a", "text": "same-a", "rerank_score": 2.0, "variant_score": 2.0},
+            {"chunk_id": "b", "text": "same-b", "rerank_score": 1.0, "variant_score": 0.0},
+        ]
+        right = [
+            {"chunk_id": "a", "text": "same-a", "rerank_score": 2.0, "variant_score": 0.0},
+            {"chunk_id": "b", "text": "same-b", "rerank_score": 1.0, "variant_score": 2.0},
+        ]
+        reranker = CachedListwiseReranker(object(), "model", "/tmp/nonexistent-listwise-cache.jsonl")
+        left_pool = build_candidate_pool(left)
+        right_pool = build_candidate_pool(right)
+        left_prompt, _ = build_prompt("query", left_pool)
+        right_prompt, _ = build_prompt("query", right_pool)
+
+        self.assertNotEqual(left_prompt, right_prompt)
+        self.assertNotEqual(
+            reranker._key("query", left_pool, left_prompt),
+            reranker._key("query", right_pool, right_prompt),
+        )
+
+    def test_benchmark_reranker_contract_matches_product_model(self):
+        from config import load_config
+        from retrieval.reranker import RerankScoreCache
+
+        config = load_config()
+        self.assertEqual(config.reranker_model_id, "BAAI/bge-reranker-v2-m3")
+        self.assertEqual(config.reranker_max_length, 512)
+        self.assertEqual(config.rrf_constant_k, 10)
+        self.assertEqual(config.rrf_dense_weight, 1.0)
+        self.assertEqual(config.rrf_bm25_weight, 0.3)
+        self.assertEqual(config.rrf_fetch_multiplier, 5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = RerankScoreCache(Path(tmp) / "scores.jsonl")
+            cache.put("query", "chunk", config.reranker_model_id, config.reranker_max_length, 1.0)
+
+            self.assertEqual(
+                cache.get("query", "chunk", config.reranker_model_id, config.reranker_max_length),
+                1.0,
+            )
+            self.assertIsNone(cache.get("query", "chunk", "BAAI/bge-reranker-base", 512))
+
+    def test_rerank_scan_limits_expanded_pool_to_product_candidate_contract(self):
+        module = self._load_rerank_scan_script()
+        rows = [{"chunk_id": f"c{index}"} for index in range(200)]
+
+        limited = module._limit_rerank_candidates(rows, rerank_top_n=50)
+
+        self.assertEqual(len(limited), 50)
+        self.assertEqual(limited[0]["chunk_id"], "c0")
+        self.assertEqual(limited[-1]["chunk_id"], "c49")
+
+    def test_formal_rerank_evaluation_rejects_incomplete_score_coverage(self):
+        from retrieval.reranker import require_complete_rerank_scores, rerank_score_coverage
+
+        rows = [
+            {"chunk_id": "scored", "rerank_score": 1.0},
+            {"chunk_id": "missing", "rerank_score": -1000.0},
+        ]
+        coverage = rerank_score_coverage(rows)
+
+        self.assertEqual(coverage, {"total": 2, "scored": 1, "missing": 1, "coverage": 0.5})
+        with self.assertRaisesRegex(ValueError, "coverage is 1/2"):
+            require_complete_rerank_scores(rows, context="test candidates")
+
+    def test_listwise_pool_preserves_neighbors_from_semantic_anchors(self):
+        from retrieval.llm_listwise import build_candidate_pool
+
+        candidates = [
+            {"chunk_id": "doc_000300", "rerank_score": 3.0, "pre_score": 1.0, "candidate_source": "retrieved"},
+            {"chunk_id": "doc_000150", "rerank_score": -1000.0, "pre_score": 1.0, "candidate_source": "doc_window", "candidate_source_chunk_id": "doc_000300"},
+            {"chunk_id": "doc_000450", "rerank_score": -1000.0, "pre_score": 1.0, "candidate_source": "doc_window", "candidate_source_chunk_id": "doc_000300"},
+        ]
+
+        pool = build_candidate_pool(candidates, limit=10)
+
+        self.assertEqual([row["chunk_id"] for row in pool], ["doc_000300", "doc_000150", "doc_000450"])
+
+    def test_logical_source_group_joins_fragments_from_the_same_source_file(self):
+        module = self._load_rerank_scan_script()
+        shared = {
+            "repo_url": "https://github.com/example/docs.git",
+            "source_path": "docs/guide.md",
+        }
+
+        left = module._group_key({**shared, "doc_id": "fragment-a"}, "source")
+        right = module._group_key({**shared, "doc_id": "fragment-b"}, "source")
+        other = module._group_key({**shared, "source_path": "docs/other.md"}, "source")
+
+        self.assertEqual(left, right)
+        self.assertNotEqual(left, other)
+
     def _formal_document(self):
         text = "A" * 600
         return {
@@ -276,6 +659,23 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertEqual(first["section_heading"], "CSV import")
         self.assertIn("section_title_path", first["metadata"])
         self.assertIn("parent_content", first["metadata"])
+
+    def test_frozen_flat_chunks_gain_parent_context_without_id_or_text_changes(self):
+        from retrieval.chunker import enrich_flat_chunks_with_parent_sections
+
+        document = {**self._formal_document(), "title": "Guide"}
+        document["text"] = "# Intro\n" + ("alpha " * 80) + "\n## Install\n" + ("beta " * 80)
+        flat = chunk_all_documents([document], chunk_size=120, chunk_overlap=20)
+        before = [(chunk["chunk_id"], chunk["text"]) for chunk in flat]
+
+        enriched = enrich_flat_chunks_with_parent_sections(
+            flat, [document], parent_chunk_size=400, parent_chunk_overlap=40,
+        )
+
+        self.assertEqual([(chunk["chunk_id"], chunk["text"]) for chunk in enriched], before)
+        self.assertTrue(all(chunk.get("parent_content") for chunk in enriched))
+        self.assertTrue(any(chunk.get("section_heading") == "Install" for chunk in enriched))
+        self.assertTrue(all("parent_chunk_idx" in chunk["metadata"] for chunk in enriched))
 
     def test_chunk_record_preserves_parent_section_fields(self):
         from benchmark_data import ChunkRecord
@@ -969,6 +1369,7 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertIn("next context", scored_text)
         self.assertIn("Section: Kafka Streams Guide > Monitoring", scored_text)
         self.assertIn("Parent section explaining get latency metrics", scored_text)
+        self.assertLess(scored_text.index("Chunk: target chunk"), scored_text.index("Parent section:"))
         self.assertEqual(results[0]["text"], "target chunk")
         self.assertEqual(results[0]["chunk_id"], "c1")
         self.assertEqual(results[0]["rerank_input_mode"], "metadata_context")
@@ -1123,7 +1524,7 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertEqual([item["rank"] for item in results], [1, 2])
 
     def test_query_variants_preserve_terms_and_add_english_retrieval_hints(self):
-        from retrieval.query_variants import build_query_variants
+        from retrieval.query_variants import build_query_variant_map, build_query_variants
 
         variants = build_query_variants(
             "如何通过CSV文件为Docker组织邀请多名成员？",
@@ -1152,6 +1553,94 @@ class P0BenchmarkTests(unittest.TestCase):
         self.assertIn("stdio", joined)
         self.assertIn("transport", joined)
         self.assertIn("Go", joined)
+
+    def test_query_variants_cover_grounded_retrieval_vocabulary(self):
+        from retrieval.query_variants import build_query_variants
+
+        retriever = " ".join(build_query_variants("如何扩展基础检索器？", query_type="procedural", max_variants=4))
+        assertion = " ".join(build_query_variants("Go 类型断言失败时怎样避免 panic？", query_type="procedural", max_variants=4))
+        builder = " ".join(build_query_variants("怎样把远程构建器设置为默认？", query_type="procedural", max_variants=4))
+
+        self.assertIn("BasePGRetriever", retriever)
+        self.assertIn("comma", assertion)
+        self.assertIn("--driver", builder)
+        self.assertIn("cloud", builder)
+
+    def test_query_variants_cover_remaining_cross_language_ranking_terms(self):
+        from retrieval.query_variants import build_query_variants, has_rerank_query_expansion
+
+        milvus = " ".join(build_query_variants("Milvus Python SDK 插入自定义字段", max_variants=4))
+        sync = " ".join(build_query_variants("Go 同步原语中的互斥锁和读写锁保证", max_variants=4))
+        constant = " ".join(build_query_variants("Go 常量值转换为类型参数", max_variants=4))
+        cypher = " ".join(build_query_variants("二元运算符进行逻辑或", max_variants=4))
+
+        self.assertIn("enable_dynamic_field", milvus)
+        self.assertIn("happens-before", sync)
+        self.assertIn("non-constant", constant)
+        self.assertIn("associativity", cypher)
+        self.assertTrue(has_rerank_query_expansion("Milvus Python SDK 插入自定义字段"))
+        self.assertTrue(has_rerank_query_expansion("Go 同步原语中的互斥锁和读写锁保证"))
+        self.assertFalse(has_rerank_query_expansion("配置 agent protocol 的服务器路径"))
+
+    def test_query_variants_expand_domain_glossary_and_split_multi_question(self):
+        from retrieval.query_variants import build_query_variant_map, build_query_variants
+
+        cpc = build_query_variants(
+            "CPC 在非成像光学中的含义是什么？",
+            query_type="factual",
+            max_variants=4,
+        )
+        multi = build_query_variants(
+            "Milvus 如何加载集合？Kafka 如何只读已提交事务？",
+            query_type="procedural",
+            max_variants=6,
+        )
+
+        self.assertIn("Compound Parabolic Concentrator", " ".join(cpc))
+        self.assertTrue(any("Milvus 如何加载集合" in item for item in multi))
+        self.assertTrue(any("Kafka 如何只读已提交事务" in item for item in multi))
+        gated = build_query_variant_map(
+            [
+                {"query": "CPC 是什么？", "query_type": "factual"},
+                {"query": "普通事实问题是什么？", "query_type": "factual"},
+            ],
+            grounded_only=True,
+        )
+        self.assertIn("CPC 是什么？", gated)
+        self.assertNotIn("普通事实问题是什么？", gated)
+
+    def test_rerank_scan_query_variants_add_new_recall_candidates(self):
+        module = self._load_rerank_scan_script()
+
+        class FakeRetriever:
+            def search(self, query, top_k=10):
+                if query == "english variant":
+                    return [{"chunk_id": "variant-hit", "doc_id": "d2", "text": "hit", "score": 1.0}]
+                return [{"chunk_id": "original-hit", "doc_id": "d1", "text": "base", "score": 1.0}]
+
+        rows = module._search_candidate_union(
+            FakeRetriever(),
+            query="中文问题",
+            variants=["english variant"],
+            top_k=10,
+            rrf_k=10,
+            rewrite_weight=0.6,
+        )
+
+        self.assertEqual({row["chunk_id"] for row in rows}, {"original-hit", "variant-hit"})
+
+    def test_rerank_query_variants_are_explicit_and_bounded(self):
+        module = self._load_rerank_scan_script()
+
+        original = "Milvus 如何插入自定义字段？"
+        variants = ["dynamic field $meta", "enable_dynamic_field", "ignored third hint"]
+
+        self.assertEqual(module._build_rerank_query(original, variants, "original"), original)
+        expanded = module._build_rerank_query(original, variants, "original_plus_variants")
+        self.assertIn(original, expanded)
+        self.assertIn("dynamic field $meta", expanded)
+        self.assertIn("enable_dynamic_field", expanded)
+        self.assertNotIn("ignored third hint", expanded)
 
     def test_query_routes_add_procedural_and_troubleshooting_variants(self):
         from retrieval.query_variants import build_query_variants, infer_query_type

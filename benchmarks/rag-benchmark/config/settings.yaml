@@ -11,16 +11,20 @@ chunking:
 # 检索参数
 retrieval:
   top_k: 10              # 默认检索 top-K
-  rrf_constant_k: 60     # RRF 融合常数
+  rrf_constant_k: 10     # 与客户端在线检索契约一致
   rrf_dense_weight: 1.0
-  rrf_bm25_weight: 1.0
-  rrf_fetch_multiplier: 2
+  rrf_bm25_weight: 0.3
+  rrf_fetch_multiplier: 5
 
 weighted_rrf_grid:
   dense_weight: [1.0]
   bm25_weight: [0.0, 0.05, 0.1, 0.2, 0.3]
   rrf_k: [10, 20, 60]
   fetch_multiplier: [5, 10]
+
+reranker:
+  model_id: "BAAI/bge-reranker-v2-m3"
+  max_length: 512
 
 # 评测参数
 evaluation:

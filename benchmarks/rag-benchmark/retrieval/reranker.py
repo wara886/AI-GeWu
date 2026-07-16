@@ -322,6 +322,39 @@ class RerankScoreCache:
         }
 
 
+def rerank_score_coverage(
+    rows: Sequence[Dict],
+    *,
+    score_key: str = "rerank_score",
+    missing_floor: float = -999.0,
+) -> Dict[str, float | int]:
+    """Report whether every candidate has a real reranker score."""
+    total = len(rows)
+    scored = 0
+    for row in rows:
+        value = row.get(score_key)
+        try:
+            is_scored = value is not None and float(value) > float(missing_floor)
+        except (TypeError, ValueError):
+            is_scored = False
+        scored += int(is_scored)
+    return {
+        "total": total,
+        "scored": scored,
+        "missing": total - scored,
+        "coverage": (scored / total) if total else 1.0,
+    }
+
+
+def require_complete_rerank_scores(rows: Sequence[Dict], *, context: str = "candidates") -> None:
+    coverage = rerank_score_coverage(rows)
+    if int(coverage["missing"]) > 0:
+        raise ValueError(
+            f"{context}: reranker score coverage is {coverage['scored']}/{coverage['total']}; "
+            "fill the model-specific cache before evaluating"
+        )
+
+
 def _reranker_model_id(reranker: Reranker) -> str:
     return str(getattr(reranker, "model_name", getattr(reranker, "name", "reranker")))
 
@@ -589,7 +622,7 @@ class RerankRetriever:
             return list(candidates)
         formatted = []
         for candidate in candidates:
-            text = _metadata_context_text(
+            text = metadata_context_text(
                 candidate,
                 self._chunks_by_id,
                 self._chunks_by_doc,
@@ -598,7 +631,7 @@ class RerankRetriever:
             row = dict(candidate)
             row["text"] = text
             row["rerank_input_mode"] = self._input_mode
-            row["rerank_input_sha256"] = _text_sha256(text)
+            row["rerank_input_sha256"] = text_sha256(text)
             formatted.append(row)
         return formatted
 
@@ -612,7 +645,7 @@ def _chunk_sort_key(chunk: Dict) -> tuple[int, str]:
     return start, str(chunk.get("chunk_id") or "")
 
 
-def _metadata_context_text(
+def metadata_context_text(
     candidate: Dict,
     chunks_by_id: Dict[str, Dict],
     chunks_by_doc: Dict[str, List[Dict]],
@@ -640,6 +673,9 @@ def _metadata_context_text(
         if item.get("chunk_id") == chunk_id:
             center_index = index
             break
+    main_text = str(chunk.get("text") or candidate.get("text") or "")
+    lines.append(f"Chunk: {main_text}")
+
     if center_index is not None:
         left = max(0, center_index - int(neighbor_window))
         right = min(len(doc_chunks), center_index + int(neighbor_window) + 1)
@@ -653,10 +689,13 @@ def _metadata_context_text(
 
     parent_content = str(chunk.get("parent_content") or candidate.get("parent_content") or "")
     if parent_content:
-        lines.append(f"Parent section: {parent_content[:neighbor_chars * 3]}")
-    main_text = str(chunk.get("text") or candidate.get("text") or "")
-    lines.append(f"Chunk: {main_text}")
+        lines.append(f"Parent section: {parent_content[:neighbor_chars]}")
     return "\n".join(lines)
+
+
+# Backwards-compatible aliases for older experiment imports.
+_metadata_context_text = metadata_context_text
+text_sha256 = _text_sha256
 
 
 def _reranker_worker(connection, config: Dict) -> None:

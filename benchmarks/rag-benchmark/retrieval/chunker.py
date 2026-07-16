@@ -174,6 +174,69 @@ def chunk_all_documents(
     return all_chunks
 
 
+def enrich_flat_chunks_with_parent_sections(
+    chunks: List[Dict],
+    documents: List[Dict],
+    *,
+    parent_chunk_size: int = 1200,
+    parent_chunk_overlap: int = 120,
+) -> List[Dict]:
+    """Annotate existing flat chunks with parent/heading context without changing IDs or text.
+
+    This is intended for frozen corpora whose qrels and indexes already reference
+    flat chunk IDs. Parent sections are derived in memory from canonical documents,
+    so vector order, chunk IDs, and benchmark labels remain unchanged.
+    """
+    documents_by_id = {str(document.get("doc_id") or ""): document for document in documents}
+    parents_by_doc: Dict[str, List[Dict[str, Any]]] = {}
+    enriched: List[Dict] = []
+    for chunk in chunks:
+        row = dict(chunk)
+        metadata = dict(row.get("metadata") or {})
+        doc_id = str(row.get("doc_id") or "")
+        document = documents_by_id.get(doc_id)
+        if document is None:
+            enriched.append(row)
+            continue
+        parents = parents_by_doc.get(doc_id)
+        if parents is None:
+            parents = _parent_sections(
+                str(document.get("text") or ""),
+                parent_chunk_size=parent_chunk_size,
+                parent_chunk_overlap=parent_chunk_overlap,
+                fallback_title=str(document.get("title") or ""),
+            )
+            parents_by_doc[doc_id] = parents
+        start = int(metadata.get("chunk_start", 0) or 0)
+        end = int(metadata.get("chunk_end", start + len(str(row.get("text") or ""))) or start)
+        matches = []
+        for parent_idx, parent in enumerate(parents):
+            overlap = max(0, min(end, int(parent["end"])) - max(start, int(parent["start"])))
+            if overlap:
+                matches.append((overlap, -abs(start - int(parent["start"])), parent_idx, parent))
+        if not matches:
+            enriched.append(row)
+            continue
+        _overlap, _distance, parent_idx, parent = max(matches, key=lambda item: (item[0], item[1], -item[2]))
+        metadata.update({
+            "parent_chunk_idx": parent_idx,
+            "parent_start": parent["start"],
+            "parent_end": parent["end"],
+            "parent_content": parent["text"],
+            "section_title_path": parent["section_title_path"],
+            "section_heading": parent["section_heading"],
+        })
+        row.update({
+            "parent_content": parent["text"],
+            "parent_chunk_idx": parent_idx,
+            "section_title_path": parent["section_title_path"],
+            "section_heading": parent["section_heading"],
+            "metadata": metadata,
+        })
+        enriched.append(row)
+    return enriched
+
+
 def _parent_sections(
     text: str,
     *,

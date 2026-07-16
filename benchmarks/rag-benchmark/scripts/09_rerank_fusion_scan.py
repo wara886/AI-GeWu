@@ -20,20 +20,25 @@ from typing import Callable, Dict, List, Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from benchmark_artifacts import assert_artifact_current
-from benchmark_data import load_chunks, load_golden_queries
+from benchmark_data import load_chunks, load_documents, load_golden_queries
 from benchmark_policy import get_policy, resolve_project_path
 from config import load_config
 from retrieval.bm25 import BM25Retriever
 from retrieval.candidate_window import CandidateWindowRetriever
+from retrieval.chunker import enrich_flat_chunks_with_parent_sections
 from retrieval.dense import DenseRetriever
 from retrieval.eval.metrics import evaluate_retrieval, mean_metrics
 from retrieval.hybrid import HybridRetriever
 from retrieval.metadata_boost import MetadataFusionRetriever, MetadataKeywordRetriever
-from retrieval.reranker import RerankScoreCache
-
-
-RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"
-RERANKER_MAX_LENGTH = 512
+from retrieval.query_rewrite import QueryRewriteRetriever
+from retrieval.query_variants import build_query_variant_map, has_rerank_query_expansion
+from retrieval.reranker import (
+    RerankScoreCache,
+    metadata_context_text,
+    rerank_score_coverage,
+    require_complete_rerank_scores,
+    text_sha256,
+)
 
 
 def _round_metrics(metrics: Dict) -> Dict:
@@ -109,6 +114,50 @@ def _rank_candidates(
     return selected
 
 
+def _limit_rerank_candidates(rows: List[Dict], rerank_top_n: int) -> List[Dict]:
+    """Limit expanded recall rows to the product cross-encoder contract."""
+    limit = max(1, int(rerank_top_n or 1))
+    return [dict(row) for row in rows[:limit]]
+
+
+def _search_candidate_union(
+    retriever,
+    *,
+    query: str,
+    variants: List[str],
+    top_k: int,
+    rrf_k: int,
+    rewrite_weight: float,
+) -> List[Dict]:
+    """Union original and deterministic-variant recall before reranking."""
+    if not variants:
+        return retriever.search(query, top_k=top_k)
+    expanded = QueryRewriteRetriever(
+        retriever,
+        rewrites_by_query={query: variants},
+        rrf_k=rrf_k,
+        fetch_multiplier=1,
+        original_weight=1.0,
+        rewrite_weight=rewrite_weight,
+    )
+    return expanded.search(query, top_k=top_k)
+
+
+def _build_rerank_query(query: str, variants: List[str], mode: str) -> str:
+    """Build a deterministic cross-lingual reranker query without changing recall."""
+    normalized_mode = str(mode or "original").strip().lower()
+    if normalized_mode == "original":
+        return query
+    if normalized_mode != "original_plus_variants":
+        raise ValueError(f"unsupported rerank query mode: {mode}")
+    if not has_rerank_query_expansion(query):
+        return query
+    hints = [str(value).strip() for value in variants if str(value).strip()][:2]
+    if not hints:
+        return query
+    return f"{query}\nRetrieval terminology: {' ; '.join(hints)}"
+
+
 def _build_dense_retriever(root: Path, chunks: List[Dict], mapping: Dict[str, int], config):
     import faiss
 
@@ -151,6 +200,14 @@ def _build_candidates(args, root: Path, config) -> tuple[List[Dict], Dict]:
     policy = get_policy(args.benchmark_version)
     chunks_path = root / "data/chunks/chunks.jsonl"
     chunks = load_chunks(chunks_path, formal=True)
+    if getattr(args, "enrich_parent_context", False):
+        documents = load_documents(root / "data/corpus/documents.jsonl", formal=True)
+        chunks = enrich_flat_chunks_with_parent_sections(
+            chunks,
+            documents,
+            parent_chunk_size=config.parent_chunk_size,
+            parent_chunk_overlap=config.parent_chunk_overlap,
+        )
     queries = load_golden_queries(resolve_project_path(root, args.queries or policy.default_queries))
     mapping = {chunk["chunk_id"]: index for index, chunk in enumerate(chunks)}
 
@@ -180,6 +237,16 @@ def _build_candidates(args, root: Path, config) -> tuple[List[Dict], Dict]:
             ),
             metadata_weight=float(args.metadata_weight),
         )
+    query_variant_count = 0
+    query_variants = {}
+    if getattr(args, "enable_query_variants", False):
+        query_variants = build_query_variant_map(
+            queries,
+            max_variants=int(getattr(args, "max_query_variants", 6)),
+            enable_routes=bool(getattr(args, "enable_query_routes", False)),
+            grounded_only=True,
+        )
+        query_variant_count = len(query_variants)
     windowed = CandidateWindowRetriever(
         base_retriever,
         chunks,
@@ -187,32 +254,90 @@ def _build_candidates(args, root: Path, config) -> tuple[List[Dict], Dict]:
         neighbor_window=args.candidate_neighbor_window,
         candidate_max_n=args.candidate_max_n,
     )
+    chunks_by_id = {str(chunk.get("chunk_id") or ""): chunk for chunk in chunks}
+    chunks_by_doc: Dict[str, List[Dict]] = defaultdict(list)
+    for chunk in chunks:
+        doc_id = str(chunk.get("doc_id") or "")
+        if doc_id:
+            chunks_by_doc[doc_id].append(chunk)
+    for doc_chunks in chunks_by_doc.values():
+        doc_chunks.sort(
+            key=lambda chunk: (
+                int((chunk.get("metadata") or {}).get("chunk_start", 0) or 0),
+                str(chunk.get("chunk_id") or ""),
+            )
+        )
 
+    reranker_model_id = config.reranker_model_id
+    reranker_max_length = config.reranker_max_length
     cache = RerankScoreCache(
         resolve_project_path(root, args.rerank_score_cache),
         readonly=not bool(args.fill_cache_misses),
     )
-    live_reranker = None
-    if args.fill_cache_misses:
-        from retrieval.reranker import IsolatedReranker
-
-        live_reranker = IsolatedReranker(model_name=RERANKER_MODEL)
     per_query_candidates = []
+    pending_rerank_batches = []
+    expanded_rerank_queries = 0
     missing_scores = 0
     filled_scores = 0
     for query in queries:
+        variants = query_variants.get(query["query"], [])
+        rerank_query_text = _build_rerank_query(
+            query["query"],
+            variants,
+            str(getattr(args, "rerank_query_mode", "original") or "original"),
+        )
+        expanded_rerank_queries += int(rerank_query_text != query["query"])
         candidate_fetch_k = max(int(args.result_top_k), int(args.rerank_top_n))
-        candidates = windowed.search(query["query"], top_k=candidate_fetch_k)
+        candidates = _limit_rerank_candidates(
+            _search_candidate_union(
+                windowed,
+                query=query["query"],
+                variants=variants,
+                top_k=candidate_fetch_k,
+                rrf_k=int(weighted_params.get("rrf_k", config.rrf_constant_k)),
+                rewrite_weight=float(getattr(args, "query_variant_weight", 0.6)),
+            ),
+            args.rerank_top_n,
+        )
+        variant_scores: Dict[str, float] = defaultdict(float)
+        variant_best_rank: Dict[str, int] = {}
+        variant_match_count: Dict[str, int] = defaultdict(int)
+        for variant in variants:
+            for rank, candidate in enumerate(base_retriever.search(variant, top_k=candidate_fetch_k), start=1):
+                chunk_id = str(candidate.get("chunk_id") or "")
+                if not chunk_id:
+                    continue
+                variant_scores[chunk_id] += float(getattr(args, "query_variant_weight", 0.6)) / (
+                    int(weighted_params.get("rrf_k", config.rrf_constant_k)) + rank
+                )
+                variant_best_rank[chunk_id] = min(rank, variant_best_rank.get(chunk_id, rank))
+                variant_match_count[chunk_id] += 1
         enriched = []
         missing_pairs = []
         missing_indices = []
         for index, candidate in enumerate(candidates, start=1):
+            rerank_input_mode = str(
+                getattr(args, "rerank_input_mode", "metadata_context") or "metadata_context"
+            )
+            if rerank_input_mode == "metadata_context":
+                rerank_text = metadata_context_text(
+                    candidate,
+                    chunks_by_id,
+                    chunks_by_doc,
+                    neighbor_window=int(getattr(args, "rerank_input_neighbor_window", 1) or 0),
+                )
+                rerank_input_sha256 = text_sha256(rerank_text)
+            elif rerank_input_mode == "raw":
+                rerank_text = str(candidate.get("text") or "")
+                rerank_input_sha256 = ""
+            else:
+                raise ValueError(f"unsupported rerank input mode: {rerank_input_mode}")
             score = cache.get(
-                query["query"],
+                rerank_query_text,
                 str(candidate.get("chunk_id") or ""),
-                RERANKER_MODEL,
-                RERANKER_MAX_LENGTH,
-                "",
+                reranker_model_id,
+                reranker_max_length,
+                rerank_input_sha256,
             )
             if score is None:
                 missing_scores += 1
@@ -220,43 +345,25 @@ def _build_candidates(args, root: Path, config) -> tuple[List[Dict], Dict]:
             row["candidate_rank"] = index
             row["source_rank"] = int(candidate.get("candidate_source_rank") or index)
             row["rerank_score"] = float(score) if score is not None else None
+            row["rerank_input_mode"] = rerank_input_mode
+            row["rerank_input_sha256"] = rerank_input_sha256
             row["pre_score"] = float(candidate.get("score", 0.0))
             row["metadata_score"] = _metadata_score(candidate)
+            row["variant_score"] = float(variant_scores.get(str(candidate.get("chunk_id") or ""), 0.0))
+            row["variant_best_rank"] = int(variant_best_rank.get(str(candidate.get("chunk_id") or ""), 9999))
+            row["variant_match_count"] = int(variant_match_count.get(str(candidate.get("chunk_id") or ""), 0))
             row["group_doc_key"] = _group_key(row, "doc")
+            row["group_source_key"] = _group_key(row, "source")
             row["group_parent_key"] = _group_key(row, "parent")
             row["group_section_key"] = _group_key(row, "section")
             if score is None:
-                missing_pairs.append(row)
+                scoring_row = dict(row)
+                scoring_row["text"] = rerank_text
+                missing_pairs.append(scoring_row)
                 missing_indices.append(len(enriched))
             enriched.append(row)
-        if missing_pairs and live_reranker is not None:
-            live_scores = live_reranker.score(query["query"], missing_pairs)
-            if len(live_scores) != len(missing_pairs):
-                raise ValueError(
-                    f"reranker returned {len(live_scores)} scores for "
-                    f"{len(missing_pairs)} missing pairs"
-                )
-            for row_index, pair, live_score in zip(missing_indices, missing_pairs, live_scores):
-                value = float(live_score)
-                enriched[row_index]["rerank_score"] = value
-                cache.put(
-                    query["query"],
-                    str(pair.get("chunk_id") or ""),
-                    RERANKER_MODEL,
-                    RERANKER_MAX_LENGTH,
-                    value,
-                    "",
-                )
-                filled_scores += 1
-        for row in enriched:
-            if row["rerank_score"] is None:
-                row["rerank_score"] = -1000.0
-        enriched.sort(key=lambda item: item["rerank_score"], reverse=True)
-        for rank, row in enumerate(enriched, start=1):
-            row["rerank_rank"] = rank
-        _normalize(enriched, "rerank_score", "rerank_z")
-        _normalize(enriched, "pre_score", "pre_z")
-        _normalize(enriched, "metadata_score", "metadata_z")
+        if missing_pairs:
+            pending_rerank_batches.append((rerank_query_text, enriched, missing_indices, missing_pairs))
         per_query_candidates.append({
             "qid": query["qid"],
             "query": query["query"],
@@ -273,14 +380,74 @@ def _build_candidates(args, root: Path, config) -> tuple[List[Dict], Dict]:
         embedder.close()
     except AttributeError:
         pass
-    if live_reranker is not None:
-        live_reranker.close()
+
+    live_reranker = None
+    if args.fill_cache_misses and pending_rerank_batches:
+        from retrieval.reranker import IsolatedReranker
+
+        live_reranker = IsolatedReranker(
+            model_name=reranker_model_id,
+            batch_size=int(getattr(args, "reranker_batch_size", 8) or 8),
+            max_length=reranker_max_length,
+        )
+        try:
+            for query_text, enriched, missing_indices, missing_pairs in pending_rerank_batches:
+                live_scores = live_reranker.score(query_text, missing_pairs)
+                if len(live_scores) != len(missing_pairs):
+                    raise ValueError(
+                        f"reranker returned {len(live_scores)} scores for "
+                        f"{len(missing_pairs)} missing pairs"
+                    )
+                for row_index, pair, live_score in zip(missing_indices, missing_pairs, live_scores):
+                    value = float(live_score)
+                    enriched[row_index]["rerank_score"] = value
+                    cache.put(
+                        query_text,
+                        str(pair.get("chunk_id") or ""),
+                        reranker_model_id,
+                        reranker_max_length,
+                        value,
+                        str(pair.get("rerank_input_sha256") or ""),
+                    )
+                    filled_scores += 1
+        finally:
+            live_reranker.close()
+
+    for item in per_query_candidates:
+        candidates = item["candidates"]
+        for row in candidates:
+            if row["rerank_score"] is None:
+                row["rerank_score"] = -1000.0
+        candidates.sort(key=lambda row: row["rerank_score"], reverse=True)
+        for rank, row in enumerate(candidates, start=1):
+            row["rerank_rank"] = rank
+        _normalize(candidates, "rerank_score", "rerank_z")
+        _normalize(candidates, "pre_score", "pre_z")
+        _normalize(candidates, "metadata_score", "metadata_z")
+        _normalize(candidates, "variant_score", "variant_z")
+    flat_candidates = [candidate for item in per_query_candidates for candidate in item["candidates"]]
+    score_coverage = rerank_score_coverage(flat_candidates)
+    if bool(getattr(args, "require_complete_rerank_scores", True)):
+        require_complete_rerank_scores(flat_candidates, context="benchmark candidates")
     runtime = {
         "candidate_queries": len(per_query_candidates),
         "candidate_count": sum(len(item["candidates"]) for item in per_query_candidates),
         "missing_rerank_scores": missing_scores,
         "filled_rerank_scores": filled_scores,
+        "execution_phases": ["candidate_acquisition", "reranker_cache_fill", "ranking"],
         "cache": cache.stats(),
+        "reranker_model_id": reranker_model_id,
+        "reranker_max_length": reranker_max_length,
+        "reranker_batch_size": int(getattr(args, "reranker_batch_size", 8) or 8),
+        "reranker_input_mode": str(
+            getattr(args, "rerank_input_mode", "metadata_context") or "metadata_context"
+        ),
+        "reranker_input_neighbor_window": int(
+            getattr(args, "rerank_input_neighbor_window", 1) or 0
+        ),
+        "reranker_query_mode": str(getattr(args, "rerank_query_mode", "original") or "original"),
+        "expanded_reranker_queries": expanded_rerank_queries,
+        "reranker_score_coverage": score_coverage,
         "weighted_params": weighted_params,
         "base_retriever": getattr(base_retriever, "name", ""),
         "candidate_neighbor_window": args.candidate_neighbor_window,
@@ -289,6 +456,10 @@ def _build_candidates(args, root: Path, config) -> tuple[List[Dict], Dict]:
         "result_top_k": args.result_top_k,
         "metadata_boost_enabled": bool(args.enable_metadata_boost),
         "metadata_weight": float(args.metadata_weight),
+        "parent_context_enriched": bool(getattr(args, "enrich_parent_context", False)),
+        "parent_context_chunks": sum(1 for chunk in chunks if chunk.get("parent_content")),
+        "query_variants_enabled": bool(getattr(args, "enable_query_variants", False)),
+        "query_variants_count": query_variant_count,
     }
     return per_query_candidates, runtime
 
@@ -320,7 +491,7 @@ def _scan(per_query_candidates: List[Dict]) -> List[Dict]:
         )
 
     for candidate_weight in (0.0, 0.03, 0.05, 0.08, 0.1, 0.12, 0.15, 0.2, 0.3):
-        for group_mode in ("doc", "parent", "section"):
+        for group_mode in ("doc", "source", "parent", "section"):
             for group_top_n in (1, 2, 3, 4):
                 _attach_group_scores(
                     per_query_candidates,
@@ -347,7 +518,7 @@ def _scan(per_query_candidates: List[Dict]) -> List[Dict]:
                     )
 
     for candidate_weight in (0.0, 0.05, 0.1, 0.15):
-        for group_mode in ("doc", "parent", "section"):
+        for group_mode in ("doc", "source", "parent", "section"):
             for group_top_n in (1, 2, 3):
                 _attach_group_scores(
                     per_query_candidates,
@@ -494,6 +665,18 @@ def _attach_group_scores(
 def _group_key(row: Dict, group_score_mode: str):
     if group_score_mode == "doc":
         return row.get("doc_id") or row.get("chunk_id")
+    if group_score_mode == "source":
+        # Corpus collection can split one physical source file into multiple
+        # fragments, each with a different doc_id.  Treat those fragments as
+        # one logical document without relying on query/qrel provenance.
+        repo = str(row.get("repo_url") or "").strip()
+        path = str(row.get("source_path") or "").strip()
+        source_url = str(row.get("source_url") or "").strip()
+        if repo and path:
+            return (repo.rstrip("/"), path.lstrip("/"))
+        if source_url:
+            return source_url
+        return row.get("doc_id") or row.get("chunk_id")
     if group_score_mode == "parent":
         parent_idx = row.get("parent_chunk_idx")
         metadata = row.get("metadata") or {}
@@ -538,16 +721,48 @@ def main() -> None:
     parser.add_argument("--candidate-neighbor-window", type=int, default=3)
     parser.add_argument("--candidate-max-n", type=int, default=200)
     parser.add_argument("--rerank-top-n", type=int, default=50)
-    parser.add_argument("--result-top-k", type=int, default=100)
+    parser.add_argument(
+        "--rerank-input-mode",
+        choices=["raw", "metadata_context"],
+        default="metadata_context",
+    )
+    parser.add_argument("--rerank-input-neighbor-window", type=int, default=1)
+    parser.add_argument("--reranker-batch-size", type=int, default=8)
+    parser.add_argument(
+        "--rerank-query-mode",
+        choices=["original", "original_plus_variants"],
+        default="original",
+    )
+    parser.add_argument("--result-top-k", type=int, default=10)
     parser.add_argument("--enable-metadata-boost", action="store_true")
     parser.add_argument("--metadata-weight", type=float, default=0.75)
+    parser.add_argument(
+        "--enrich-parent-context",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Derive parent/section metadata in memory without changing frozen chunk IDs.",
+    )
+    parser.add_argument(
+        "--enable-query-variants",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    parser.add_argument("--enable-query-routes", action="store_true")
+    parser.add_argument("--max-query-variants", type=int, default=6)
+    parser.add_argument("--query-variant-weight", type=float, default=0.6)
     parser.add_argument(
         "--fill-cache-misses",
         action="store_true",
         help="Score and persist missing reranker cache entries before scanning.",
     )
+    parser.add_argument(
+        "--allow-missing-rerank-scores",
+        action="store_true",
+        help="Diagnostic only: formal evaluation rejects sentinel scores by default.",
+    )
     parser.add_argument("--output", default="results/experiments/v2-5-rerank-fusion-scan/scan.json")
     args = parser.parse_args()
+    args.require_complete_rerank_scores = not args.allow_missing_rerank_scores
 
     root = Path(__file__).resolve().parent.parent
     config = load_config()

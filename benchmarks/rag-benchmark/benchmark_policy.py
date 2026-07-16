@@ -74,6 +74,28 @@ POLICIES: Dict[str, BenchmarkPolicy] = {
         default_neighbor_window=2,
         default_judge_document_candidates=True,
     ),
+    "v2.20": BenchmarkPolicy(
+        version="v2.20",
+        prompt_version="golden-v2.20",
+        query_plan={
+            "factual": {"document": 20, "scenario": 20},
+            "procedural": {"document": 22, "scenario": 23},
+            "comparative": {"document": 15, "scenario": 15},
+            "troubleshooting": {"document": 18, "scenario": 17},
+        },
+        qid_prefix="qv2_",
+        query_count=150,
+        min_reviewed=150,
+        min_avg_relevant_chunks=2.0,
+        default_queries="data/golden_queries/v2_20/queries.jsonl",
+        default_review_csv="data/golden_queries/v2_20/double_review.csv",
+        default_results_dir="results/v2_20",
+        default_bm25_candidates=30,
+        default_dense_candidates=30,
+        default_hard_negatives=5,
+        default_neighbor_window=2,
+        default_judge_document_candidates=True,
+    ),
 }
 
 

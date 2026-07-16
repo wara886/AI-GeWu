@@ -78,3 +78,4 @@ benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/*
 !benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-frozen-qrel-listwise.json
 !benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-source-frozen-qrel-listwise.json
 benchmarks/rag-benchmark/results/review/
+benchmarks/rag-benchmark/data/golden_queries/v2_20/double_review.csv

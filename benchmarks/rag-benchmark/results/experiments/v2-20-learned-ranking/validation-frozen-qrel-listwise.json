@@ -1,0 +1,820 @@
+{
+  "schema_version": 1,
+  "candidate_artifact": "results/experiments/v2-20-learned-ranking/validation_candidates_frozen_qrel.jsonl",
+  "query_count": 30,
+  "model": "mimo-v2.5",
+  "metrics": {
+    "hit_rate@1": 0.7666666666666667,
+    "hit_rate@10": 0.9666666666666667,
+    "hit_rate@3": 0.9333333333333333,
+    "hit_rate@5": 0.9333333333333333,
+    "mrr": 0.8486111111111111,
+    "ndcg@10": 0.7926741937257247,
+    "ndcg@3": 0.774581025754458,
+    "ndcg@5": 0.7819606988151674,
+    "recall@1": 0.21544973544973547,
+    "recall@10": 0.8417027417027417,
+    "recall@3": 0.6074098124098124,
+    "recall@5": 0.7437217412217413
+  },
+  "target_ndcg@10": 0.8,
+  "target_passed": false,
+  "diagnostic_counts": {
+    "miss": 1,
+    "low_ndcg": 10,
+    "multi_evidence_missing": 13,
+    "ranking_error": 6
+  },
+  "diagnostics": {
+    "miss": [
+      {
+        "qid": "qv2_113",
+        "query": "在Go语言中，将常量值转换为类型参数时，结果值的类型和常量性会如何变化？",
+        "hit@10": 0.0,
+        "recall@10": 0.0,
+        "ndcg@10": 0.0,
+        "relevant_count": 3,
+        "relevant_ranks": [],
+        "top10": [
+          "doc_10f1a62fd62e96492144_000450",
+          "doc_10f1a62fd62e96492144_000150",
+          "doc_10f1a62fd62e96492144_000000",
+          "doc_10f1a62fd62e96492144_000300",
+          "doc_b40bdc693a9215402d40_000450",
+          "doc_b40bdc693a9215402d40_000600",
+          "doc_ac98367c03d28f987d1b_000600",
+          "doc_ac98367c03d28f987d1b_000300",
+          "doc_b40bdc693a9215402d40_000150",
+          "doc_f018e834bab683bbc933_001650"
+        ]
+      }
+    ],
+    "low_ndcg": [
+      {
+        "qid": "qv2_003",
+        "query": "在 Kafka Connect 中，要使消费者只读取已提交的事务消息，可以设置哪个 worker 属性？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.708995963673403,
+        "relevant_count": 3,
+        "relevant_ranks": [
+          2,
+          3,
+          4
+        ],
+        "top10": [
+          "doc_2c8b5100e688f89de0ad_000750",
+          "doc_2c8b5100e688f89de0ad_000900",
+          "doc_2c8b5100e688f89de0ad_001050",
+          "doc_2c8b5100e688f89de0ad_001200",
+          "doc_2c8b5100e688f89de0ad_000600",
+          "doc_2c8b5100e688f89de0ad_000450",
+          "doc_2c8b5100e688f89de0ad_001350",
+          "doc_b6a8376f044fea3b0416_001800",
+          "doc_b6a8376f044fea3b0416_001950",
+          "doc_c522580dd59195eb4b20_001650"
+        ]
+      },
+      {
+        "qid": "qv2_009",
+        "query": "在 rag-agent 领域中，当需要进行更复杂的定制时，官方推荐如何扩展基础检索器？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.7967075809905066,
+        "relevant_count": 2,
+        "relevant_ranks": [
+          1,
+          2
+        ],
+        "top10": [
+          "doc_b0f8a6562191ab1422f1_001650",
+          "doc_b0f8a6562191ab1422f1_001800",
+          "doc_b0f8a6562191ab1422f1_001500",
+          "doc_b0f8a6562191ab1422f1_001950",
+          "doc_b0f8a6562191ab1422f1_002100",
+          "doc_7b1207b32a0f9495edee_000600",
+          "doc_7b1207b32a0f9495edee_000450",
+          "doc_7b1207b32a0f9495edee_000150",
+          "doc_7b1207b32a0f9495edee_000750",
+          "doc_7b1207b32a0f9495edee_000300"
+        ]
+      },
+      {
+        "qid": "qv2_010",
+        "query": "在Milvus中，如何通过Python SDK向集合中插入包含自定义字段的数据？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.6309297535714575,
+        "relevant_count": 1,
+        "relevant_ranks": [
+          2
+        ],
+        "top10": [
+          "doc_49fa41d644f12cf81b5f_000000",
+          "doc_49fa41d644f12cf81b5f_000150",
+          "doc_49fa41d644f12cf81b5f_000300",
+          "doc_49fa41d644f12cf81b5f_000600",
+          "doc_49fa41d644f12cf81b5f_000750",
+          "doc_49fa41d644f12cf81b5f_000450",
+          "doc_a5a28e91e79fd772c7bd_000000",
+          "doc_a7722048e205f7ad8853_000000",
+          "doc_a7722048e205f7ad8853_000300",
+          "doc_c63ef3c0f0e613996e9b_000750"
+        ]
+      },
+      {
+        "qid": "qv2_058",
+        "query": "在配置 agent protocol 的服务器路径时遇到问题，相对路径无效，应该怎么处理？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.5,
+        "relevant_count": 1,
+        "relevant_ranks": [
+          3
+        ],
+        "top10": [
+          "doc_e18413dc2376554ee0e0_000000",
+          "doc_e18413dc2376554ee0e0_000150",
+          "doc_be1c17d41ee06589f527_001800",
+          "doc_be1c17d41ee06589f527_001950",
+          "doc_be1c17d41ee06589f527_001650",
+          "doc_be1c17d41ee06589f527_002100",
+          "doc_e18413dc2376554ee0e0_000300",
+          "doc_e18413dc2376554ee0e0_000450",
+          "doc_e18413dc2376554ee0e0_000900",
+          "doc_e18413dc2376554ee0e0_000600"
+        ]
+      },
+      {
+        "qid": "qv2_076",
+        "query": "在 Kubernetes 中，当我对某个 Deployment 执行了 rollout restart 操作后，如何确保相关的 CoreDNS Pod 也进行了重新平衡？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.6934264036172708,
+        "relevant_count": 2,
+        "relevant_ranks": [
+          2,
+          3
+        ],
+        "top10": [
+          "doc_320a71aa34ff4e000f2e_000300",
+          "doc_320a71aa34ff4e000f2e_000600",
+          "doc_320a71aa34ff4e000f2e_000450",
+          "doc_320a71aa34ff4e000f2e_000750",
+          "doc_320a71aa34ff4e000f2e_000150",
+          "doc_320a71aa34ff4e000f2e_000900",
+          "doc_572c8c55fca8ca694561_000900",
+          "doc_572c8c55fca8ca694561_001200",
+          "doc_572c8c55fca8ca694561_001500",
+          "doc_52bd45e935d3a340a11f_001650"
+        ]
+      },
+      {
+        "qid": "qv2_081",
+        "query": "在搜索服务中手动创建模型时，需要获取什么标识符才能进行后续步骤？",
+        "hit@10": 1.0,
+        "recall@10": 0.8,
+        "ndcg@10": 0.6776608885213063,
+        "relevant_count": 5,
+        "relevant_ranks": [
+          1,
+          4,
+          5,
+          6,
+          11
+        ],
+        "top10": [
+          "doc_af36a0fc7cad4aba288e_001050",
+          "doc_af36a0fc7cad4aba288e_001500",
+          "doc_af36a0fc7cad4aba288e_001650",
+          "doc_af36a0fc7cad4aba288e_000900",
+          "doc_af36a0fc7cad4aba288e_001200",
+          "doc_af36a0fc7cad4aba288e_001350",
+          "doc_af36a0fc7cad4aba288e_001800",
+          "doc_24948737659024902b78_002100",
+          "doc_24948737659024902b78_001950",
+          "doc_af36a0fc7cad4aba288e_000600"
+        ]
+      },
+      {
+        "qid": "qv2_089",
+        "query": "在Go语言中，对于同步原语（如互斥锁、读写锁等），官方文档通常会提供哪些方面的保证信息？",
+        "hit@10": 1.0,
+        "recall@10": 0.14285714285714285,
+        "ndcg@10": 0.03600698936744334,
+        "relevant_count": 7,
+        "relevant_ranks": [
+          8,
+          17
+        ],
+        "top10": [
+          "doc_aea0901bd8263f075e0f_000300",
+          "doc_aea0901bd8263f075e0f_000150",
+          "doc_85674246e3c1570809ca_000300",
+          "doc_85674246e3c1570809ca_001350",
+          "doc_3947a2cf12c53890f415_001800",
+          "doc_3947a2cf12c53890f415_001350",
+          "doc_3947a2cf12c53890f415_001650",
+          "doc_3947a2cf12c53890f415_001500",
+          "doc_85674246e3c1570809ca_000150",
+          "doc_3947a2cf12c53890f415_001200"
+        ]
+      },
+      {
+        "qid": "qv2_094",
+        "query": "在OpenSearch中，如何为搜索请求指定一个已创建的搜索管道？",
+        "hit@10": 1.0,
+        "recall@10": 0.5833333333333334,
+        "ndcg@10": 0.5195100255726508,
+        "relevant_count": 12,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          4,
+          6,
+          7,
+          8,
+          14,
+          21
+        ],
+        "top10": [
+          "doc_7ecfa899ed826de2ef1b_000150",
+          "doc_7ecfa899ed826de2ef1b_000300",
+          "doc_7ecfa899ed826de2ef1b_000450",
+          "doc_7ecfa899ed826de2ef1b_000600",
+          "doc_7ecfa899ed826de2ef1b_001350",
+          "doc_7ecfa899ed826de2ef1b_000750",
+          "doc_7ecfa899ed826de2ef1b_001200",
+          "doc_7ecfa899ed826de2ef1b_000900",
+          "doc_7ecfa899ed826de2ef1b_001050",
+          "doc_7ecfa899ed826de2ef1b_001800"
+        ]
+      },
+      {
+        "qid": "qv2_113",
+        "query": "在Go语言中，将常量值转换为类型参数时，结果值的类型和常量性会如何变化？",
+        "hit@10": 0.0,
+        "recall@10": 0.0,
+        "ndcg@10": 0.0,
+        "relevant_count": 3,
+        "relevant_ranks": [],
+        "top10": [
+          "doc_10f1a62fd62e96492144_000450",
+          "doc_10f1a62fd62e96492144_000150",
+          "doc_10f1a62fd62e96492144_000000",
+          "doc_10f1a62fd62e96492144_000300",
+          "doc_b40bdc693a9215402d40_000450",
+          "doc_b40bdc693a9215402d40_000600",
+          "doc_ac98367c03d28f987d1b_000600",
+          "doc_ac98367c03d28f987d1b_000300",
+          "doc_b40bdc693a9215402d40_000150",
+          "doc_f018e834bab683bbc933_001650"
+        ]
+      },
+      {
+        "qid": "qv2_114",
+        "query": "在Kubernetes中，如何使用ConfigMap来配置Nginx服务的安全设置，并验证其是否成功创建？",
+        "hit@10": 1.0,
+        "recall@10": 0.7272727272727273,
+        "ndcg@10": 0.661230429118023,
+        "relevant_count": 11,
+        "relevant_ranks": [
+          2,
+          3,
+          4,
+          5,
+          7,
+          8,
+          9,
+          10,
+          12
+        ],
+        "top10": [
+          "doc_c84bf3b0257e8da85454_000900",
+          "doc_c84bf3b0257e8da85454_001500",
+          "doc_c84bf3b0257e8da85454_001350",
+          "doc_c84bf3b0257e8da85454_001200",
+          "doc_c84bf3b0257e8da85454_001050",
+          "doc_c84bf3b0257e8da85454_001650",
+          "doc_c84bf3b0257e8da85454_000600",
+          "doc_c84bf3b0257e8da85454_000750",
+          "doc_c84bf3b0257e8da85454_000450",
+          "doc_c84bf3b0257e8da85454_000300"
+        ]
+      }
+    ],
+    "multi_evidence_missing": [
+      {
+        "qid": "qv2_037",
+        "query": "如何通过CSV文件为Docker组织邀请多名成员？",
+        "hit@10": 1.0,
+        "recall@10": 0.8,
+        "ndcg@10": 0.878866987753439,
+        "relevant_count": 10,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          5,
+          6,
+          7,
+          8,
+          9,
+          11,
+          12
+        ],
+        "top10": [
+          "doc_8ff226c68892642a2068_000000",
+          "doc_8ff226c68892642a2068_000150",
+          "doc_8ff226c68892642a2068_000450",
+          "doc_8ff226c68892642a2068_000300",
+          "doc_8ff226c68892642a2068_000750",
+          "doc_8ff226c68892642a2068_000600",
+          "doc_8ff226c68892642a2068_000900",
+          "doc_8ff226c68892642a2068_001200",
+          "doc_8ff226c68892642a2068_001350",
+          "doc_8ff226c68892642a2068_001050"
+        ]
+      },
+      {
+        "qid": "qv2_046",
+        "query": "在agent协议中，如何为代理选择工具发现策略？如果希望模型能处理同义词和语义匹配，应该优先考虑哪种策略？",
+        "hit@10": 1.0,
+        "recall@10": 0.6,
+        "ndcg@10": 0.8866167491742403,
+        "relevant_count": 5,
+        "relevant_ranks": [
+          1,
+          2,
+          3
+        ],
+        "top10": [
+          "doc_59c906a058f11561c74c_000300",
+          "doc_59c906a058f11561c74c_000150",
+          "doc_59c906a058f11561c74c_000000",
+          "doc_7b1207b32a0f9495edee_000900",
+          "doc_7b1207b32a0f9495edee_000750",
+          "doc_be5882750b728716515c_001650",
+          "doc_be5882750b728716515c_001500",
+          "doc_e53aa80d972edfd55e2b_000900",
+          "doc_e53aa80d972edfd55e2b_000600",
+          "doc_7b1207b32a0f9495edee_000300"
+        ]
+      },
+      {
+        "qid": "qv2_048",
+        "query": "在PostgreSQL开发中，如何正确处理来自pg_ctl的启动和关闭信号，避免在套接字操作时出现竞态条件？",
+        "hit@10": 1.0,
+        "recall@10": 0.6666666666666666,
+        "ndcg@10": 0.8344475896326595,
+        "relevant_count": 3,
+        "relevant_ranks": [
+          1,
+          3
+        ],
+        "top10": [
+          "doc_a61e63be34e6d18dc975_001500",
+          "doc_a61e63be34e6d18dc975_001350",
+          "doc_a61e63be34e6d18dc975_001650",
+          "doc_a61e63be34e6d18dc975_001200",
+          "doc_ff95dbf313560917cfb6_000750",
+          "doc_ff95dbf313560917cfb6_000900",
+          "doc_ff95dbf313560917cfb6_000150",
+          "doc_ff95dbf313560917cfb6_001650",
+          "doc_ff95dbf313560917cfb6_000450",
+          "doc_ff95dbf313560917cfb6_000300"
+        ]
+      },
+      {
+        "qid": "qv2_053",
+        "query": "如何在default命名空间中创建一个名为my-new-cron-object的CronTab定制对象？",
+        "hit@10": 1.0,
+        "recall@10": 0.8571428571428571,
+        "ndcg@10": 0.9291597851950607,
+        "relevant_count": 7,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          11
+        ],
+        "top10": [
+          "doc_2b550d1ef8896122ec0e_000300",
+          "doc_2b550d1ef8896122ec0e_000150",
+          "doc_2b550d1ef8896122ec0e_000000",
+          "doc_2b550d1ef8896122ec0e_000450",
+          "doc_2b550d1ef8896122ec0e_000900",
+          "doc_2b550d1ef8896122ec0e_000600",
+          "doc_2b550d1ef8896122ec0e_000750",
+          "doc_2b550d1ef8896122ec0e_001800",
+          "doc_2b550d1ef8896122ec0e_001650",
+          "doc_2b550d1ef8896122ec0e_001500"
+        ]
+      },
+      {
+        "qid": "qv2_067",
+        "query": "在使用 FastAPI 开发 API 应用时，如果部署环境无法通过命令行参数指定根路径，应该如何在代码中设置应用的根路径？",
+        "hit@10": 1.0,
+        "recall@10": 0.75,
+        "ndcg@10": 0.9100805164080659,
+        "relevant_count": 8,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          13,
+          17
+        ],
+        "top10": [
+          "doc_2cef2cca652b38efe808_002100",
+          "doc_2cef2cca652b38efe808_002250",
+          "doc_2cef2cca652b38efe808_001950",
+          "doc_2cef2cca652b38efe808_001800",
+          "doc_2cef2cca652b38efe808_000150",
+          "doc_2cef2cca652b38efe808_000000",
+          "doc_2cef2cca652b38efe808_001350",
+          "doc_6fb8615dfb88b01ecc72_001500",
+          "doc_c1510fdba26cf8bb36e9_000300",
+          "doc_c1510fdba26cf8bb36e9_000450"
+        ]
+      },
+      {
+        "qid": "qv2_081",
+        "query": "在搜索服务中手动创建模型时，需要获取什么标识符才能进行后续步骤？",
+        "hit@10": 1.0,
+        "recall@10": 0.8,
+        "ndcg@10": 0.6776608885213063,
+        "relevant_count": 5,
+        "relevant_ranks": [
+          1,
+          4,
+          5,
+          6,
+          11
+        ],
+        "top10": [
+          "doc_af36a0fc7cad4aba288e_001050",
+          "doc_af36a0fc7cad4aba288e_001500",
+          "doc_af36a0fc7cad4aba288e_001650",
+          "doc_af36a0fc7cad4aba288e_000900",
+          "doc_af36a0fc7cad4aba288e_001200",
+          "doc_af36a0fc7cad4aba288e_001350",
+          "doc_af36a0fc7cad4aba288e_001800",
+          "doc_24948737659024902b78_002100",
+          "doc_24948737659024902b78_001950",
+          "doc_af36a0fc7cad4aba288e_000600"
+        ]
+      },
+      {
+        "qid": "qv2_089",
+        "query": "在Go语言中，对于同步原语（如互斥锁、读写锁等），官方文档通常会提供哪些方面的保证信息？",
+        "hit@10": 1.0,
+        "recall@10": 0.14285714285714285,
+        "ndcg@10": 0.03600698936744334,
+        "relevant_count": 7,
+        "relevant_ranks": [
+          8,
+          17
+        ],
+        "top10": [
+          "doc_aea0901bd8263f075e0f_000300",
+          "doc_aea0901bd8263f075e0f_000150",
+          "doc_85674246e3c1570809ca_000300",
+          "doc_85674246e3c1570809ca_001350",
+          "doc_3947a2cf12c53890f415_001800",
+          "doc_3947a2cf12c53890f415_001350",
+          "doc_3947a2cf12c53890f415_001650",
+          "doc_3947a2cf12c53890f415_001500",
+          "doc_85674246e3c1570809ca_000150",
+          "doc_3947a2cf12c53890f415_001200"
+        ]
+      },
+      {
+        "qid": "qv2_094",
+        "query": "在OpenSearch中，如何为搜索请求指定一个已创建的搜索管道？",
+        "hit@10": 1.0,
+        "recall@10": 0.5833333333333334,
+        "ndcg@10": 0.5195100255726508,
+        "relevant_count": 12,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          4,
+          6,
+          7,
+          8,
+          14,
+          21
+        ],
+        "top10": [
+          "doc_7ecfa899ed826de2ef1b_000150",
+          "doc_7ecfa899ed826de2ef1b_000300",
+          "doc_7ecfa899ed826de2ef1b_000450",
+          "doc_7ecfa899ed826de2ef1b_000600",
+          "doc_7ecfa899ed826de2ef1b_001350",
+          "doc_7ecfa899ed826de2ef1b_000750",
+          "doc_7ecfa899ed826de2ef1b_001200",
+          "doc_7ecfa899ed826de2ef1b_000900",
+          "doc_7ecfa899ed826de2ef1b_001050",
+          "doc_7ecfa899ed826de2ef1b_001800"
+        ]
+      },
+      {
+        "qid": "qv2_104",
+        "query": "在FastAPI项目中使用SQLModel设计模型时，如何处理前端传入的ID字段覆盖后端生成的ID，以及敏感字段（如secret_name）在响应中泄露的问题？",
+        "hit@10": 1.0,
+        "recall@10": 0.6666666666666666,
+        "ndcg@10": 0.8789908813253442,
+        "relevant_count": 9,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          5,
+          6,
+          9,
+          16
+        ],
+        "top10": [
+          "doc_66a8c83d1655260cf957_001650",
+          "doc_66a8c83d1655260cf957_001950",
+          "doc_66a8c83d1655260cf957_001800",
+          "doc_f938c347b00d2dbcbd5f_000000",
+          "doc_f938c347b00d2dbcbd5f_000150",
+          "doc_f938c347b00d2dbcbd5f_000300",
+          "doc_f938c347b00d2dbcbd5f_000450",
+          "doc_f938c347b00d2dbcbd5f_001650",
+          "doc_f938c347b00d2dbcbd5f_001800",
+          "doc_f938c347b00d2dbcbd5f_001500"
+        ]
+      },
+      {
+        "qid": "qv2_113",
+        "query": "在Go语言中，将常量值转换为类型参数时，结果值的类型和常量性会如何变化？",
+        "hit@10": 0.0,
+        "recall@10": 0.0,
+        "ndcg@10": 0.0,
+        "relevant_count": 3,
+        "relevant_ranks": [],
+        "top10": [
+          "doc_10f1a62fd62e96492144_000450",
+          "doc_10f1a62fd62e96492144_000150",
+          "doc_10f1a62fd62e96492144_000000",
+          "doc_10f1a62fd62e96492144_000300",
+          "doc_b40bdc693a9215402d40_000450",
+          "doc_b40bdc693a9215402d40_000600",
+          "doc_ac98367c03d28f987d1b_000600",
+          "doc_ac98367c03d28f987d1b_000300",
+          "doc_b40bdc693a9215402d40_000150",
+          "doc_f018e834bab683bbc933_001650"
+        ]
+      },
+      {
+        "qid": "qv2_114",
+        "query": "在Kubernetes中，如何使用ConfigMap来配置Nginx服务的安全设置，并验证其是否成功创建？",
+        "hit@10": 1.0,
+        "recall@10": 0.7272727272727273,
+        "ndcg@10": 0.661230429118023,
+        "relevant_count": 11,
+        "relevant_ranks": [
+          2,
+          3,
+          4,
+          5,
+          7,
+          8,
+          9,
+          10,
+          12
+        ],
+        "top10": [
+          "doc_c84bf3b0257e8da85454_000900",
+          "doc_c84bf3b0257e8da85454_001500",
+          "doc_c84bf3b0257e8da85454_001350",
+          "doc_c84bf3b0257e8da85454_001200",
+          "doc_c84bf3b0257e8da85454_001050",
+          "doc_c84bf3b0257e8da85454_001650",
+          "doc_c84bf3b0257e8da85454_000600",
+          "doc_c84bf3b0257e8da85454_000750",
+          "doc_c84bf3b0257e8da85454_000450",
+          "doc_c84bf3b0257e8da85454_000300"
+        ]
+      },
+      {
+        "qid": "qv2_129",
+        "query": "在配置多平台容器镜像构建时，如何将脚本中指定的远程构建器设置为默认构建器？",
+        "hit@10": 1.0,
+        "recall@10": 0.8,
+        "ndcg@10": 0.90374278408006,
+        "relevant_count": 5,
+        "relevant_ranks": [
+          1,
+          2,
+          4,
+          10,
+          30
+        ],
+        "top10": [
+          "doc_5608594e042131324807_000000",
+          "doc_5608594e042131324807_002100",
+          "doc_5608594e042131324807_001050",
+          "doc_5608594e042131324807_002250",
+          "doc_5608594e042131324807_001200",
+          "doc_5608594e042131324807_000150",
+          "doc_5608594e042131324807_000900",
+          "doc_e5f1b805d52dfa3253f2_000750",
+          "doc_e5f1b805d52dfa3253f2_000300",
+          "doc_e5f1b805d52dfa3253f2_000000"
+        ]
+      },
+      {
+        "qid": "qv2_140",
+        "query": "在Docker容器中，通过链接方式访问另一个服务时，如何获取其IP地址和端口号？",
+        "hit@10": 1.0,
+        "recall@10": 0.8571428571428571,
+        "ndcg@10": 0.9619535147258246,
+        "relevant_count": 7,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "top10": [
+          "doc_b0ef4312eca4c2df70e6_001800",
+          "doc_b0ef4312eca4c2df70e6_001650",
+          "doc_b0ef4312eca4c2df70e6_001500",
+          "doc_b0ef4312eca4c2df70e6_001350",
+          "doc_b0ef4312eca4c2df70e6_001950",
+          "doc_b668e7b879dacea89e33_001650",
+          "doc_b668e7b879dacea89e33_001800",
+          "doc_b668e7b879dacea89e33_001500",
+          "doc_b668e7b879dacea89e33_001950",
+          "doc_1926ae7514149fd2ff14_000600"
+        ]
+      }
+    ],
+    "ranking_error": [
+      {
+        "qid": "qv2_003",
+        "query": "在 Kafka Connect 中，要使消费者只读取已提交的事务消息，可以设置哪个 worker 属性？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.708995963673403,
+        "relevant_count": 3,
+        "relevant_ranks": [
+          2,
+          3,
+          4
+        ],
+        "top10": [
+          "doc_2c8b5100e688f89de0ad_000750",
+          "doc_2c8b5100e688f89de0ad_000900",
+          "doc_2c8b5100e688f89de0ad_001050",
+          "doc_2c8b5100e688f89de0ad_001200",
+          "doc_2c8b5100e688f89de0ad_000600",
+          "doc_2c8b5100e688f89de0ad_000450",
+          "doc_2c8b5100e688f89de0ad_001350",
+          "doc_b6a8376f044fea3b0416_001800",
+          "doc_b6a8376f044fea3b0416_001950",
+          "doc_c522580dd59195eb4b20_001650"
+        ]
+      },
+      {
+        "qid": "qv2_010",
+        "query": "在Milvus中，如何通过Python SDK向集合中插入包含自定义字段的数据？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.6309297535714575,
+        "relevant_count": 1,
+        "relevant_ranks": [
+          2
+        ],
+        "top10": [
+          "doc_49fa41d644f12cf81b5f_000000",
+          "doc_49fa41d644f12cf81b5f_000150",
+          "doc_49fa41d644f12cf81b5f_000300",
+          "doc_49fa41d644f12cf81b5f_000600",
+          "doc_49fa41d644f12cf81b5f_000750",
+          "doc_49fa41d644f12cf81b5f_000450",
+          "doc_a5a28e91e79fd772c7bd_000000",
+          "doc_a7722048e205f7ad8853_000000",
+          "doc_a7722048e205f7ad8853_000300",
+          "doc_c63ef3c0f0e613996e9b_000750"
+        ]
+      },
+      {
+        "qid": "qv2_058",
+        "query": "在配置 agent protocol 的服务器路径时遇到问题，相对路径无效，应该怎么处理？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.5,
+        "relevant_count": 1,
+        "relevant_ranks": [
+          3
+        ],
+        "top10": [
+          "doc_e18413dc2376554ee0e0_000000",
+          "doc_e18413dc2376554ee0e0_000150",
+          "doc_be1c17d41ee06589f527_001800",
+          "doc_be1c17d41ee06589f527_001950",
+          "doc_be1c17d41ee06589f527_001650",
+          "doc_be1c17d41ee06589f527_002100",
+          "doc_e18413dc2376554ee0e0_000300",
+          "doc_e18413dc2376554ee0e0_000450",
+          "doc_e18413dc2376554ee0e0_000900",
+          "doc_e18413dc2376554ee0e0_000600"
+        ]
+      },
+      {
+        "qid": "qv2_076",
+        "query": "在 Kubernetes 中，当我对某个 Deployment 执行了 rollout restart 操作后，如何确保相关的 CoreDNS Pod 也进行了重新平衡？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.6934264036172708,
+        "relevant_count": 2,
+        "relevant_ranks": [
+          2,
+          3
+        ],
+        "top10": [
+          "doc_320a71aa34ff4e000f2e_000300",
+          "doc_320a71aa34ff4e000f2e_000600",
+          "doc_320a71aa34ff4e000f2e_000450",
+          "doc_320a71aa34ff4e000f2e_000750",
+          "doc_320a71aa34ff4e000f2e_000150",
+          "doc_320a71aa34ff4e000f2e_000900",
+          "doc_572c8c55fca8ca694561_000900",
+          "doc_572c8c55fca8ca694561_001200",
+          "doc_572c8c55fca8ca694561_001500",
+          "doc_52bd45e935d3a340a11f_001650"
+        ]
+      },
+      {
+        "qid": "qv2_089",
+        "query": "在Go语言中，对于同步原语（如互斥锁、读写锁等），官方文档通常会提供哪些方面的保证信息？",
+        "hit@10": 1.0,
+        "recall@10": 0.14285714285714285,
+        "ndcg@10": 0.03600698936744334,
+        "relevant_count": 7,
+        "relevant_ranks": [
+          8,
+          17
+        ],
+        "top10": [
+          "doc_aea0901bd8263f075e0f_000300",
+          "doc_aea0901bd8263f075e0f_000150",
+          "doc_85674246e3c1570809ca_000300",
+          "doc_85674246e3c1570809ca_001350",
+          "doc_3947a2cf12c53890f415_001800",
+          "doc_3947a2cf12c53890f415_001350",
+          "doc_3947a2cf12c53890f415_001650",
+          "doc_3947a2cf12c53890f415_001500",
+          "doc_85674246e3c1570809ca_000150",
+          "doc_3947a2cf12c53890f415_001200"
+        ]
+      },
+      {
+        "qid": "qv2_114",
+        "query": "在Kubernetes中，如何使用ConfigMap来配置Nginx服务的安全设置，并验证其是否成功创建？",
+        "hit@10": 1.0,
+        "recall@10": 0.7272727272727273,
+        "ndcg@10": 0.661230429118023,
+        "relevant_count": 11,
+        "relevant_ranks": [
+          2,
+          3,
+          4,
+          5,
+          7,
+          8,
+          9,
+          10,
+          12
+        ],
+        "top10": [
+          "doc_c84bf3b0257e8da85454_000900",
+          "doc_c84bf3b0257e8da85454_001500",
+          "doc_c84bf3b0257e8da85454_001350",
+          "doc_c84bf3b0257e8da85454_001200",
+          "doc_c84bf3b0257e8da85454_001050",
+          "doc_c84bf3b0257e8da85454_001650",
+          "doc_c84bf3b0257e8da85454_000600",
+          "doc_c84bf3b0257e8da85454_000750",
+          "doc_c84bf3b0257e8da85454_000450",
+          "doc_c84bf3b0257e8da85454_000300"
+        ]
+      }
+    ]
+  }
+}

@@ -106,6 +106,9 @@ def _copy_optional_metadata(source: Dict, target: Dict) -> None:
         "parent_chunk_idx",
         "section_title_path",
         "section_heading",
+        "candidate_source",
+        "candidate_source_rank",
+        "candidate_source_chunk_id",
         "metadata",
     ):
         if field_name in source and source[field_name] and not target.get(field_name):

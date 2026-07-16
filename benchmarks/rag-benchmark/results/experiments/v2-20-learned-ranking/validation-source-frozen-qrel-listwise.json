@@ -1,0 +1,787 @@
+{
+  "schema_version": 1,
+  "candidate_artifact": "results/experiments/v2-20-learned-ranking/validation_candidates_source_frozen_qrel.jsonl",
+  "query_count": 30,
+  "model": "mimo-v2.5",
+  "metrics": {
+    "hit_rate@1": 0.9,
+    "hit_rate@10": 0.9666666666666667,
+    "hit_rate@3": 0.9666666666666667,
+    "hit_rate@5": 0.9666666666666667,
+    "mrr": 0.9333333333333333,
+    "ndcg@10": 0.7843428630663705,
+    "ndcg@3": 0.7997559383540744,
+    "ndcg@5": 0.7804084297787897,
+    "recall@1": 0.25101972101972103,
+    "recall@10": 0.7850228475228476,
+    "recall@3": 0.5819480519480519,
+    "recall@5": 0.6837085137085137
+  },
+  "target_ndcg@10": 0.8,
+  "target_passed": false,
+  "diagnostic_counts": {
+    "miss": 1,
+    "low_ndcg": 11,
+    "multi_evidence_missing": 13,
+    "ranking_error": 3
+  },
+  "diagnostics": {
+    "miss": [
+      {
+        "qid": "qv2_010",
+        "query": "在Milvus中，如何通过Python SDK向集合中插入包含自定义字段的数据？",
+        "hit@10": 0.0,
+        "recall@10": 0.0,
+        "ndcg@10": 0.0,
+        "relevant_count": 1,
+        "relevant_ranks": [
+          151
+        ],
+        "top10": [
+          "doc_49fa41d644f12cf81b5f_000600",
+          "doc_49fa41d644f12cf81b5f_000450",
+          "doc_41cd288c1dd00b696f48_002100",
+          "doc_70a0f6301d4c59bc97b5_001650",
+          "doc_bca03dce4ef35c0acc2f_000900",
+          "doc_134fc4703a51b2f27071_000900",
+          "doc_bca03dce4ef35c0acc2f_001050",
+          "doc_134fc4703a51b2f27071_001200",
+          "doc_49fa41d644f12cf81b5f_001800",
+          "doc_49fa41d644f12cf81b5f_001950"
+        ]
+      }
+    ],
+    "low_ndcg": [
+      {
+        "qid": "qv2_010",
+        "query": "在Milvus中，如何通过Python SDK向集合中插入包含自定义字段的数据？",
+        "hit@10": 0.0,
+        "recall@10": 0.0,
+        "ndcg@10": 0.0,
+        "relevant_count": 1,
+        "relevant_ranks": [
+          151
+        ],
+        "top10": [
+          "doc_49fa41d644f12cf81b5f_000600",
+          "doc_49fa41d644f12cf81b5f_000450",
+          "doc_41cd288c1dd00b696f48_002100",
+          "doc_70a0f6301d4c59bc97b5_001650",
+          "doc_bca03dce4ef35c0acc2f_000900",
+          "doc_134fc4703a51b2f27071_000900",
+          "doc_bca03dce4ef35c0acc2f_001050",
+          "doc_134fc4703a51b2f27071_001200",
+          "doc_49fa41d644f12cf81b5f_001800",
+          "doc_49fa41d644f12cf81b5f_001950"
+        ]
+      },
+      {
+        "qid": "qv2_050",
+        "query": "在Go语言中，如何安全地进行类型断言，以便在断言失败时不会导致程序panic？",
+        "hit@10": 1.0,
+        "recall@10": 0.25,
+        "ndcg@10": 0.14655308996296207,
+        "relevant_count": 4,
+        "relevant_ranks": [
+          1
+        ],
+        "top10": [
+          "doc_5b6ce2ab200037027740_000600",
+          "doc_5b6ce2ab200037027740_000300",
+          "doc_5b6ce2ab200037027740_000750",
+          "doc_5b6ce2ab200037027740_000450",
+          "doc_5b6ce2ab200037027740_000900",
+          "doc_e9923c23bf860f65050f_001050",
+          "doc_fdebc5b2d930ea51ea0b_001500",
+          "doc_0f57a0dd1957dd1b98d4_000150",
+          "doc_9ff36074e78e1486ffd1_001050",
+          "doc_6f7101d5b05d868c7b3d_000000"
+        ]
+      },
+      {
+        "qid": "qv2_058",
+        "query": "在配置 agent protocol 的服务器路径时遇到问题，相对路径无效，应该怎么处理？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.6309297535714574,
+        "relevant_count": 1,
+        "relevant_ranks": [
+          2
+        ],
+        "top10": [
+          "doc_e18413dc2376554ee0e0_000000",
+          "doc_be1c17d41ee06589f527_001800",
+          "doc_e18413dc2376554ee0e0_000300",
+          "doc_be1c17d41ee06589f527_001950",
+          "doc_e18413dc2376554ee0e0_000150",
+          "doc_e18413dc2376554ee0e0_001050",
+          "doc_e18413dc2376554ee0e0_000450",
+          "doc_57a45a5e948f31bfddba_000750",
+          "doc_57a45a5e948f31bfddba_000600",
+          "doc_57a45a5e948f31bfddba_000450"
+        ]
+      },
+      {
+        "qid": "qv2_079",
+        "query": "在FastAPI中，为什么通常建议使用Uvicorn作为ASGI服务器，而不是直接在其中编写应用程序代码？",
+        "hit@10": 1.0,
+        "recall@10": 0.625,
+        "ndcg@10": 0.6635821977996554,
+        "relevant_count": 8,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          8,
+          9,
+          11,
+          12,
+          26
+        ],
+        "top10": [
+          "doc_dc7d9595e80b9ce32d3e_000450",
+          "doc_dc7d9595e80b9ce32d3e_000300",
+          "doc_9a1627c3035f9a1f3202_001200",
+          "doc_9a1627c3035f9a1f3202_001350",
+          "doc_9a1627c3035f9a1f3202_001050",
+          "doc_9a1627c3035f9a1f3202_000600",
+          "doc_9a1627c3035f9a1f3202_000750",
+          "doc_dc7d9595e80b9ce32d3e_000000",
+          "doc_dc7d9595e80b9ce32d3e_000150",
+          "doc_9a1627c3035f9a1f3202_000450"
+        ]
+      },
+      {
+        "qid": "qv2_081",
+        "query": "在搜索服务中手动创建模型时，需要获取什么标识符才能进行后续步骤？",
+        "hit@10": 1.0,
+        "recall@10": 0.8,
+        "ndcg@10": 0.7669855197151677,
+        "relevant_count": 5,
+        "relevant_ranks": [
+          1,
+          5,
+          6,
+          9,
+          60
+        ],
+        "top10": [
+          "doc_af36a0fc7cad4aba288e_001050",
+          "doc_ff6fbc311b920c8f7187_001050",
+          "doc_24948737659024902b78_002100",
+          "doc_af36a0fc7cad4aba288e_001500",
+          "doc_af36a0fc7cad4aba288e_001350",
+          "doc_af36a0fc7cad4aba288e_000750",
+          "doc_af36a0fc7cad4aba288e_000000",
+          "doc_af36a0fc7cad4aba288e_000150",
+          "doc_af36a0fc7cad4aba288e_001200",
+          "doc_af36a0fc7cad4aba288e_001800"
+        ]
+      },
+      {
+        "qid": "qv2_089",
+        "query": "在Go语言中，对于同步原语（如互斥锁、读写锁等），官方文档通常会提供哪些方面的保证信息？",
+        "hit@10": 1.0,
+        "recall@10": 0.5714285714285714,
+        "ndcg@10": 0.5013905757609755,
+        "relevant_count": 7,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          7
+        ],
+        "top10": [
+          "doc_b0a9a2d97f55a842d882_001050",
+          "doc_aea0901bd8263f075e0f_000000",
+          "doc_3947a2cf12c53890f415_001500",
+          "doc_aea0901bd8263f075e0f_000300",
+          "doc_b0a9a2d97f55a842d882_000750",
+          "doc_b0a9a2d97f55a842d882_000900",
+          "doc_0f57a0dd1957dd1b98d4_001800",
+          "doc_fdebc5b2d930ea51ea0b_000150",
+          "doc_3947a2cf12c53890f415_001350",
+          "doc_85674246e3c1570809ca_001200"
+        ]
+      },
+      {
+        "qid": "qv2_094",
+        "query": "在OpenSearch中，如何为搜索请求指定一个已创建的搜索管道？",
+        "hit@10": 1.0,
+        "recall@10": 0.5833333333333334,
+        "ndcg@10": 0.7352071776911987,
+        "relevant_count": 12,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          4,
+          6,
+          7,
+          8,
+          15,
+          20,
+          24,
+          42,
+          49
+        ],
+        "top10": [
+          "doc_7ecfa899ed826de2ef1b_000750",
+          "doc_7ecfa899ed826de2ef1b_000600",
+          "doc_7ecfa899ed826de2ef1b_000450",
+          "doc_21ddd5a1f4553114bdfa_001050",
+          "doc_21ddd5a1f4553114bdfa_000900",
+          "doc_7ecfa899ed826de2ef1b_000900",
+          "doc_7ecfa899ed826de2ef1b_000150",
+          "doc_7ecfa899ed826de2ef1b_000000",
+          "doc_7ecfa899ed826de2ef1b_001350",
+          "doc_7ecfa899ed826de2ef1b_002250"
+        ]
+      },
+      {
+        "qid": "qv2_104",
+        "query": "在FastAPI项目中使用SQLModel设计模型时，如何处理前端传入的ID字段覆盖后端生成的ID，以及敏感字段（如secret_name）在响应中泄露的问题？",
+        "hit@10": 1.0,
+        "recall@10": 0.5555555555555556,
+        "ndcg@10": 0.7660880205254986,
+        "relevant_count": 9,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          6,
+          8,
+          12,
+          18,
+          22,
+          34
+        ],
+        "top10": [
+          "doc_66a8c83d1655260cf957_001800",
+          "doc_66a8c83d1655260cf957_001650",
+          "doc_f938c347b00d2dbcbd5f_000150",
+          "doc_f938c347b00d2dbcbd5f_000000",
+          "doc_f938c347b00d2dbcbd5f_000450",
+          "doc_f938c347b00d2dbcbd5f_000300",
+          "doc_f938c347b00d2dbcbd5f_001500",
+          "doc_f938c347b00d2dbcbd5f_001800",
+          "doc_f938c347b00d2dbcbd5f_001650",
+          "doc_ab4034234c10abcddf42_000000"
+        ]
+      },
+      {
+        "qid": "qv2_113",
+        "query": "在Go语言中，将常量值转换为类型参数时，结果值的类型和常量性会如何变化？",
+        "hit@10": 1.0,
+        "recall@10": 0.3333333333333333,
+        "ndcg@10": 0.11699506935449569,
+        "relevant_count": 3,
+        "relevant_ranks": [
+          2
+        ],
+        "top10": [
+          "doc_8d61b08cde8af7804a6f_001650",
+          "doc_8d61b08cde8af7804a6f_001500",
+          "doc_ac98367c03d28f987d1b_000600",
+          "doc_8d61b08cde8af7804a6f_001800",
+          "doc_8d61b08cde8af7804a6f_001350",
+          "doc_1df662d275e618c5980e_000600",
+          "doc_357b1666444b768ced82_000150",
+          "doc_10f1a62fd62e96492144_000900",
+          "doc_f018e834bab683bbc933_001650",
+          "doc_10f1a62fd62e96492144_000300"
+        ]
+      },
+      {
+        "qid": "qv2_129",
+        "query": "在配置多平台容器镜像构建时，如何将脚本中指定的远程构建器设置为默认构建器？",
+        "hit@10": 1.0,
+        "recall@10": 0.4,
+        "ndcg@10": 0.5453589439103887,
+        "relevant_count": 5,
+        "relevant_ranks": [
+          1,
+          5,
+          105
+        ],
+        "top10": [
+          "doc_5608594e042131324807_000000",
+          "doc_5608594e042131324807_000600",
+          "doc_5608594e042131324807_000300",
+          "doc_5608594e042131324807_000150",
+          "doc_e5f1b805d52dfa3253f2_000000",
+          "doc_7ca4b0baf48703c34b04_000600",
+          "doc_7ca4b0baf48703c34b04_000750",
+          "doc_7ca4b0baf48703c34b04_000150",
+          "doc_7ca4b0baf48703c34b04_000900",
+          "doc_7ca4b0baf48703c34b04_000300"
+        ]
+      },
+      {
+        "qid": "qv2_140",
+        "query": "在Docker容器中，通过链接方式访问另一个服务时，如何获取其IP地址和端口号？",
+        "hit@10": 1.0,
+        "recall@10": 0.5714285714285714,
+        "ndcg@10": 0.5455457446621427,
+        "relevant_count": 7,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          5,
+          32,
+          42,
+          49
+        ],
+        "top10": [
+          "doc_b0ef4312eca4c2df70e6_000900",
+          "doc_b0ef4312eca4c2df70e6_001500",
+          "doc_b0ef4312eca4c2df70e6_001650",
+          "doc_b0ef4312eca4c2df70e6_001050",
+          "doc_b668e7b879dacea89e33_001650",
+          "doc_1926ae7514149fd2ff14_000600",
+          "doc_1926ae7514149fd2ff14_000900",
+          "doc_1926ae7514149fd2ff14_000450",
+          "doc_1926ae7514149fd2ff14_001050",
+          "doc_1926ae7514149fd2ff14_000750"
+        ]
+      }
+    ],
+    "multi_evidence_missing": [
+      {
+        "qid": "qv2_007",
+        "query": "在Python的logging模块配置中，当使用字典配置方法时，如果格式化器的id是'custom'，其对应的配置子字典中未指定具体类名，那么实际创建的格式化器对象类型是什么？",
+        "hit@10": 1.0,
+        "recall@10": 0.6666666666666666,
+        "ndcg@10": 0.8472668887613066,
+        "relevant_count": 3,
+        "relevant_ranks": [
+          1,
+          3,
+          19
+        ],
+        "top10": [
+          "doc_5c70c6a29960d668146f_001800",
+          "doc_5c70c6a29960d668146f_001950",
+          "doc_5c70c6a29960d668146f_001650",
+          "doc_5c70c6a29960d668146f_001200",
+          "doc_5c70c6a29960d668146f_001050",
+          "doc_5c70c6a29960d668146f_001350",
+          "doc_5c70c6a29960d668146f_000300",
+          "doc_5c70c6a29960d668146f_000750",
+          "doc_5c70c6a29960d668146f_000450",
+          "doc_5c70c6a29960d668146f_000000"
+        ]
+      },
+      {
+        "qid": "qv2_037",
+        "query": "如何通过CSV文件为Docker组织邀请多名成员？",
+        "hit@10": 1.0,
+        "recall@10": 0.8,
+        "ndcg@10": 0.8466598900780399,
+        "relevant_count": 10,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          8,
+          9,
+          21,
+          56
+        ],
+        "top10": [
+          "doc_8ff226c68892642a2068_000000",
+          "doc_8ff226c68892642a2068_000150",
+          "doc_8ff226c68892642a2068_001500",
+          "doc_8ff226c68892642a2068_000600",
+          "doc_8ff226c68892642a2068_001350",
+          "doc_8ff226c68892642a2068_001650",
+          "doc_8ff226c68892642a2068_001050",
+          "doc_8ff226c68892642a2068_001200",
+          "doc_8ff226c68892642a2068_000750",
+          "doc_8ff226c68892642a2068_000300"
+        ]
+      },
+      {
+        "qid": "qv2_048",
+        "query": "在PostgreSQL开发中，如何正确处理来自pg_ctl的启动和关闭信号，避免在套接字操作时出现竞态条件？",
+        "hit@10": 1.0,
+        "recall@10": 0.6666666666666666,
+        "ndcg@10": 0.8344475896326595,
+        "relevant_count": 3,
+        "relevant_ranks": [
+          1,
+          3,
+          11
+        ],
+        "top10": [
+          "doc_a61e63be34e6d18dc975_001500",
+          "doc_a61e63be34e6d18dc975_001350",
+          "doc_a61e63be34e6d18dc975_001650",
+          "doc_ff95dbf313560917cfb6_000150",
+          "doc_ff95dbf313560917cfb6_000000",
+          "doc_ff95dbf313560917cfb6_001050",
+          "doc_ff95dbf313560917cfb6_001200",
+          "doc_ff95dbf313560917cfb6_001350",
+          "doc_ff95dbf313560917cfb6_001500",
+          "doc_ff95dbf313560917cfb6_001650"
+        ]
+      },
+      {
+        "qid": "qv2_050",
+        "query": "在Go语言中，如何安全地进行类型断言，以便在断言失败时不会导致程序panic？",
+        "hit@10": 1.0,
+        "recall@10": 0.25,
+        "ndcg@10": 0.14655308996296207,
+        "relevant_count": 4,
+        "relevant_ranks": [
+          1
+        ],
+        "top10": [
+          "doc_5b6ce2ab200037027740_000600",
+          "doc_5b6ce2ab200037027740_000300",
+          "doc_5b6ce2ab200037027740_000750",
+          "doc_5b6ce2ab200037027740_000450",
+          "doc_5b6ce2ab200037027740_000900",
+          "doc_e9923c23bf860f65050f_001050",
+          "doc_fdebc5b2d930ea51ea0b_001500",
+          "doc_0f57a0dd1957dd1b98d4_000150",
+          "doc_9ff36074e78e1486ffd1_001050",
+          "doc_6f7101d5b05d868c7b3d_000000"
+        ]
+      },
+      {
+        "qid": "qv2_079",
+        "query": "在FastAPI中，为什么通常建议使用Uvicorn作为ASGI服务器，而不是直接在其中编写应用程序代码？",
+        "hit@10": 1.0,
+        "recall@10": 0.625,
+        "ndcg@10": 0.6635821977996554,
+        "relevant_count": 8,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          8,
+          9,
+          11,
+          12,
+          26
+        ],
+        "top10": [
+          "doc_dc7d9595e80b9ce32d3e_000450",
+          "doc_dc7d9595e80b9ce32d3e_000300",
+          "doc_9a1627c3035f9a1f3202_001200",
+          "doc_9a1627c3035f9a1f3202_001350",
+          "doc_9a1627c3035f9a1f3202_001050",
+          "doc_9a1627c3035f9a1f3202_000600",
+          "doc_9a1627c3035f9a1f3202_000750",
+          "doc_dc7d9595e80b9ce32d3e_000000",
+          "doc_dc7d9595e80b9ce32d3e_000150",
+          "doc_9a1627c3035f9a1f3202_000450"
+        ]
+      },
+      {
+        "qid": "qv2_081",
+        "query": "在搜索服务中手动创建模型时，需要获取什么标识符才能进行后续步骤？",
+        "hit@10": 1.0,
+        "recall@10": 0.8,
+        "ndcg@10": 0.7669855197151677,
+        "relevant_count": 5,
+        "relevant_ranks": [
+          1,
+          5,
+          6,
+          9,
+          60
+        ],
+        "top10": [
+          "doc_af36a0fc7cad4aba288e_001050",
+          "doc_ff6fbc311b920c8f7187_001050",
+          "doc_24948737659024902b78_002100",
+          "doc_af36a0fc7cad4aba288e_001500",
+          "doc_af36a0fc7cad4aba288e_001350",
+          "doc_af36a0fc7cad4aba288e_000750",
+          "doc_af36a0fc7cad4aba288e_000000",
+          "doc_af36a0fc7cad4aba288e_000150",
+          "doc_af36a0fc7cad4aba288e_001200",
+          "doc_af36a0fc7cad4aba288e_001800"
+        ]
+      },
+      {
+        "qid": "qv2_089",
+        "query": "在Go语言中，对于同步原语（如互斥锁、读写锁等），官方文档通常会提供哪些方面的保证信息？",
+        "hit@10": 1.0,
+        "recall@10": 0.5714285714285714,
+        "ndcg@10": 0.5013905757609755,
+        "relevant_count": 7,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          7
+        ],
+        "top10": [
+          "doc_b0a9a2d97f55a842d882_001050",
+          "doc_aea0901bd8263f075e0f_000000",
+          "doc_3947a2cf12c53890f415_001500",
+          "doc_aea0901bd8263f075e0f_000300",
+          "doc_b0a9a2d97f55a842d882_000750",
+          "doc_b0a9a2d97f55a842d882_000900",
+          "doc_0f57a0dd1957dd1b98d4_001800",
+          "doc_fdebc5b2d930ea51ea0b_000150",
+          "doc_3947a2cf12c53890f415_001350",
+          "doc_85674246e3c1570809ca_001200"
+        ]
+      },
+      {
+        "qid": "qv2_094",
+        "query": "在OpenSearch中，如何为搜索请求指定一个已创建的搜索管道？",
+        "hit@10": 1.0,
+        "recall@10": 0.5833333333333334,
+        "ndcg@10": 0.7352071776911987,
+        "relevant_count": 12,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          4,
+          6,
+          7,
+          8,
+          15,
+          20,
+          24,
+          42,
+          49
+        ],
+        "top10": [
+          "doc_7ecfa899ed826de2ef1b_000750",
+          "doc_7ecfa899ed826de2ef1b_000600",
+          "doc_7ecfa899ed826de2ef1b_000450",
+          "doc_21ddd5a1f4553114bdfa_001050",
+          "doc_21ddd5a1f4553114bdfa_000900",
+          "doc_7ecfa899ed826de2ef1b_000900",
+          "doc_7ecfa899ed826de2ef1b_000150",
+          "doc_7ecfa899ed826de2ef1b_000000",
+          "doc_7ecfa899ed826de2ef1b_001350",
+          "doc_7ecfa899ed826de2ef1b_002250"
+        ]
+      },
+      {
+        "qid": "qv2_104",
+        "query": "在FastAPI项目中使用SQLModel设计模型时，如何处理前端传入的ID字段覆盖后端生成的ID，以及敏感字段（如secret_name）在响应中泄露的问题？",
+        "hit@10": 1.0,
+        "recall@10": 0.5555555555555556,
+        "ndcg@10": 0.7660880205254986,
+        "relevant_count": 9,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          6,
+          8,
+          12,
+          18,
+          22,
+          34
+        ],
+        "top10": [
+          "doc_66a8c83d1655260cf957_001800",
+          "doc_66a8c83d1655260cf957_001650",
+          "doc_f938c347b00d2dbcbd5f_000150",
+          "doc_f938c347b00d2dbcbd5f_000000",
+          "doc_f938c347b00d2dbcbd5f_000450",
+          "doc_f938c347b00d2dbcbd5f_000300",
+          "doc_f938c347b00d2dbcbd5f_001500",
+          "doc_f938c347b00d2dbcbd5f_001800",
+          "doc_f938c347b00d2dbcbd5f_001650",
+          "doc_ab4034234c10abcddf42_000000"
+        ]
+      },
+      {
+        "qid": "qv2_113",
+        "query": "在Go语言中，将常量值转换为类型参数时，结果值的类型和常量性会如何变化？",
+        "hit@10": 1.0,
+        "recall@10": 0.3333333333333333,
+        "ndcg@10": 0.11699506935449569,
+        "relevant_count": 3,
+        "relevant_ranks": [
+          2
+        ],
+        "top10": [
+          "doc_8d61b08cde8af7804a6f_001650",
+          "doc_8d61b08cde8af7804a6f_001500",
+          "doc_ac98367c03d28f987d1b_000600",
+          "doc_8d61b08cde8af7804a6f_001800",
+          "doc_8d61b08cde8af7804a6f_001350",
+          "doc_1df662d275e618c5980e_000600",
+          "doc_357b1666444b768ced82_000150",
+          "doc_10f1a62fd62e96492144_000900",
+          "doc_f018e834bab683bbc933_001650",
+          "doc_10f1a62fd62e96492144_000300"
+        ]
+      },
+      {
+        "qid": "qv2_114",
+        "query": "在Kubernetes中，如何使用ConfigMap来配置Nginx服务的安全设置，并验证其是否成功创建？",
+        "hit@10": 1.0,
+        "recall@10": 0.7272727272727273,
+        "ndcg@10": 0.9156133277243271,
+        "relevant_count": 11,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          4,
+          7,
+          8,
+          9,
+          10,
+          11,
+          35,
+          38
+        ],
+        "top10": [
+          "doc_c84bf3b0257e8da85454_001200",
+          "doc_c84bf3b0257e8da85454_001350",
+          "doc_c84bf3b0257e8da85454_001050",
+          "doc_c84bf3b0257e8da85454_001500",
+          "doc_c84bf3b0257e8da85454_001650",
+          "doc_c84bf3b0257e8da85454_000900",
+          "doc_c84bf3b0257e8da85454_000600",
+          "doc_c84bf3b0257e8da85454_000750",
+          "doc_c84bf3b0257e8da85454_000150",
+          "doc_c84bf3b0257e8da85454_000300"
+        ]
+      },
+      {
+        "qid": "qv2_129",
+        "query": "在配置多平台容器镜像构建时，如何将脚本中指定的远程构建器设置为默认构建器？",
+        "hit@10": 1.0,
+        "recall@10": 0.4,
+        "ndcg@10": 0.5453589439103887,
+        "relevant_count": 5,
+        "relevant_ranks": [
+          1,
+          5,
+          105
+        ],
+        "top10": [
+          "doc_5608594e042131324807_000000",
+          "doc_5608594e042131324807_000600",
+          "doc_5608594e042131324807_000300",
+          "doc_5608594e042131324807_000150",
+          "doc_e5f1b805d52dfa3253f2_000000",
+          "doc_7ca4b0baf48703c34b04_000600",
+          "doc_7ca4b0baf48703c34b04_000750",
+          "doc_7ca4b0baf48703c34b04_000150",
+          "doc_7ca4b0baf48703c34b04_000900",
+          "doc_7ca4b0baf48703c34b04_000300"
+        ]
+      },
+      {
+        "qid": "qv2_140",
+        "query": "在Docker容器中，通过链接方式访问另一个服务时，如何获取其IP地址和端口号？",
+        "hit@10": 1.0,
+        "recall@10": 0.5714285714285714,
+        "ndcg@10": 0.5455457446621427,
+        "relevant_count": 7,
+        "relevant_ranks": [
+          1,
+          2,
+          3,
+          5,
+          32,
+          42,
+          49
+        ],
+        "top10": [
+          "doc_b0ef4312eca4c2df70e6_000900",
+          "doc_b0ef4312eca4c2df70e6_001500",
+          "doc_b0ef4312eca4c2df70e6_001650",
+          "doc_b0ef4312eca4c2df70e6_001050",
+          "doc_b668e7b879dacea89e33_001650",
+          "doc_1926ae7514149fd2ff14_000600",
+          "doc_1926ae7514149fd2ff14_000900",
+          "doc_1926ae7514149fd2ff14_000450",
+          "doc_1926ae7514149fd2ff14_001050",
+          "doc_1926ae7514149fd2ff14_000750"
+        ]
+      }
+    ],
+    "ranking_error": [
+      {
+        "qid": "qv2_010",
+        "query": "在Milvus中，如何通过Python SDK向集合中插入包含自定义字段的数据？",
+        "hit@10": 0.0,
+        "recall@10": 0.0,
+        "ndcg@10": 0.0,
+        "relevant_count": 1,
+        "relevant_ranks": [
+          151
+        ],
+        "top10": [
+          "doc_49fa41d644f12cf81b5f_000600",
+          "doc_49fa41d644f12cf81b5f_000450",
+          "doc_41cd288c1dd00b696f48_002100",
+          "doc_70a0f6301d4c59bc97b5_001650",
+          "doc_bca03dce4ef35c0acc2f_000900",
+          "doc_134fc4703a51b2f27071_000900",
+          "doc_bca03dce4ef35c0acc2f_001050",
+          "doc_134fc4703a51b2f27071_001200",
+          "doc_49fa41d644f12cf81b5f_001800",
+          "doc_49fa41d644f12cf81b5f_001950"
+        ]
+      },
+      {
+        "qid": "qv2_058",
+        "query": "在配置 agent protocol 的服务器路径时遇到问题，相对路径无效，应该怎么处理？",
+        "hit@10": 1.0,
+        "recall@10": 1.0,
+        "ndcg@10": 0.6309297535714574,
+        "relevant_count": 1,
+        "relevant_ranks": [
+          2
+        ],
+        "top10": [
+          "doc_e18413dc2376554ee0e0_000000",
+          "doc_be1c17d41ee06589f527_001800",
+          "doc_e18413dc2376554ee0e0_000300",
+          "doc_be1c17d41ee06589f527_001950",
+          "doc_e18413dc2376554ee0e0_000150",
+          "doc_e18413dc2376554ee0e0_001050",
+          "doc_e18413dc2376554ee0e0_000450",
+          "doc_57a45a5e948f31bfddba_000750",
+          "doc_57a45a5e948f31bfddba_000600",
+          "doc_57a45a5e948f31bfddba_000450"
+        ]
+      },
+      {
+        "qid": "qv2_113",
+        "query": "在Go语言中，将常量值转换为类型参数时，结果值的类型和常量性会如何变化？",
+        "hit@10": 1.0,
+        "recall@10": 0.3333333333333333,
+        "ndcg@10": 0.11699506935449569,
+        "relevant_count": 3,
+        "relevant_ranks": [
+          2
+        ],
+        "top10": [
+          "doc_8d61b08cde8af7804a6f_001650",
+          "doc_8d61b08cde8af7804a6f_001500",
+          "doc_ac98367c03d28f987d1b_000600",
+          "doc_8d61b08cde8af7804a6f_001800",
+          "doc_8d61b08cde8af7804a6f_001350",
+          "doc_1df662d275e618c5980e_000600",
+          "doc_357b1666444b768ced82_000150",
+          "doc_10f1a62fd62e96492144_000900",
+          "doc_f018e834bab683bbc933_001650",
+          "doc_10f1a62fd62e96492144_000300"
+        ]
+      }
+    ]
+  }
+}
