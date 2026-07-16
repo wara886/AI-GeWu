@@ -14,7 +14,7 @@
 ### Docker 全量启动
 
 ```bash
-cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
+cd apps/python-agent
 docker compose up --build
 ```
 
@@ -27,7 +27,7 @@ http://127.0.0.1:8080
 ### Python 本地启动
 
 ```bash
-cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
+cd apps/python-agent
 cp .env.example .env
 docker compose up -d postgres elasticsearch etcd minio milvus kafka neo4j
 python -m venv .venv
@@ -65,7 +65,7 @@ curl -sS -X POST http://127.0.0.1:8080/api/chat/cancel | python -m json.tool
 SSE 聊天、文档列表和停止生成入口：
 
 ```bash
-cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
+cd apps/python-agent
 python scripts/client_smoke.py --base-url http://127.0.0.1:8080
 ```
 
@@ -74,13 +74,13 @@ python scripts/client_smoke.py --base-url http://127.0.0.1:8080
 ## 完整发布门禁
 
 ```bash
-cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
+cd apps/python-agent
 .venv/bin/python scripts/release_gate.py \
   --base-url http://127.0.0.1:8080 \
   --rag-quality
 ```
 
-该命令覆盖编译、295 个单测、冻结 benchmark、客户端 smoke、trace/recovery、
+该命令覆盖编译、371 个单测、冻结 benchmark、客户端 smoke、trace/recovery、
 Skill 生命周期、光学科研工作流、49 题 RAG 体验门禁和完整产品验收。
 
 ## 科研工作流验收
@@ -143,7 +143,7 @@ curl -sS http://127.0.0.1:8080/api/memory | python -m json.tool
 如果要验证 1,500 文档知识库：
 
 ```bash
-cd /Users/yuan_dian/AI_project/AGI-saber-agent-platform/apps/python-agent
+cd apps/python-agent
 python scripts/import_benchmark_chunks.py
 ```
 
