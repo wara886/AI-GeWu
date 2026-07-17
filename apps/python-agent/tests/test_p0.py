@@ -1813,6 +1813,14 @@ class P0BaselineTests(unittest.TestCase):
         self.assertFalse(classify_intent("Docker 怎么学？", selected_tools=["search_web"], rag_loaded=True).need_clarification)
         self.assertFalse(classify_intent("请记住我在学 Docker", rag_loaded=True).need_clarification)
 
+    def test_intent_router_sends_explicit_code_authoring_directly_to_chat(self):
+        direct = classify_intent("实现两数之和，给出可运行代码", rag_loaded=True)
+        execute = classify_intent("帮我运行这段代码", rag_loaded=True)
+
+        self.assertFalse(direct.need_clarification)
+        self.assertEqual(direct.intent, "deterministic")
+        self.assertTrue(execute.need_clarification)
+
     def test_agent_returns_clarification_for_ambiguous_learning_request(self):
         from internal.memory.memory import ShortTerm
 
@@ -2490,6 +2498,9 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("max-height: 116px", html)
         self.assertIn(".library-section", html)
         self.assertIn(".upload-zone .uz-sub", html)
+        self.assertIn("grid-column: 1 / -1", html)
+        self.assertIn("transform: translateX(-50%)", html)
+        self.assertIn("@media (min-width: 761px) and (max-width: 1360px)", html)
 
     def test_frontend_uses_semantic_buttons_for_primary_controls(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:

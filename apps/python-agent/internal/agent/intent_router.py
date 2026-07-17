@@ -54,7 +54,12 @@ def classify_intent(
 
     if not text or selected_tools or use_rag:
         return IntentResult(intent="explicit", confidence=1.0)
-    if _is_memory_request(compact) or _is_direct_tool_request(compact) or _is_identity_question(compact):
+    if (
+        _is_memory_request(compact)
+        or _is_direct_tool_request(compact)
+        or _is_identity_question(compact)
+        or _is_direct_code_request(compact)
+    ):
         return IntentResult(intent="deterministic", confidence=1.0)
 
     candidates: List[IntentCandidate] = []
@@ -153,6 +158,16 @@ def _is_memory_request(compact: str) -> bool:
 
 def _is_direct_tool_request(compact: str) -> bool:
     return any(marker in compact for marker in ("今天上海天气", "现在几点", "执行命令", "运行命令", "搜索一下"))
+
+
+def _is_direct_code_request(compact: str) -> bool:
+    if any(marker in compact for marker in ("运行这段代码", "执行这段代码", "帮我运行", "帮我执行", "在沙箱")):
+        return False
+    code_markers = ("代码", "函数", "算法", "leetcode", "两数之和", "python", "java", "c++", "golang")
+    authoring_markers = ("实现", "编写", "写一个", "写出", "给出", "生成", "解释", "修复", "可运行")
+    return any(marker in compact for marker in code_markers) and any(
+        marker in compact for marker in authoring_markers
+    )
 
 
 def _is_identity_question(compact: str) -> bool:

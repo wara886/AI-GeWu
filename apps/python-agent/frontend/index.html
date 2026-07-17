@@ -502,6 +502,8 @@ body {
 .rag-toggle-wrap,
 .web-toggle-wrap {
   display: flex; align-items: center; gap: 7px;
+  min-height: 34px;
+  flex: 0 0 auto;
   padding: 6px 12px;
   border-radius: 20px;
   border: 1.5px solid var(--border);
@@ -510,6 +512,7 @@ body {
   user-select: none;
   transition: border-color .15s, background .15s;
   font: inherit;
+  white-space: nowrap;
 }
 .rag-toggle-wrap:hover { border-color: var(--green); }
 .rag-toggle-wrap.on    { border-color: var(--green); background: var(--green-l); }
@@ -542,9 +545,11 @@ body {
 .web-toggle-wrap.on .toggle-label { color: var(--primary); }
 
 /* Tools button */
-.tools-btn-wrap { position: relative; }
+.tools-btn-wrap { position: relative; flex: 0 0 auto; }
 .tools-btn {
   display: flex; align-items: center; gap: 7px;
+  min-height: 34px;
+  white-space: nowrap;
   padding: 6px 12px;
   border-radius: 20px;
   border: 1.5px solid var(--border);
@@ -554,6 +559,14 @@ body {
   font-size: 12px; font-weight: 600;
   color: var(--text2);
   transition: border-color .15s, background .15s;
+}
+#toolsIconRoot {
+  display: inline-flex;
+  width: 15px;
+  height: 15px;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
 }
 .tools-btn:hover { border-color: var(--amber); }
 .tools-btn.active { border-color: var(--amber); background: var(--amber-l); color: var(--amber); }
@@ -807,6 +820,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 34px;
+  flex: 0 0 auto;
+  white-space: nowrap;
   padding: 6px 10px;
   border-radius: 20px;
   border: 1.5px solid var(--border);
@@ -826,6 +842,21 @@ body {
 .theme-icon {
   font-size: 13px;
   line-height: 1;
+}
+
+@media (min-width: 761px) and (max-width: 1360px) {
+  .controls-bar {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .controls-right {
+    display: none;
+  }
+
+  .runtime-status {
+    margin-left: auto;
+  }
 }
 
 /* Tool picker dropdown */
@@ -1963,13 +1994,17 @@ body {
 
   .account-wrap {
     margin-left: 0;
+    grid-column: 1 / -1;
+    justify-self: center;
   }
 
   .theme-toggle,
   .account-btn { width: 100%; justify-content: center; }
 
   .account-panel {
-    right: -2px;
+    right: auto;
+    left: 50%;
+    transform: translateX(-50%);
     width: min(300px, calc(100vw - 24px));
   }
 
@@ -2103,7 +2138,7 @@ body {
 
     <div class="tools-btn-wrap" id="toolsBtnWrap">
       <button class="tools-btn" id="toolsBtn" type="button" onclick="toggleToolPicker()" aria-label="工具，未选择" aria-expanded="false">
-        <span>🔧</span>
+        <span id="toolsIconRoot" aria-hidden="true"></span>
         <span>工具</span>
         <span class="tool-count" id="toolCount" style="display:none">0</span>
       </button>

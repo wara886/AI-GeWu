@@ -158,6 +158,8 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn('id="sidebar-documents-root"', html)
         self.assertIn('id="chat-input-root"', html)
         self.assertIn('id="skill-hub-root"', html)
+        self.assertIn('id="toolsIconRoot"', html)
+        self.assertNotIn("<span>🔧</span>", html)
         self.assertIn("<agi-think-panel", html)
         self.assertIn("<agi-source-panel", html)
         self.assertIn("document.createElement('agi-message-bubble')", html)

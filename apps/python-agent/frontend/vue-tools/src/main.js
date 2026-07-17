@@ -1,4 +1,5 @@
 import { createApp, defineCustomElement } from 'vue'
+import { Wrench } from '@lucide/vue'
 import { createPinia } from 'pinia'
 import ArtifactWorkspace from './components/ArtifactWorkspace.vue'
 import ChatInput from './components/ChatInput.vue'
@@ -75,6 +76,10 @@ if (mountPoint) {
   if (skillHubMountPoint) {
     createApp(SkillHub).use(pinia).mount(skillHubMountPoint)
     document.body.classList.add('vue-skill-hub-ready')
+  }
+  const toolsIconMountPoint = document.getElementById('toolsIconRoot')
+  if (toolsIconMountPoint) {
+    createApp(Wrench, { size: 14, strokeWidth: 1.9, 'aria-hidden': 'true' }).mount(toolsIconMountPoint)
   }
   window.dispatchEvent(new CustomEvent('agi:vue-ready'))
 }
