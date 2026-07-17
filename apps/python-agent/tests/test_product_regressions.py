@@ -144,11 +144,13 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn("useSessionStore", main_source)
         self.assertTrue(os.path.isfile(os.path.join(source_root, "components", "SidebarSessions.vue")))
         self.assertTrue(os.path.isfile(os.path.join(source_root, "components", "SidebarSnapshots.vue")))
+        self.assertTrue(os.path.isfile(os.path.join(source_root, "components", "SidebarDocuments.vue")))
 
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
         self.assertIn('id="sidebar-sessions-root"', html)
         self.assertIn('id="sidebar-snapshots-root"', html)
+        self.assertIn('id="sidebar-documents-root"', html)
         self.assertIn("getSessions: () =>", html)
 
     def test_paper_skill_natural_language_alias_routes_and_executes(self):

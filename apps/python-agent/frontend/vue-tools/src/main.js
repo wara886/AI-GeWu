@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import ArtifactWorkspace from './components/ArtifactWorkspace.vue'
+import SidebarDocuments from './components/SidebarDocuments.vue'
 import SidebarSessions from './components/SidebarSessions.vue'
 import SidebarSnapshots from './components/SidebarSnapshots.vue'
 import { bridge } from './api'
@@ -22,17 +23,23 @@ if (mountPoint) {
   const chatStore = useChatStore(pinia)
   const sessionStore = useSessionStore(pinia)
   const snapshotStore = useSnapshotStore(pinia)
-  useDocumentStore(pinia)
+  const documentStore = useDocumentStore(pinia)
   useSkillStore(pinia)
 
   window.addEventListener('agi:user-changed', event => authStore.syncFromLegacy(event))
   window.addEventListener('agi:sessions-changed', () => sessionStore.syncFromLegacy())
   window.addEventListener('agi:artifacts-changed', () => snapshotStore.load())
   window.addEventListener('agi:user-changed', () => snapshotStore.load())
+  window.addEventListener('agi:user-changed', () => documentStore.load())
   window.addEventListener('agi:chat-mode-changed', event => chatStore.setMode(event.detail || bridge().getChatMode?.()))
   chatStore.setMode(bridge().getChatMode?.())
 
   app.mount(mountPoint)
+  const documentMountPoint = document.getElementById('sidebar-documents-root')
+  if (documentMountPoint) {
+    createApp(SidebarDocuments).use(pinia).mount(documentMountPoint)
+    document.body.classList.add('vue-sidebar-documents-ready')
+  }
   const sidebarMountPoint = document.getElementById('sidebar-sessions-root')
   if (sidebarMountPoint) {
     createApp(SidebarSessions).use(pinia).mount(sidebarMountPoint)

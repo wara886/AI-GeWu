@@ -2048,8 +2048,9 @@ body {
   </div>
 
   <!-- 个人知识库 -->
-  <div class="sec-label kb-label foldable open" id="kbToggle" onclick="toggleSidebarFold('kbPanel', 'kbToggle')">个人资料</div>
-  <div class="blackhole kb-section sidebar-fold open" id="kbPanel" aria-hidden="false">
+  <div id="sidebar-documents-root"></div>
+  <div class="sec-label kb-label foldable open legacy-document-ui" id="kbToggle" onclick="toggleSidebarFold('kbPanel', 'kbToggle')">个人资料</div>
+  <div class="blackhole kb-section sidebar-fold open legacy-document-ui" id="kbPanel" aria-hidden="false">
     <button class="upload-zone" id="uploadZone" type="button" onclick="document.getElementById('fileInput').click()">
       <div class="uz-icon">📄</div>
       <div class="uz-text">上传学习资料</div>
@@ -2060,8 +2061,8 @@ body {
     <div class="doc-list" id="docList"></div>
   </div>
 
-  <div class="sec-label library-label foldable" id="libraryToggle" onclick="toggleSidebarFold('libraryPanel', 'libraryToggle')">技术文档库</div>
-  <div class="blackhole library-section sidebar-fold" id="libraryPanel" aria-hidden="true" inert>
+  <div class="sec-label library-label foldable legacy-document-ui" id="libraryToggle" onclick="toggleSidebarFold('libraryPanel', 'libraryToggle')">技术文档库</div>
+  <div class="blackhole library-section sidebar-fold legacy-document-ui" id="libraryPanel" aria-hidden="true" inert>
     <div class="section-helper in-panel">内置技术资料，已用于知识库检索</div>
     <div class="doc-list" id="libraryDocList">
       <div class="doc-empty">暂无文档库记录</div>

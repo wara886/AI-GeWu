@@ -2,7 +2,10 @@ import { defineStore } from 'pinia'
 import { fetchJson, request } from '../api'
 
 export const useDocumentStore = defineStore('documents', {
-  state: () => ({ uploaded: [], library: [], loading: false, error: '' }),
+  state: () => ({
+    uploaded: [], library: [], loading: false, uploading: false,
+    removingIds: [], ingestingIds: [], error: '', notice: '',
+  }),
   actions: {
     async load() {
       if (this.loading) return
@@ -23,25 +26,64 @@ export const useDocumentStore = defineStore('documents', {
       }
     },
     async upload(file) {
+      this.uploading = true
+      this.error = ''
+      this.notice = `正在上传 ${file.name}`
       const form = new FormData()
       form.append('file', file)
-      await request('/api/upload', { method: 'POST', body: form })
-      await this.load()
-      window.dispatchEvent(new CustomEvent('agi:artifacts-changed'))
+      try {
+        const data = await fetchJson('/api/upload', { method: 'POST', body: form })
+        if (data.success === false) throw new Error(data.message || '上传失败')
+        await this.load()
+        this.notice = `${file.name} 已加入知识库`
+        window.dispatchEvent(new CustomEvent('agi:artifacts-changed'))
+        return data
+      } finally {
+        this.uploading = false
+      }
     },
     async remove(documentId) {
-      await request(`/api/documents/${encodeURIComponent(documentId)}`, { method: 'DELETE' })
-      await this.load()
-      window.dispatchEvent(new CustomEvent('agi:artifacts-changed'))
+      if (this.removingIds.includes(documentId)) return
+      const previous = this.uploaded.slice()
+      this.removingIds.push(documentId)
+      this.uploaded = this.uploaded.filter(item => String(item.doc_id || item.doc_hash || '') !== String(documentId))
+      this.error = ''
+      try {
+        const response = await request(`/api/documents/${encodeURIComponent(documentId)}`, { method: 'DELETE' })
+        const data = await response.json().catch(() => ({}))
+        if (data.status === 'pending_retry' || data.success === false) {
+          throw new Error(data.error || data.message || '文档删除尚未完成')
+        }
+        this.notice = '文档已删除'
+        window.dispatchEvent(new CustomEvent('agi:artifacts-changed'))
+      } catch (error) {
+        this.uploaded = previous
+        this.error = error.message || '文档删除失败'
+        throw error
+      } finally {
+        this.removingIds = this.removingIds.filter(id => id !== documentId)
+      }
     },
     async ingest(documentId, versionId = '') {
-      const data = await fetchJson(`/api/documents/${encodeURIComponent(documentId)}/ingest`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version_id: versionId }),
-      })
-      await this.load()
-      return data
+      if (this.ingestingIds.includes(documentId)) return null
+      this.ingestingIds.push(documentId)
+      this.error = ''
+      try {
+        const data = await fetchJson(`/api/documents/${encodeURIComponent(documentId)}/ingest`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version_id: versionId }),
+        })
+        await this.load()
+        this.notice = `检索索引已更新，共 ${Number(data.chunk_count || 0)} 个切片`
+        window.dispatchEvent(new CustomEvent('agi:artifacts-changed'))
+        return data
+      } catch (error) {
+        this.error = error.message || '检索索引更新失败'
+        throw error
+      } finally {
+        this.ingestingIds = this.ingestingIds.filter(id => id !== documentId)
+      }
     },
   },
 })

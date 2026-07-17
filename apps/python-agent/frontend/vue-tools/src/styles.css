@@ -4,11 +4,15 @@
   min-width: 0;
 }
 
-.vue-sidebar-sessions-ready .legacy-session-ui {
+body.vue-sidebar-sessions-ready .legacy-session-ui.legacy-session-ui {
   display: none !important;
 }
 
-.vue-sidebar-snapshots-ready .legacy-snapshot-ui {
+body.vue-sidebar-snapshots-ready .legacy-snapshot-ui.legacy-snapshot-ui {
+  display: none !important;
+}
+
+body.vue-sidebar-documents-ready .legacy-document-ui.legacy-document-ui {
   display: none !important;
 }
 
@@ -19,6 +23,142 @@
 #sidebar-snapshots-root,
 .vue-snapshot-section {
   flex: 0 0 auto;
+}
+
+#sidebar-documents-root,
+.vue-documents {
+  flex: 0 0 auto;
+}
+
+.vue-documents {
+  display: flex;
+  flex-direction: column;
+}
+
+.vue-file-input {
+  display: none;
+}
+
+.vue-upload-zone {
+  display: flex;
+  min-height: 96px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--text3);
+}
+
+.vue-document-message {
+  margin-top: 7px;
+  padding: 7px 8px;
+  border: 1px solid color-mix(in srgb, var(--green) 28%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--green-l) 62%, var(--surface));
+  color: var(--green);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.vue-document-message.error {
+  border-color: color-mix(in srgb, var(--red) 28%, var(--border));
+  background: var(--red-l);
+  color: var(--red);
+}
+
+.vue-personal-documents .doc-list {
+  max-height: 164px;
+  overflow-y: auto;
+}
+
+.vue-library-documents .doc-list {
+  max-height: 326px;
+  overflow-y: auto;
+}
+
+.vue-doc-item {
+  min-height: 36px;
+}
+
+.vue-doc-check {
+  flex: 0 0 auto;
+  color: var(--green);
+}
+
+.vue-doc-icon-button {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text3);
+  cursor: pointer;
+}
+
+.vue-doc-icon-button:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.vue-doc-icon-button.danger:hover {
+  border-color: color-mix(in srgb, var(--red) 38%, var(--border));
+  background: var(--red-l);
+  color: var(--red);
+}
+
+.vue-doc-icon-button:disabled {
+  cursor: wait;
+  opacity: .65;
+}
+
+.vue-library-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 7px;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 88%, var(--surface));
+}
+
+.vue-library-icon {
+  color: var(--green);
+}
+
+.vue-library-body {
+  min-width: 0;
+}
+
+.vue-library-title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vue-library-meta,
+.vue-library-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vue-library-meta {
+  min-height: 20px;
+  margin-top: 3px;
+  color: var(--text3);
+  font-size: 10px;
+}
+
+.vue-library-actions {
+  align-self: center;
 }
 
 .vue-session-section {
@@ -535,6 +675,22 @@
   .artifact-open {
     grid-column: 2;
     justify-self: start;
+  }
+}
+
+@media (max-width: 760px) {
+  .vue-upload-zone {
+    min-height: 36px;
+    flex-direction: row;
+    padding: 7px 12px;
+  }
+
+  .vue-upload-zone .uz-text {
+    display: inline;
+  }
+
+  .vue-upload-zone .uz-sub {
+    display: none;
   }
 }
 
