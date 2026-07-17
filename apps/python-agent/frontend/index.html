@@ -2133,9 +2133,10 @@ body {
       </div>
     </div>
 
-    <button class="skill-hub-btn" id="skillHubBtn" type="button" onclick="openSkillHub()" aria-expanded="false" aria-controls="skillHubBackdrop">
+    <button class="skill-hub-btn legacy-skill-hub-ui" id="skillHubBtn" type="button" onclick="openSkillHub()" aria-expanded="false" aria-controls="skillHubBackdrop">
       <span>Skill 广场</span>
     </button>
+    <div id="skill-hub-root"></div>
 
     <div id="artifact-workspace-root"></div>
 
@@ -2201,7 +2202,7 @@ body {
 </div>
 
 <!-- Skill Hub -->
-<div class="skill-hub-backdrop" id="skillHubBackdrop" aria-hidden="true" inert onclick="closeSkillHub(event)">
+<div class="skill-hub-backdrop legacy-skill-hub-ui" id="skillHubBackdrop" aria-hidden="true" inert onclick="closeSkillHub(event)">
   <section class="skill-hub-modal" role="dialog" aria-modal="true" aria-labelledby="skillHubTitle" onclick="event.stopPropagation()">
     <div class="skill-hub-head">
       <div>
@@ -4946,6 +4947,8 @@ window.AGISaberBridge = {
     explicit: webOn || selectedTools.length > 0
   }, true),
   stopMessage: () => stopChat(),
+  runPaperSkill: mode => runPaperDigest(mode, null),
+  schedulePaperSkill: enabled => setPaperDigestSchedule(Boolean(enabled), null),
   getSessions: () => ({ sessions: JSON.parse(JSON.stringify(sessions)), currentId }),
   createSession: () => newSession(),
   selectSession: id => switchSession(id),

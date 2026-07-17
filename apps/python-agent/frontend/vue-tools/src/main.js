@@ -6,6 +6,7 @@ import MessageBubbleElement from './components/MessageBubble.ce.vue'
 import SidebarDocuments from './components/SidebarDocuments.vue'
 import SidebarSessions from './components/SidebarSessions.vue'
 import SidebarSnapshots from './components/SidebarSnapshots.vue'
+import SkillHub from './components/SkillHub.vue'
 import SourcePanelElement from './components/SourcePanel.ce.vue'
 import ThinkPanelElement from './components/ThinkPanel.ce.vue'
 import { bridge } from './api'
@@ -38,13 +39,14 @@ if (mountPoint) {
   const sessionStore = useSessionStore(pinia)
   const snapshotStore = useSnapshotStore(pinia)
   const documentStore = useDocumentStore(pinia)
-  useSkillStore(pinia)
+  const skillStore = useSkillStore(pinia)
 
   window.addEventListener('agi:user-changed', event => authStore.syncFromLegacy(event))
   window.addEventListener('agi:sessions-changed', () => sessionStore.syncFromLegacy())
   window.addEventListener('agi:artifacts-changed', () => snapshotStore.load())
   window.addEventListener('agi:user-changed', () => snapshotStore.load())
   window.addEventListener('agi:user-changed', () => documentStore.load())
+  window.addEventListener('agi:user-changed', () => skillStore.load())
   window.addEventListener('agi:chat-mode-changed', event => chatStore.setMode(event.detail || bridge().getChatMode?.()))
   chatStore.setMode(bridge().getChatMode?.())
 
@@ -68,6 +70,11 @@ if (mountPoint) {
   if (chatInputMountPoint) {
     createApp(ChatInput).use(pinia).mount(chatInputMountPoint)
     document.body.classList.add('vue-chat-input-ready')
+  }
+  const skillHubMountPoint = document.getElementById('skill-hub-root')
+  if (skillHubMountPoint) {
+    createApp(SkillHub).use(pinia).mount(skillHubMountPoint)
+    document.body.classList.add('vue-skill-hub-ready')
   }
   window.dispatchEvent(new CustomEvent('agi:vue-ready'))
 }

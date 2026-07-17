@@ -212,6 +212,267 @@ body.vue-chat-input-ready .legacy-chat-input.legacy-chat-input {
   display: none !important;
 }
 
+body.vue-skill-hub-ready .legacy-skill-hub-ui.legacy-skill-hub-ui {
+  display: none !important;
+}
+
+#skill-hub-root,
+.vue-skill-hub-host {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.vue-skill-trigger {
+  white-space: nowrap;
+}
+
+.vue-skill-count {
+  display: inline-flex;
+  min-width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--primary-l);
+  color: var(--primary);
+  font-size: 10px;
+}
+
+.skill-hub-backdrop.vue-skill-backdrop {
+  z-index: 1800;
+}
+
+.skill-hub-modal.vue-skill-modal {
+  width: min(980px, calc(100vw - 32px));
+  border-radius: 10px;
+}
+
+.skill-hub-head.vue-skill-head {
+  background: color-mix(in srgb, var(--primary-l) 36%, var(--card));
+}
+
+.vue-skill-head h2,
+.vue-skill-head p {
+  margin: 0;
+}
+
+.vue-skill-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0;
+}
+
+.vue-skill-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface2);
+}
+
+.vue-skill-tabs {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.vue-skill-tabs button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text2);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.vue-skill-tabs button.active {
+  background: var(--primary-l);
+  color: var(--primary);
+}
+
+.vue-skill-tabs button span {
+  color: var(--text3);
+  font-size: 10px;
+}
+
+.vue-skill-search {
+  display: flex;
+  width: min(240px, 34vw);
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text3);
+}
+
+.vue-skill-search input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.vue-skill-body {
+  min-height: 280px;
+}
+
+.vue-skill-state {
+  display: flex;
+  min-height: 240px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text3);
+  font-size: 12px;
+}
+
+.vue-skill-state.error {
+  color: var(--red);
+}
+
+.vue-skill-state button {
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+
+.vue-skill-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.skill-card.vue-skill-card {
+  gap: 9px;
+  border-radius: 8px;
+}
+
+.vue-skill-card h3,
+.vue-skill-card p {
+  margin: 0;
+}
+
+.vue-skill-version,
+.vue-skill-triggers {
+  margin-top: 3px;
+  color: var(--text3);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.vue-skill-status {
+  flex: 0 0 auto;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--green-l);
+  color: var(--green);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.vue-skill-status.off {
+  background: var(--surface2);
+  color: var(--text3);
+}
+
+.vue-skill-permissions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.vue-skill-permissions span {
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface2);
+  color: var(--text3);
+  font-size: 9px;
+}
+
+.vue-skill-foot .skill-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 6px;
+}
+
+.vue-icon-action {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+
+.skill-action-btn.danger:not(:disabled):hover {
+  border-color: var(--red);
+  background: var(--red-l);
+  color: var(--red);
+}
+
+@media (max-width: 720px) {
+  .skill-hub-modal.vue-skill-modal {
+    width: 100vw;
+    max-height: 100dvh;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .skill-hub-backdrop.vue-skill-backdrop {
+    padding: 0;
+  }
+
+  .vue-skill-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    padding: 10px 12px;
+  }
+
+  .vue-skill-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .vue-skill-tabs button {
+    justify-content: center;
+  }
+
+  .vue-skill-search {
+    width: 100%;
+  }
+
+  .vue-skill-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .vue-skill-body {
+    padding: 12px;
+  }
+}
+
 #chat-input-root {
   flex: 0 0 auto;
 }

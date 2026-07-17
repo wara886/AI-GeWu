@@ -149,6 +149,7 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(source_root, "components", "SourcePanel.ce.vue")))
         self.assertTrue(os.path.isfile(os.path.join(source_root, "components", "ChatInput.vue")))
         self.assertTrue(os.path.isfile(os.path.join(source_root, "components", "MessageBubble.ce.vue")))
+        self.assertTrue(os.path.isfile(os.path.join(source_root, "components", "SkillHub.vue")))
 
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
@@ -156,6 +157,7 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn('id="sidebar-snapshots-root"', html)
         self.assertIn('id="sidebar-documents-root"', html)
         self.assertIn('id="chat-input-root"', html)
+        self.assertIn('id="skill-hub-root"', html)
         self.assertIn("<agi-think-panel", html)
         self.assertIn("<agi-source-panel", html)
         self.assertIn("document.createElement('agi-message-bubble')", html)

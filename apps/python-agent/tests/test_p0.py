@@ -2494,12 +2494,27 @@ class P0BaselineTests(unittest.TestCase):
     def test_frontend_uses_semantic_buttons_for_primary_controls(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
+        with open(
+            os.path.join(
+                FINAL_ROOT,
+                "frontend",
+                "vue-tools",
+                "src",
+                "components",
+                "SkillHub.vue",
+            ),
+            encoding="utf-8",
+        ) as handle:
+            skill_hub = handle.read()
         self.assertIn('<button class="upload-zone" id="uploadZone" type="button"', html)
         self.assertIn('<button class="rag-toggle-wrap" id="ragToggle" type="button"', html)
         self.assertIn('aria-pressed="false"', html)
         self.assertIn('<button class="tools-btn" id="toolsBtn" type="button"', html)
         self.assertIn('aria-expanded="false"', html)
-        self.assertIn('class="skill-hub-btn" id="skillHubBtn" type="button"', html)
+        self.assertIn(
+            '<button class="skill-hub-btn vue-skill-trigger" type="button"',
+            skill_hub,
+        )
 
     def test_frontend_hides_inactive_popovers_from_accessibility_tree(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
