@@ -13,6 +13,7 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
 from internal.agent.agent import ChatOptions, UnifiedAgent
+from internal.handler.handler import _build_artifact_items
 from internal.rag.query_variants import build_query_variants
 from internal.rag.rag import Engine
 from internal.skills import SkillHubService
@@ -39,6 +40,86 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
 
         self.assertEqual(answer, MODEL_UNAVAILABLE_MESSAGE)
         self.assertNotIn("模拟 LLM", answer)
+
+    def test_artifact_workspace_aggregates_safe_user_visible_records(self):
+        documents = [{
+            "id": "doc-1", "title": "实验报告", "latest_version": 2,
+            "source": "agent_report", "status": "active", "updated_at": "2026-07-17T10:00:00+08:00",
+        }]
+        paper_tasks = [{
+            "task_id": "paper-1", "status": "completed", "paper_count": 2,
+            "date": "2026-07-17", "updated_at": "2026-07-17T11:00:00+08:00",
+            "artifacts": {
+                "report": "/private/runtime/paper-digest.docx",
+                "pdfs": ["/private/runtime/paper-a.pdf", "/private/runtime/paper-b.pdf"],
+            },
+        }]
+        snapshots = [
+            {
+                "task_id": "sandbox-1", "created_at": "2026-07-17T12:00:00+08:00",
+                "state": {
+                    "user_id": "alice", "query": "运行单元测试", "status": "completed",
+                    "tool_call": {
+                        "tool_name": "exec_command", "success": True,
+                        "payload_json": {
+                            "command": "pytest -q", "stdout": "381 passed", "backend": "docker",
+                            "exit_code": 0, "duration_ms": 1200,
+                        },
+                    },
+                },
+            },
+            {
+                "task_id": "sandbox-older", "created_at": "2026-07-17T11:59:00+08:00",
+                "state": {
+                    "user_id": "alice", "query": "再次运行单元测试", "status": "completed",
+                    "tool_call": {
+                        "tool_name": "exec_command", "success": True,
+                        "payload_json": {
+                            "command": "pytest -q", "stdout": "381 passed", "backend": "docker",
+                            "exit_code": 0, "duration_ms": 1300,
+                        },
+                    },
+                },
+            },
+            {
+                "task_id": "sandbox-foreign", "created_at": "2026-07-17T12:01:00+08:00",
+                "state": {
+                    "user_id": "bob", "query": "secret", "status": "completed",
+                    "tool_call": {"tool_name": "exec_command", "payload_json": {"command": "whoami"}},
+                },
+            },
+        ]
+
+        items = _build_artifact_items(documents, paper_tasks, snapshots, user_id="alice")
+
+        self.assertEqual(
+            {item["kind"] for item in items},
+            {"document", "paper_report", "paper_pdf", "sandbox_run"},
+        )
+        self.assertEqual(sum(item["kind"] == "paper_pdf" for item in items), 2)
+        sandbox_items = [item for item in items if item["kind"] == "sandbox_run"]
+        self.assertEqual(len(sandbox_items), 1)
+        self.assertEqual(sandbox_items[0]["task_id"], "sandbox-1")
+        self.assertEqual(sandbox_items[0]["metadata"]["repeat_count"], 2)
+        self.assertFalse(any(item.get("task_id") == "sandbox-foreign" for item in items))
+        serialized = str(items)
+        self.assertNotIn("/private/runtime", serialized)
+        self.assertIn("/api/skills/paper-daily-digest/tasks/paper-1/artifacts/report", serialized)
+
+    def test_vue_artifact_workspace_is_built_and_mounted(self):
+        frontend = os.path.join(APP_ROOT, "frontend")
+        with open(os.path.join(frontend, "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        with open(os.path.join(frontend, "assets", "vue-tools", "app.js"), encoding="utf-8") as handle:
+            bundle = handle.read()
+
+        self.assertIn('id="artifact-workspace-root"', html)
+        self.assertIn('/assets/vue-tools/app.css', html)
+        self.assertIn('/assets/vue-tools/app.js', html)
+        self.assertIn("window.AGISaberBridge", html)
+        self.assertIn("产物工作区", bundle)
+        self.assertTrue(os.path.isfile(os.path.join(frontend, "assets", "vue-tools", "app.css")))
+        self.assertTrue(os.path.isfile(os.path.join(frontend, "vue-tools", "package-lock.json")))
 
     def test_paper_skill_natural_language_alias_routes_and_executes(self):
         query = "使用论文下载skill"

@@ -473,6 +473,144 @@ def _snapshot_trace_payload(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _build_artifact_items(
+    documents: List[Dict[str, Any]],
+    paper_tasks: List[Dict[str, Any]],
+    snapshots: List[Dict[str, Any]],
+    *,
+    user_id: str,
+) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+
+    for document in documents:
+        document_id = str(document.get("id") or document.get("doc_id") or document.get("doc_hash") or "").strip()
+        if not document_id:
+            continue
+        title = str(document.get("title") or document.get("name") or "未命名文档").strip()
+        version = int(document.get("latest_version") or 0)
+        chunk_count = int(document.get("rag_chunk_count") or document.get("chunk_count") or 0)
+        items.append({
+            "id": f"document:{document_id}",
+            "kind": "document",
+            "title": title,
+            "subtitle": f"v{version}" if version else (f"{chunk_count} 个知识切片" if chunk_count else "技术文档"),
+            "status": str(document.get("rag_index_status") or document.get("status") or "available"),
+            "source": str(document.get("source") or document.get("source_path") or "document_library"),
+            "created_at": document.get("created_at"),
+            "updated_at": document.get("updated_at") or document.get("created_at"),
+            "document_id": document_id,
+            "action": "open_document",
+            "metadata": {
+                "doc_type": document.get("doc_type") or "document",
+                "version": version,
+                "chunk_count": chunk_count,
+            },
+        })
+
+    for task in paper_tasks:
+        task_id = str(task.get("task_id") or "").strip()
+        if not task_id:
+            continue
+        status = str(task.get("status") or "saved")
+        paper_count = int(task.get("paper_count") or 0)
+        artifacts = task.get("artifacts") if isinstance(task.get("artifacts"), dict) else {}
+        common = {
+            "status": status,
+            "source": "paper-daily-digest",
+            "created_at": task.get("created_at"),
+            "updated_at": task.get("updated_at") or task.get("finished_at") or task.get("created_at"),
+            "task_id": task_id,
+            "metadata": {
+                "date": task.get("date") or "",
+                "paper_count": paper_count,
+                "progress": int(task.get("progress") or 0),
+                "stage": task.get("stage") or "",
+            },
+        }
+        report_path = str(artifacts.get("report") or "").strip()
+        if report_path:
+            items.append({
+                **common,
+                "id": f"paper:{task_id}:report",
+                "kind": "paper_report",
+                "title": Path(report_path).name or "论文前沿日报.docx",
+                "subtitle": f"{paper_count or len(artifacts.get('pdfs') or [])} 篇论文 · Word 日报",
+                "action": "download",
+                "download_path": f"/api/skills/paper-daily-digest/tasks/{task_id}/artifacts/report",
+            })
+            for index, pdf_path in enumerate(artifacts.get("pdfs") or []):
+                items.append({
+                    **common,
+                    "id": f"paper:{task_id}:pdf:{index}",
+                    "kind": "paper_pdf",
+                    "title": Path(str(pdf_path or "")).name or f"论文 {index + 1}.pdf",
+                    "subtitle": "开放获取论文 PDF",
+                    "action": "download",
+                    "download_path": f"/api/skills/paper-daily-digest/tasks/{task_id}/artifacts/pdf-{index}",
+                })
+        else:
+            items.append({
+                **common,
+                "id": f"paper:{task_id}:task",
+                "kind": "paper_task",
+                "title": f"论文日报 · {task.get('date') or '未指定日期'}",
+                "subtitle": str(task.get("message") or "论文任务尚未生成可下载产物"),
+                "action": "none",
+            })
+
+    sandbox_by_signature: Dict[str, Dict[str, Any]] = {}
+    ordered_snapshots = sorted(
+        snapshots,
+        key=lambda item: str(item.get("created_at") or ""),
+        reverse=True,
+    )
+    for snapshot in ordered_snapshots:
+        if not _is_user_visible_snapshot(snapshot) or not _snapshot_owned_by(snapshot, user_id):
+            continue
+        state = snapshot.get("state") if isinstance(snapshot.get("state"), dict) else {}
+        tool_call = state.get("tool_call") if isinstance(state.get("tool_call"), dict) else {}
+        if str(tool_call.get("tool_name") or "") != "exec_command":
+            continue
+        payload = tool_call.get("payload_json") if isinstance(tool_call.get("payload_json"), dict) else {}
+        command = str(payload.get("command") or (tool_call.get("params") or {}).get("command") or "命令执行").strip()
+        stdout = str(payload.get("stdout") or "").strip()
+        stderr = str(payload.get("stderr") or "").strip()
+        status = str(state.get("status") or ("completed" if tool_call.get("success") else "failed"))
+        signature = json.dumps([command, stdout[:500], stderr[:500], status], ensure_ascii=False)
+        existing = sandbox_by_signature.get(signature)
+        if existing is not None:
+            metadata = existing.setdefault("metadata", {})
+            metadata["repeat_count"] = int(metadata.get("repeat_count") or 1) + 1
+            continue
+        task_id = str(snapshot.get("task_id") or state.get("task_id") or "").strip()
+        if not task_id:
+            continue
+        item = {
+            "id": f"sandbox:{task_id}",
+            "kind": "sandbox_run",
+            "title": command[:100],
+            "subtitle": str(state.get("query") or "沙箱执行记录")[:160],
+            "status": status,
+            "source": "docker_sandbox",
+            "created_at": snapshot.get("created_at"),
+            "updated_at": snapshot.get("created_at"),
+            "task_id": task_id,
+            "action": "replay_task",
+            "preview": (stdout or stderr)[:500],
+            "metadata": {
+                "backend": payload.get("backend") or "",
+                "exit_code": payload.get("exit_code"),
+                "duration_ms": payload.get("duration_ms"),
+                "repeat_count": 1,
+            },
+        }
+        items.append(item)
+        sandbox_by_signature[signature] = item
+
+    items.sort(key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""), reverse=True)
+    return items
+
+
 def _stream_stage_plan(req: ChatRequest) -> List[Dict[str, str]]:
     if req.selected_tools:
         return [
@@ -1463,6 +1601,57 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         except Exception as e:
             logger.error("论文日报定时设置接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/artifacts")
+    async def artifacts(
+        limit: int = 100,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        bounded = max(1, min(int(limit or 100), 200))
+
+        documents: List[Dict[str, Any]] = []
+        if hasattr(inf, "list_documents"):
+            documents.extend(await asyncio.to_thread(inf.list_documents, limit=bounded))
+        if hasattr(inf, "list_uploaded_documents"):
+            uploaded_documents = await asyncio.to_thread(
+                inf.list_uploaded_documents,
+                limit=bounded,
+                owner_id=owner,
+            )
+            seen = {
+                str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "")
+                for item in documents
+            }
+            for item in uploaded_documents:
+                key = str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "")
+                if key and key not in seen:
+                    documents.append(item)
+                    seen.add(key)
+
+        paper_tasks = await asyncio.to_thread(
+            paper_daily_runner.list_tasks,
+            user_id=owner,
+            limit=bounded,
+        )
+        snapshots = await asyncio.to_thread(inf.list_snapshots, limit=max(bounded * 3, 100))
+        items = _build_artifact_items(
+            documents,
+            paper_tasks,
+            snapshots,
+            user_id=owner,
+        )[:bounded]
+        counts: Dict[str, int] = defaultdict(int)
+        for item in items:
+            counts[str(item.get("kind") or "unknown")] += 1
+        return {
+            "success": True,
+            "items": items,
+            "counts": dict(counts),
+            "total": len(items),
+            "user_id": owner,
+        }
 
     @app.get("/api/memory")
     async def memory(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):

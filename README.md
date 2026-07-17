@@ -4,8 +4,8 @@ AI 时代的个人学习与科研智能助手。
 
 后端位于 `apps/python-agent/`，使用 Python、FastAPI 和 SSE，提供通用对话、
 混合 RAG、记忆、工具、Skill、沙箱、文档库、任务快照和状态接口；前端是
-`apps/python-agent/frontend/index.html`，由同一个 FastAPI 服务托管，启动后直接访问
-`http://127.0.0.1:8080`。
+原有单页客户端与渐进迁移的 Vue 3 + Pinia 工具组件，由同一个 FastAPI 服务托管，启动后
+直接访问 `http://127.0.0.1:8080`。
 
 ![AGI-Saber 客户端](docs/assets/client-desktop.jpg)
 
@@ -27,6 +27,8 @@ AI 时代的个人学习与科研智能助手。
 - **多 Agent**：`research_agent`、`writer_agent`、`review_agent` 负责检索、写作和
   审查，最终再由统一模型整理，避免把内部拼接结果直接展示给用户。
 - **文档库**：支持版本化 Markdown 文档、读取、重新入库 RAG 和报告保存。
+- **统一产物工作区**：聚合版本化文档、论文 Word/PDF、论文任务和沙箱执行记录；支持
+  打开、下载、任务回放、类型筛选和搜索，相同沙箱结果自动折叠并保留执行次数。
 - **工具系统**：内置时间、天气、联网搜索、知识库搜索、文档操作和受限命令执行，
   支持注册 HTTP MCP 工具。
 - **Skill 广场**：提供论文前沿日报、科研选题、结构化文献综述和科研可视化四个
@@ -76,7 +78,7 @@ flowchart TB
 - Backend：Python 3.10+、FastAPI、Uvicorn、Pydantic、requests。
 - RAG：BAAI/bge-m3、本地 reranker、Milvus、Elasticsearch、Neo4j、PostgreSQL。
 - Runtime：SSE、线程隔离、任务快照、Docker Sandbox、Kafka。
-- Frontend：原生 HTML / CSS / JavaScript、Markdown、代码高亮、Mermaid。
+- Frontend：原生客户端主链、Vue 3、Pinia、Vite、Lucide、Markdown、KaTeX、代码高亮、Mermaid。
 - LLM API：OpenAI-compatible Chat Completions，当前支持 MiMo、DeepSeek 或自定义服务。
 
 ## 快速开始
@@ -237,6 +239,7 @@ sequenceDiagram
 | `GET/POST` | `/api/documents` | 文档库列表与写入 |
 | `GET` | `/api/documents/{id}` | 获取文档最新版本 |
 | `POST` | `/api/documents/{id}/ingest` | 文档重新入库 RAG |
+| `GET` | `/api/artifacts` | 当前用户的文档、报告和沙箱产物 |
 | `GET` | `/api/memory` | 当前用户记忆快照 |
 | `GET` | `/api/memory/quarantined` | 被隔离记忆 |
 | `POST` | `/api/memory/quarantine` | 隔离长期记忆 |
@@ -264,7 +267,8 @@ SSE 事件主要包括：`start`、`stage`、`route`、`memory`、`graph_ready`�
 ├── apps/python-agent/
 │   ├── main.py                  # FastAPI 启动入口
 │   ├── config/                  # YAML 与环境变量配置
-│   ├── frontend/                # 单页客户端
+│   ├── frontend/                # 单页客户端与构建后的 Vue 工具组件
+│   │   └── vue-tools/           # Vue 3 + Pinia 渐进迁移源码
 │   ├── internal/
 │   │   ├── agent/               # 路由、ReAct、多 Agent、运行时编排
 │   │   ├── rag/                 # 三路检索、RRF、reranker、准入

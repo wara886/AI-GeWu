@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI-Saber 助手</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="/assets/vue-tools/app.css">
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2132,6 +2133,8 @@ body {
       <span>Skill 广场</span>
     </button>
 
+    <div id="artifact-workspace-root"></div>
+
     <button class="theme-toggle" id="themeToggle" type="button" onclick="cycleThemeMode()" aria-label="主题：自动">
       <span class="theme-icon" id="themeIcon">◐</span>
       <span id="themeLabel">自动</span>
@@ -2351,6 +2354,7 @@ function setUserId(value) {
   currentUserId = normalizeUserId(value);
   localStorage.setItem('agi_user_id', currentUserId);
   renderAuthStatus();
+  window.dispatchEvent(new CustomEvent('agi:user-changed', { detail: { userId: currentUserId } }));
 }
 
 function authHeaders(extra = {}) {
@@ -2643,6 +2647,7 @@ async function loadDocuments() {
     const data = await fetch(apiUrl('/api/uploaded-documents'), { headers: authHeaders() }).then(r => r.json());
     uploadedDocs = Array.isArray(data) ? data : (data.documents || []);
     renderDocs();
+    notifyArtifactsChanged();
   } catch(e) {
     uploadedDocs = [];
     renderDocs('文档列表不可用');
@@ -2706,6 +2711,7 @@ async function loadLibraryDocuments() {
     const rawDocs = Array.isArray(data) ? data : (data.documents || []);
     libraryDocs = rawDocs.filter(d => !/^(REST Smoke|UX Smoke Report)$/i.test(String(d.title || '').trim()));
     renderLibraryDocs();
+    notifyArtifactsChanged();
   } catch(e) {
     libraryDocs = [];
     renderLibraryDocs('文档库不可用');
@@ -2807,6 +2813,7 @@ async function loadSnapshots() {
       return userId !== 'client_smoke' && !query.includes('client-smoke-ok');
     });
     renderSnapshots();
+    notifyArtifactsChanged();
   } catch(e) {
     snapshots = [];
     renderSnapshots('最近任务不可用');
@@ -3537,14 +3544,17 @@ async function pollPaperDigestTask(taskId, attempts = 0) {
     const updated = updatePaperDigestTaskCards(data);
     if (data.status === 'completed') {
       if (!updated) appendBubble('ai', paperDigestTaskCardHtml(data), true);
+      notifyArtifactsChanged();
       return;
     }
     if (data.status === 'failed') {
       if (!updated) appendBubble('ai', paperDigestTaskCardHtml(data), true);
+      notifyArtifactsChanged();
       return;
     }
     if (data.status === 'cancelled') {
       if (!updated) appendBubble('ai', paperDigestTaskCardHtml(data), true);
+      notifyArtifactsChanged();
       return;
     }
   } catch(e) {
@@ -4918,6 +4928,16 @@ function autoResize(el) {
   el.style.height = Math.min(el.scrollHeight, 140) + 'px';
 }
 
+function notifyArtifactsChanged() {
+  window.dispatchEvent(new CustomEvent('agi:artifacts-changed'));
+}
+
+window.AGISaberBridge = {
+  getCurrentUserId: () => currentUserId,
+  openDocument: documentId => viewLibraryDocument(documentId),
+  replayTask: taskId => replaySnapshot(taskId),
+};
+
 // ══════════════════════════════════════════
 //  Init
 // ══════════════════════════════════════════
@@ -4948,5 +4968,6 @@ if (sessions.length > 0) {
   // don't auto-switch, just show sessions in sidebar
 }
 </script>
+<script type="module" src="/assets/vue-tools/app.js"></script>
 </body>
 </html>

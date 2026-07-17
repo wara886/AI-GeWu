@@ -200,6 +200,21 @@ class PaperDailyDigestRunner:
                 raise KeyError("论文日报任务不存在")
             return self._public(task)
 
+    def list_tasks(self, *, user_id: str, limit: int = 50) -> list[Dict[str, Any]]:
+        owner = str(user_id or "default_user")
+        bounded = max(1, min(int(limit or 50), 200))
+        with self._lock:
+            tasks = [
+                self._public(task)
+                for task in self._tasks.values()
+                if self._owns(task, owner)
+            ]
+        tasks.sort(
+            key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""),
+            reverse=True,
+        )
+        return tasks[:bounded]
+
     def cancel(self, task_id: str, *, user_id: str) -> Dict[str, Any]:
         with self._lock:
             task = self._tasks.get(str(task_id or ""))

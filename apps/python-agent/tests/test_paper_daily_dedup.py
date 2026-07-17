@@ -55,6 +55,25 @@ def paper(track: str, index: int, path: Path) -> dict:
 
 
 class PaperDailyDedupTests(unittest.TestCase):
+    def test_task_listing_is_user_isolated_and_recent_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(), skillhub=skillhub, app_root=str(APP_ROOT),
+                output_root=str(root / "papers"), enable_scheduler=False,
+            )
+            runner._tasks = {
+                "old": {"task_id": "old", "user_id": "alice", "owner_hash": runner._owner_hash("alice"), "updated_at": "2026-07-16"},
+                "new": {"task_id": "new", "user_id": "alice", "owner_hash": runner._owner_hash("alice"), "updated_at": "2026-07-17"},
+                "foreign": {"task_id": "foreign", "user_id": "bob", "owner_hash": runner._owner_hash("bob"), "updated_at": "2026-07-18"},
+            }
+
+            tasks = runner.list_tasks(user_id="alice", limit=10)
+
+            self.assertEqual([item["task_id"] for item in tasks], ["new", "old"])
+            runner.shutdown()
+
     def test_scanned_page_uses_ocr_and_preserves_table_structure(self):
         runner = object.__new__(PaperDailyDigestRunner)
         empty_page = MagicMock()

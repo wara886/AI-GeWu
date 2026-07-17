@@ -1,0 +1,438 @@
+#artifact-workspace-root {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.artifact-host,
+.artifact-host * {
+  box-sizing: border-box;
+  letter-spacing: 0;
+}
+
+.artifact-trigger {
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+
+.artifact-trigger:hover,
+.artifact-trigger[aria-expanded="true"] {
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  background: color-mix(in srgb, var(--primary-l) 60%, var(--surface));
+}
+
+.artifact-trigger-count {
+  min-width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--primary-l);
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.artifact-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(15, 23, 42, .28);
+  backdrop-filter: blur(2px);
+}
+
+.artifact-drawer {
+  width: min(470px, 100vw);
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  border-left: 1px solid var(--border);
+  background: var(--sidebar);
+  color: var(--text);
+  box-shadow: -18px 0 42px rgba(15, 23, 42, .14);
+}
+
+.artifact-header {
+  min-height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border2);
+}
+
+.artifact-heading {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.artifact-heading-icon {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--primary-l);
+  color: var(--primary);
+}
+
+.artifact-heading h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.artifact-heading p {
+  margin: 2px 0 0;
+  color: var(--text3);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.artifact-header-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.artifact-header-actions button {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text2);
+  cursor: pointer;
+}
+
+.artifact-header-actions button:hover {
+  border-color: var(--border);
+  background: var(--surface2);
+  color: var(--text);
+}
+
+.artifact-header-actions button:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.artifact-toolbar {
+  display: grid;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border2);
+}
+
+.artifact-segments {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface2);
+}
+
+.artifact-segments button {
+  min-width: 0;
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.artifact-segments button.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 4px var(--shadow);
+  font-weight: 700;
+}
+
+.artifact-segments button span {
+  color: var(--text3);
+  font-size: 10px;
+}
+
+.artifact-search {
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text3);
+}
+
+.artifact-search:focus-within {
+  border-color: color-mix(in srgb, var(--primary) 52%, var(--border));
+}
+
+.artifact-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.artifact-search input::placeholder {
+  color: var(--text3);
+}
+
+.artifact-content {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px;
+}
+
+.artifact-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.artifact-row {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--border2);
+}
+
+.artifact-kind-icon {
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: var(--primary);
+  background: var(--primary-l);
+}
+
+.artifact-kind-icon.document {
+  color: var(--green);
+  background: var(--green-l);
+}
+
+.artifact-kind-icon.run {
+  color: var(--amber);
+  background: var(--amber-l);
+}
+
+.artifact-kind-icon.task {
+  color: var(--text2);
+  background: var(--surface2);
+}
+
+.artifact-row-body {
+  min-width: 0;
+}
+
+.artifact-row-title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-row-subtitle {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--text2);
+  font-size: 11px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.artifact-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  margin-top: 7px;
+  color: var(--text3);
+  font-size: 10px;
+}
+
+.artifact-status {
+  padding: 2px 6px;
+  border-radius: 7px;
+  font-weight: 700;
+}
+
+.artifact-status.ready {
+  color: var(--green);
+  background: var(--green-l);
+}
+
+.artifact-status.running {
+  color: var(--primary);
+  background: var(--primary-l);
+}
+
+.artifact-status.warning {
+  color: var(--amber);
+  background: var(--amber-l);
+}
+
+.artifact-preview {
+  max-height: 80px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 7px 8px;
+  border: 1px solid var(--code-border);
+  border-radius: 6px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.artifact-open {
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.artifact-open:hover {
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+}
+
+.artifact-state {
+  min-height: 260px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--text3);
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.artifact-state strong {
+  color: var(--text2);
+  font-size: 13px;
+}
+
+.artifact-state.error {
+  color: var(--red);
+}
+
+.artifact-state button {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.artifact-footer {
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border2);
+  color: var(--text3);
+  font-size: 10px;
+}
+
+.spinning {
+  animation: artifact-spin .8s linear infinite;
+}
+
+@keyframes artifact-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 920px) {
+  .artifact-trigger-label { display: none; }
+  .artifact-trigger { width: 34px; padding: 0; }
+  .artifact-trigger-count { display: none; }
+}
+
+@media (max-width: 640px) {
+  .artifact-backdrop { background: transparent; }
+  .artifact-drawer {
+    width: 100vw;
+    border-left: 0;
+    box-shadow: none;
+  }
+  .artifact-row {
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
+  .artifact-open {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .artifact-trigger,
+  .spinning { transition: none; animation: none; }
+}
