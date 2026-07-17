@@ -14,6 +14,9 @@ export const useChatStore = defineStore('chat', {
     controller: null,
   }),
   actions: {
+    setRunning(value) {
+      this.running = Boolean(value)
+    },
     setMode({ useRag = this.useRag, useWeb = this.useWeb, selectedTools = this.selectedTools } = {}) {
       this.useRag = Boolean(useRag)
       this.useWeb = Boolean(useWeb)

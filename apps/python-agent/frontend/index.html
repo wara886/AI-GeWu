@@ -2177,7 +2177,7 @@ body {
   </div>
 
   <!-- Input -->
-  <div class="input-area">
+  <div class="input-area legacy-chat-input">
     <div class="input-row">
       <textarea class="input-box" id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行…" rows="1"
         onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
@@ -2197,6 +2197,7 @@ body {
       <span class="hint-chip" onclick="qs('给我推荐一首歌')">音乐推荐</span>
     </div>
   </div>
+  <div id="chat-input-root"></div>
 </div>
 
 <!-- Skill Hub -->
@@ -4822,6 +4823,7 @@ function setLoadingState(loading) {
     btn.classList.remove('stop');
     btn.disabled = false;
   }
+  window.dispatchEvent(new CustomEvent('agi:loading-changed', { detail: { loading: isLoading } }));
 }
 
 function stopChat() {
@@ -4941,6 +4943,14 @@ function notifyArtifactsChanged() {
 window.AGISaberBridge = {
   getCurrentUserId: () => currentUserId,
   getChatMode: () => ({ useRag: ragOn, useWeb: webOn, selectedTools: [...selectedTools] }),
+  getLoading: () => isLoading,
+  submitMessage: message => sendChatMessage(String(message || '').trim(), {
+    use_rag: ragOn,
+    use_web: webOn,
+    selected_tools: [...selectedTools],
+    explicit: webOn || selectedTools.length > 0
+  }, true),
+  stopMessage: () => stopChat(),
   getSessions: () => ({ sessions: JSON.parse(JSON.stringify(sessions)), currentId }),
   createSession: () => newSession(),
   selectSession: id => switchSession(id),

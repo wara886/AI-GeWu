@@ -1,6 +1,7 @@
 import { createApp, defineCustomElement } from 'vue'
 import { createPinia } from 'pinia'
 import ArtifactWorkspace from './components/ArtifactWorkspace.vue'
+import ChatInput from './components/ChatInput.vue'
 import SidebarDocuments from './components/SidebarDocuments.vue'
 import SidebarSessions from './components/SidebarSessions.vue'
 import SidebarSnapshots from './components/SidebarSnapshots.vue'
@@ -58,6 +59,11 @@ if (mountPoint) {
   if (snapshotMountPoint) {
     createApp(SidebarSnapshots).use(pinia).mount(snapshotMountPoint)
     document.body.classList.add('vue-sidebar-snapshots-ready')
+  }
+  const chatInputMountPoint = document.getElementById('chat-input-root')
+  if (chatInputMountPoint) {
+    createApp(ChatInput).use(pinia).mount(chatInputMountPoint)
+    document.body.classList.add('vue-chat-input-ready')
   }
   window.dispatchEvent(new CustomEvent('agi:vue-ready'))
 }
