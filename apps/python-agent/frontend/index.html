@@ -3999,18 +3999,15 @@ function processPanelId() {
   return 'think_' + Date.now() + '_' + Math.random().toString(16).slice(2);
 }
 
-function buildProcessPanelHtml({ label = 'AI-Saber 助手', badgeText = '处理中', badgeClass = 'badge-react', rows = [], open = false } = {}) {
-  const id = processPanelId();
+function vuePanelPayload(value) {
+  return encodeURIComponent(JSON.stringify(value ?? null));
+}
+
+function buildProcessPanelHtml({ label = 'AI-Saber 助手', badgeText = '处理中', badgeClass = 'badge-react', rows = [], open = false, running = false } = {}) {
   const cleanRows = Array.isArray(rows) ? rows.filter(Boolean) : [];
   if (!cleanRows.length) return '';
-  return `<div class="think-wrap process-panel">
-    <div class="think-header ${open ? 'open' : ''}" id="${id}_hdr" onclick="toggleThink('${id}')">
-      <span class="think-icon">▶</span>
-      <span class="think-label">${escHtml(label)}</span>
-      <span class="think-badge ${escAttr(badgeClass)}">${escHtml(badgeText)}</span>
-    </div>
-    <div class="think-body ${open ? 'open' : ''}" id="${id}_body">${cleanRows.join('')}</div>
-  </div>`;
+  const tone = String(badgeClass || 'badge-react').replace(/^badge-/, '');
+  return `<agi-think-panel label="${escAttr(label)}" badge="${escAttr(badgeText)}" tone="${escAttr(tone)}" payload="${escAttr(vuePanelPayload(cleanRows))}"${open ? ' initial-open' : ''}${running ? ' running' : ''}></agi-think-panel>`;
 }
 
 function processStepHtml(type, title, content = '', meta = '') {
@@ -4137,15 +4134,6 @@ function processRowsFromData(data) {
   }
 
   if (sources.length && !fallbackToChat) {
-    const normalizedSources = normalizedRagSources(sources, 5);
-    const sourceHtml = `<div class="rag-sources">${normalizedSources.map(ragSourceCardHtml).join('')}</div>`;
-    rows.push(`<div class="step-row">
-      <span class="step-type step-retrieval">检索</span>
-      <div class="step-content">
-        <div class="step-title">${escHtml(retrievalTitleText(diagnostics, sources.length))}</div>
-        ${sourceHtml}
-      </div>
-    </div>`);
     rows.push(processStepHtml('observation', '形成回答', '已基于检索来源整理最终答案。'));
   } else if (fallbackToChat) {
     rows.push(processStepHtml('retrieval', '知识库未命中', '已切换为通用模型回答。'));
@@ -4300,7 +4288,15 @@ function buildReply(data) {
   const showTrace = processRows.length > 0 && !(data.tool_call && isSimpleToolCall(data) && !data.steps?.length);
   if (showTrace) {
     const meta = processPanelMeta(data);
-    parts.push(buildProcessPanelHtml({ ...meta, rows: processRows, open: mode !== 'chat' }));
+    parts.push(buildProcessPanelHtml({ ...meta, rows: processRows, open: false }));
+  }
+
+  if (Array.isArray(data.search_results) && data.search_results.length) {
+    parts.push(buildRagSourcesHtml(
+      data.search_results,
+      data.rag_summary || '',
+      data.rag_diagnostics || data.diagnostics || {}
+    ));
   }
 
   // ── 最终回答 ──
@@ -4547,23 +4543,8 @@ function formatWeatherResult(value) {
 function buildRagSourcesHtml(searchResults, summary = '', diagnostics = {}) {
   const rows = Array.isArray(searchResults) ? searchResults : [];
   if (!rows.length && !summary) return '';
-  const gate = ragEvidenceState(diagnostics);
-  const sourceRows = rows.length
-    ? [`<div class="step-row">
-        <span class="step-type step-retrieval">检索</span>
-        <div class="step-content">
-          <div class="step-title">${escHtml(retrievalTitleText(diagnostics, rows.length))}</div>
-          <div class="rag-sources">${normalizedRagSources(rows, 5).map(ragSourceCardHtml).join('')}</div>
-        </div>
-      </div>`]
-    : [processStepHtml('retrieval', gate.sectionLabel, summary || '正在整理检索结果')];
-  return buildProcessPanelHtml({
-    label: '知识库检索',
-    badgeText: gate.badgeText,
-    badgeClass: gate.badgeClass,
-    rows: sourceRows,
-    open: false
-  });
+  const payload = vuePanelPayload({ sources: normalizedRagSources(rows, 5), summary, diagnostics });
+  return `<agi-source-panel payload="${escAttr(payload)}"></agi-source-panel>`;
 }
 
 function buildStreamEventHtml(events) {
@@ -4576,7 +4557,8 @@ function buildStreamEventHtml(events) {
     badgeText: '处理中',
     badgeClass: 'badge-react',
     rows: stepRows,
-    open: true
+    open: true,
+    running: true
   });
 }
 
@@ -4650,6 +4632,8 @@ async function streamChat(body, typingRow, signal) {
   let streamedSources = '';
   let streamedEvents = [];
   let streamedDiagnostics = {};
+  let renderedEventSignature = '';
+  let renderedSourcesHtml = '';
   const stageEl = typingRow.querySelector('.typing-stage');
   const dotsEl = typingRow.querySelector('.typing');
 
@@ -4659,12 +4643,19 @@ async function streamChat(body, typingRow, signal) {
     const answer = streamedAnswer || fallback;
     stageEl.classList.add('streaming-answer');
     const answerHtml = streamedAnswer ? renderAnswerHtml(streamedAnswer) : escHtml(answer || '处理中…');
-    if (!streamedAnswer && !sourcesHtml && !streamedEvents.length) {
-      stageEl.innerHTML = `<div class="answer-text">${answerHtml}</div>`;
-      return;
+    if (!stageEl.querySelector('.stream-process-host')) {
+      stageEl.innerHTML = '<div class="stream-process-host"></div><div class="stream-source-host"></div><div class="answer-text"></div>';
     }
-    const eventsHtml = buildStreamEventHtml(streamedEvents);
-    stageEl.innerHTML = eventsHtml + sourcesHtml + `<div class="answer-text">${answerHtml}</div>`;
+    const eventSignature = JSON.stringify(streamedEvents);
+    if (eventSignature !== renderedEventSignature) {
+      stageEl.querySelector('.stream-process-host').innerHTML = buildStreamEventHtml(streamedEvents);
+      renderedEventSignature = eventSignature;
+    }
+    if (sourcesHtml !== renderedSourcesHtml) {
+      stageEl.querySelector('.stream-source-host').innerHTML = sourcesHtml;
+      renderedSourcesHtml = sourcesHtml;
+    }
+    stageEl.querySelector('.answer-text').innerHTML = answerHtml;
   };
 
   const pushStreamEvent = (type, label, payload = {}) => {

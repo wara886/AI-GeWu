@@ -1627,14 +1627,18 @@ class P0BaselineTests(unittest.TestCase):
     def test_frontend_renders_flat_rag_results_returned_by_backend(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
+        with open(os.path.join(FINAL_ROOT, "frontend", "vue-tools", "src", "components", "SourcePanel.ce.vue"), encoding="utf-8") as handle:
+            source_panel = handle.read()
         self.assertIn("r.content ||", html)
         self.assertIn("r.score", html)
         self.assertIn("r.source_path", html)
         self.assertIn("r.source_url", html)
         self.assertIn("rag-chip", html)
-        self.assertIn("normalizedRagSources(sources, 5)", html)
         self.assertIn("normalizedRagSources(rows, 5)", html)
         self.assertIn("function ragSourceCardHtml", html)
+        self.assertIn("item.content || item?.chunk?.content", source_panel)
+        self.assertIn("item.source_path", source_panel)
+        self.assertIn("safeUrl(item.source_url)", source_panel)
 
     def test_frontend_accepts_wrapped_tools_response(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -1681,7 +1685,10 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("let streamedEvents = []", html)
         self.assertIn("renderStreamingState", html)
         self.assertIn("renderAnswerHtml(streamedAnswer)", html)
-        self.assertIn("!streamedAnswer && !sourcesHtml && !streamedEvents.length", html)
+        self.assertIn('class="stream-process-host"', html)
+        self.assertIn('class="stream-source-host"', html)
+        self.assertIn("eventSignature !== renderedEventSignature", html)
+        self.assertIn("sourcesHtml !== renderedSourcesHtml", html)
         self.assertIn("stream-event", html)
         self.assertIn(
             "['route', 'tool_call', 'rag_result', 'rag_diagnostics'].includes(event)",
@@ -1692,6 +1699,8 @@ class P0BaselineTests(unittest.TestCase):
     def test_frontend_renders_rag_answer_gate_state(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
+        with open(os.path.join(FINAL_ROOT, "frontend", "vue-tools", "src", "components", "SourcePanel.ce.vue"), encoding="utf-8") as handle:
+            source_panel = handle.read()
 
         self.assertIn("function ragEvidenceState", html)
         self.assertIn("decision === 'partial'", html)
@@ -1708,7 +1717,10 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("fallback_to_chat", html)
         self.assertIn("badgeText: '通用回答'", html)
         self.assertIn("processRowsFromData(data)", html)
-        self.assertIn("retrievalTitleText(diagnostics, sources.length)", html)
+        self.assertIn("diagnostics.fallback_to_chat", source_panel)
+        self.assertIn("未用于回答", source_panel)
+        self.assertIn("decision === 'partial'", source_panel)
+        self.assertIn("decision === 'block'", source_panel)
 
     def test_frontend_renders_selective_intent_clarification(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -2518,6 +2530,8 @@ class P0BaselineTests(unittest.TestCase):
     def test_frontend_uses_unified_process_panel(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
+        with open(os.path.join(FINAL_ROOT, "frontend", "vue-tools", "src", "components", "ThinkPanel.ce.vue"), encoding="utf-8") as handle:
+            think_panel = handle.read()
         self.assertIn("function buildProcessPanelHtml", html)
         self.assertIn("function processRowsFromData", html)
         self.assertIn("function streamProcessEvent", html)
@@ -2527,7 +2541,10 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("step-retrieval", html)
         self.assertIn("工具结果", html)
         self.assertIn("知识库未命中", html)
-        self.assertIn("open: mode !== 'chat'", html)
+        self.assertIn("<agi-think-panel", html)
+        self.assertIn("<agi-source-panel", html)
+        self.assertIn("initialOpen || props.running", think_panel)
+        self.assertIn("parts.push(buildProcessPanelHtml({ ...meta, rows: processRows, open: false }))", html)
         self.assertNotIn("💭 思考", html)
         self.assertNotIn("⚡ 动作", html)
         self.assertNotIn("👁 观察", html)

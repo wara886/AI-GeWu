@@ -4,6 +4,161 @@
   min-width: 0;
 }
 
+agi-think-panel,
+agi-source-panel {
+  display: block;
+}
+
+.vue-think-header {
+  width: 100%;
+  border: 0;
+  font-family: inherit;
+  text-align: left;
+}
+
+.vue-think-header:focus,
+.vue-source-header:focus {
+  outline: none;
+}
+
+.vue-think-header:focus-visible,
+.vue-source-header:focus-visible {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--primary) 38%, transparent);
+}
+
+.vue-panel-symbol {
+  flex: 0 0 auto;
+  color: var(--primary);
+}
+
+.vue-panel-chevron {
+  flex: 0 0 auto;
+  color: var(--text3);
+  transition: transform 160ms ease;
+}
+
+.vue-think-header.open .vue-panel-chevron,
+.vue-panel-chevron.open {
+  transform: rotate(90deg);
+}
+
+.vue-process-row {
+  display: contents;
+}
+
+.vue-source-panel {
+  margin-bottom: 7px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface2) 82%, var(--surface));
+}
+
+.vue-source-header {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border: 0;
+  background: color-mix(in srgb, var(--surface) 84%, var(--green-l));
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.vue-source-header > span:first-of-type {
+  flex: 1;
+}
+
+.vue-source-count {
+  display: inline-flex;
+  min-width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--green-l);
+  color: var(--green);
+  font-size: 10px;
+}
+
+.vue-source-list {
+  display: flex;
+  max-height: 360px;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  padding: 7px;
+  border-top: 1px solid var(--border2);
+  background: var(--surface2);
+}
+
+.vue-source-summary {
+  margin: 0;
+  color: var(--text2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.vue-source-card {
+  padding: 8px 9px;
+  border: 1px solid var(--border2);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.vue-source-title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vue-source-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 5px 0;
+}
+
+.vue-source-meta span {
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text3);
+  font-size: 10px;
+}
+
+.vue-source-preview {
+  margin: 0;
+  color: var(--text2);
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.vue-source-card a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  color: var(--primary);
+  font-size: 10px;
+  text-decoration: none;
+}
+
+.vue-source-card a:hover {
+  text-decoration: underline;
+}
+
 body.vue-sidebar-sessions-ready .legacy-session-ui.legacy-session-ui {
   display: none !important;
 }

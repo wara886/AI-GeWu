@@ -1,9 +1,11 @@
-import { createApp } from 'vue'
+import { createApp, defineCustomElement } from 'vue'
 import { createPinia } from 'pinia'
 import ArtifactWorkspace from './components/ArtifactWorkspace.vue'
 import SidebarDocuments from './components/SidebarDocuments.vue'
 import SidebarSessions from './components/SidebarSessions.vue'
 import SidebarSnapshots from './components/SidebarSnapshots.vue'
+import SourcePanelElement from './components/SourcePanel.ce.vue'
+import ThinkPanelElement from './components/ThinkPanel.ce.vue'
 import { bridge } from './api'
 import { useAuthStore } from './stores/auth'
 import { useChatStore } from './stores/chat'
@@ -12,6 +14,13 @@ import { useSessionStore } from './stores/sessions'
 import { useSnapshotStore } from './stores/snapshots'
 import { useSkillStore } from './stores/skills'
 import './styles.css'
+
+if (!customElements.get('agi-think-panel')) {
+  customElements.define('agi-think-panel', defineCustomElement(ThinkPanelElement, { shadowRoot: false }))
+}
+if (!customElements.get('agi-source-panel')) {
+  customElements.define('agi-source-panel', defineCustomElement(SourcePanelElement, { shadowRoot: false }))
+}
 
 const mountPoint = document.getElementById('artifact-workspace-root')
 if (mountPoint) {
