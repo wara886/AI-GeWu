@@ -2519,6 +2519,7 @@ function switchSession(id) {
 
 function saveSessions() {
   localStorage.setItem('ai_sessions', JSON.stringify(sessions));
+  window.dispatchEvent(new CustomEvent('agi:sessions-changed'));
 }
 
 function curSession() {
@@ -3679,6 +3680,9 @@ function updateModeHint() {
     el.textContent = '直接对话模式';
     el.style.color = 'var(--text3)';
   }
+  window.dispatchEvent(new CustomEvent('agi:chat-mode-changed', {
+    detail: { useRag: ragOn, useWeb: webOn, selectedTools: [...selectedTools] }
+  }));
 }
 
 // ══════════════════════════════════════════
@@ -4934,6 +4938,7 @@ function notifyArtifactsChanged() {
 
 window.AGISaberBridge = {
   getCurrentUserId: () => currentUserId,
+  getChatMode: () => ({ useRag: ragOn, useWeb: webOn, selectedTools: [...selectedTools] }),
   openDocument: documentId => viewLibraryDocument(documentId),
   replayTask: taskId => replaySnapshot(taskId),
 };

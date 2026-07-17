@@ -121,6 +121,27 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(frontend, "assets", "vue-tools", "app.css")))
         self.assertTrue(os.path.isfile(os.path.join(frontend, "vue-tools", "package-lock.json")))
 
+    def test_vue_migration_has_shared_client_and_base_stores(self):
+        source_root = os.path.join(APP_ROOT, "frontend", "vue-tools", "src")
+        expected = [
+            "stores/auth.js",
+            "stores/chat.js",
+            "stores/documents.js",
+            "stores/sessions.js",
+            "stores/skills.js",
+        ]
+        for relative_path in expected:
+            self.assertTrue(os.path.isfile(os.path.join(source_root, relative_path)), relative_path)
+
+        with open(os.path.join(source_root, "api.js"), encoding="utf-8") as handle:
+            api_source = handle.read()
+        with open(os.path.join(source_root, "main.js"), encoding="utf-8") as handle:
+            main_source = handle.read()
+        self.assertIn("export async function streamSSE", api_source)
+        self.assertIn("export class ApiError", api_source)
+        self.assertIn("agi:chat-mode-changed", main_source)
+        self.assertIn("useSessionStore", main_source)
+
     def test_paper_skill_natural_language_alias_routes_and_executes(self):
         query = "使用论文下载skill"
         with tempfile.TemporaryDirectory() as tmp:
