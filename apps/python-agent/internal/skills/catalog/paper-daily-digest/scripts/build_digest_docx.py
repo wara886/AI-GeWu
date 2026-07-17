@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render a validated four-paper Chinese Word digest from digest.json."""
+"""Render a validated two- or four-paper Chinese Word digest from digest.json."""
 
 from __future__ import annotations
 
@@ -217,11 +217,12 @@ def configure_document(doc: Document) -> None:
 
 def validate(data: dict[str, Any]) -> list[dict[str, Any]]:
     papers = list(data.get("papers") or [])
-    if len(papers) != 4:
-        raise ValueError("digest.json must contain exactly four papers")
+    if len(papers) not in {2, 4}:
+        raise ValueError("digest.json must contain two or four papers")
+    per_track = len(papers) // len(TRACKS)
     for track in TRACKS:
-        if sum(1 for paper in papers if paper.get("track") == track) != 2:
-            raise ValueError(f"digest.json must contain exactly two {track} papers")
+        if sum(1 for paper in papers if paper.get("track") == track) != per_track:
+            raise ValueError(f"digest.json must contain exactly {per_track} {track} papers")
     for index, paper in enumerate(papers, start=1):
         for field in ("title", "overview_zh", "abstract_zh", "innovations", "results", "landing_url"):
             if not paper.get(field):
@@ -230,6 +231,7 @@ def validate(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def add_title_page(doc: Document, data: dict[str, Any]) -> None:
+    paper_count = len(data.get("papers") or [])
     kicker = doc.add_paragraph("RESEARCH FRONTIER DIGEST")
     kicker.alignment = WD_ALIGN_PARAGRAPH.CENTER
     kicker.paragraph_format.space_before = Pt(105)
@@ -240,7 +242,7 @@ def add_title_page(doc: Document, data: dict[str, Any]) -> None:
     paragraph.paragraph_format.space_after = Pt(10)
     run = paragraph.add_run(data.get("title") or "非成像光学与 Agent 论文前沿日报")
     set_run_font(run, size=26, bold=True, color="0F3D5E")
-    subtitle = doc.add_paragraph(f"每日 4 篇 · {data.get('date', '')}")
+    subtitle = doc.add_paragraph(f"本期 {paper_count} 篇 · {data.get('date', '')}")
     subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
     subtitle.paragraph_format.space_after = Pt(34)
     set_run_font(subtitle.runs[0], size=14, color="334155")
@@ -255,7 +257,7 @@ def add_title_page(doc: Document, data: dict[str, Any]) -> None:
 
 def add_dashboard(doc: Document, papers: list[dict[str, Any]]) -> None:
     doc.add_heading("今日速览", level=1)
-    caption = doc.add_paragraph("表 1　今日四篇论文概览")
+    caption = doc.add_paragraph(f"表 1　本期 {len(papers)} 篇论文概览")
     caption.style = doc.styles["Caption"]
     caption.paragraph_format.keep_with_next = True
     table = doc.add_table(rows=1, cols=6)
@@ -388,7 +390,7 @@ def add_paper(doc: Document, paper: dict[str, Any], number: int) -> None:
 
 
 def add_cross_results_table(doc: Document, papers: list[dict[str, Any]]) -> None:
-    doc.add_heading("四篇论文最终实验结果总表", level=1)
+    doc.add_heading(f"{len(papers)} 篇论文最终实验结果总表", level=1)
     note = doc.add_paragraph("表 2　跨论文结果仅做并列展示；指标定义、数据集或单位不同时不做数值横比。")
     note.style = doc.styles["Caption"]
     note.paragraph_format.keep_with_next = True

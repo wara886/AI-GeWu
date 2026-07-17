@@ -19,6 +19,13 @@ or the exact `$paper-daily-digest` command. The application executes only the
 allow-listed catalog scripts in a background task; never build a shell command
 from user text.
 
+When a completed task exists and the user explicitly asks “再下载两篇论文” or
+“追加两篇论文”, start a new immutable incremental run instead of reusing the
+completed task. Select one new non-imaging-optics paper and one new AI Agent
+paper, scan all earlier manifests for duplicates, and generate a separate
+two-paper Word report. The completed task card exposes the same action as
+“再下载 2 篇”.
+
 ## Run the workflow
 
 1. Search both tracks independently: non-imaging optics and AI Agent systems. Select exactly two papers per track.
@@ -55,6 +62,8 @@ Application endpoints:
 - `论文日报`
 - `使用论文下载 Skill`
 - `帮我运行论文下载技能`
+- `再下载两篇论文`
+- `追加两篇论文`
 - `今天的四篇论文`
 - `运行 paper-daily-digest`
 - `每天下载两篇非成像光学和两篇 Agent 论文并生成 Word`

@@ -16,6 +16,12 @@ from .catalog_registry import build_marketplace
 
 _MAX_REMOTE_SKILL_BYTES = 64 * 1024
 _REMOTE_DOWNLOAD_ATTEMPTS = 3
+_GLOBAL_ADAPTER_MAX_CHARS = 900
+_SKILL_ADAPTER_MAX_CHARS = 700
+_TRUSTED_REMOTE_SKILL_PREFIXES = (
+    "https://raw.githubusercontent.com/anthropics/skills/",
+    "https://raw.githubusercontent.com/obra/superpowers/d884ae04edebef577e82ff7c4e143debd0bbec99/skills/systematic-debugging/",
+)
 
 
 @dataclass(frozen=True)
@@ -81,6 +87,7 @@ class SkillHubService:
         self.skills_dir = os.path.join(self.data_dir, "skills")
         self.embed_fn = embed_fn
         self.state_store = state_store
+        self.adapter_dir = os.path.join(os.path.dirname(__file__), "adapters")
         self._manifest_embeddings: Dict[str, List[float]] = {}
         self.marketplace = build_marketplace(SkillManifest)
 
@@ -209,6 +216,7 @@ class SkillHubService:
             content = self._read_skill_body(manifest, user_id)
             if not content:
                 continue
+            adapters = self._load_adapters(manifest.id)
             matches.append({
                 "id": manifest.id,
                 "name": manifest.name,
@@ -221,12 +229,39 @@ class SkillHubService:
                 "permissions": list(manifest.permissions),
                 "content_chars": len(content),
                 "content": content[:max_chars],
+                "adapter_chars": sum(int(item.get("loaded_chars") or 0) for item in adapters),
+                "adapters": adapters,
             })
             if manifest.conflict_group:
                 conflict_groups.add(manifest.conflict_group)
             if len(matches) >= max(1, max_skills):
                 break
         return matches
+
+    def _load_adapters(self, skill_id: str) -> List[Dict[str, Any]]:
+        clean_id = self._normalize_id(skill_id)
+        specs = (
+            ("global", os.path.join(self.adapter_dir, "global.md"), _GLOBAL_ADAPTER_MAX_CHARS),
+            (clean_id, os.path.join(self.adapter_dir, f"{clean_id}.md"), _SKILL_ADAPTER_MAX_CHARS),
+        )
+        adapters: List[Dict[str, Any]] = []
+        for adapter_id, path, max_chars in specs:
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    content = handle.read(16 * 1024).strip()
+            except FileNotFoundError:
+                continue
+            if not content:
+                continue
+            loaded = content[:max_chars]
+            adapters.append({
+                "id": adapter_id,
+                "path": path,
+                "content_chars": len(content),
+                "loaded_chars": len(loaded),
+                "content": loaded,
+            })
+        return adapters
 
     def _user_root(self, user_id: str) -> str:
         value = str(user_id or "default_user")
@@ -317,7 +352,7 @@ class SkillHubService:
             with open(os.path.join(manifest.catalog_path, "SKILL.md"), "r", encoding="utf-8") as handle:
                 return handle.read(_MAX_REMOTE_SKILL_BYTES).strip()
         url = str(manifest.remote_skill_url or "").strip()
-        if not url.startswith("https://raw.githubusercontent.com/anthropics/skills/"):
+        if not any(url.startswith(prefix) for prefix in _TRUSTED_REMOTE_SKILL_PREFIXES):
             raise ValueError("远程 Skill 来源不在允许列表中")
         response = None
         last_error: Optional[requests.RequestException] = None

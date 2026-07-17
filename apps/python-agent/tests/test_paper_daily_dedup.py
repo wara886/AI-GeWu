@@ -17,10 +17,19 @@ from internal.skills.skillhub import SkillHubService
 
 
 FETCH_SCRIPT = APP_ROOT / "internal" / "skills" / "catalog" / "paper-daily-digest" / "scripts" / "fetch_papers.py"
+BUILD_SCRIPT = APP_ROOT / "internal" / "skills" / "catalog" / "paper-daily-digest" / "scripts" / "build_digest_docx.py"
 
 
 def load_fetch_module():
     spec = importlib.util.spec_from_file_location("paper_daily_fetch_dedup_test", FETCH_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_build_module():
+    spec = importlib.util.spec_from_file_location("paper_daily_build_test", BUILD_SCRIPT)
     module = importlib.util.module_from_spec(spec)
     assert spec and spec.loader
     spec.loader.exec_module(module)
@@ -231,6 +240,86 @@ class PaperDailyDedupTests(unittest.TestCase):
             self.assertFalse(stale.exists())
             runner._executor.submit.assert_not_called()
             runner.shutdown()
+
+    def test_force_new_creates_incremental_two_paper_task_after_completed_daily_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            skillhub.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(), skillhub=skillhub, app_root=str(APP_ROOT),
+                output_root=str(root / "papers"), enable_scheduler=False,
+            )
+            runner._tasks["existing"] = {
+                "task_id": "existing", "user_id": "alice", "owner_hash": runner._owner_hash("alice"),
+                "date": "2026-07-14", "status": "completed", "created_at": "2026-07-14T08:00:00+08:00",
+                "papers_per_track": 2, "paper_count": 4,
+                "run_dir": str(runner._run_dir("alice", "2026-07-14")), "artifacts": {"report": "existing.docx"},
+            }
+            runner._completed_task_is_reusable = MagicMock(return_value=True)
+            runner._executor.submit = MagicMock()
+
+            result = runner.start(
+                user_id="alice", run_date="2026-07-14", per_track=1, force_new=True,
+            )
+
+            self.assertNotEqual(result["task_id"], "existing")
+            self.assertEqual(result["papers_per_track"], 1)
+            self.assertEqual(result["paper_count"], 2)
+            self.assertTrue(result["force_new"])
+            self.assertFalse(result.get("reused_existing", False))
+            self.assertEqual(runner._tasks["existing"]["status"], "completed")
+            self.assertNotIn("superseded_by", runner._tasks["existing"])
+            runner._executor.submit.assert_called_once()
+            runner.shutdown()
+
+    def test_standard_digest_does_not_reuse_same_day_incremental_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            skillhub.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(), skillhub=skillhub, app_root=str(APP_ROOT),
+                output_root=str(root / "papers"), enable_scheduler=False,
+            )
+            runner._tasks["incremental"] = {
+                "task_id": "incremental", "user_id": "alice", "owner_hash": runner._owner_hash("alice"),
+                "date": "2026-07-14", "status": "completed", "created_at": "2026-07-14T09:00:00+08:00",
+                "papers_per_track": 1, "paper_count": 2,
+                "run_dir": str(runner._run_dir("alice", "2026-07-14")), "artifacts": {"report": "incremental.docx"},
+            }
+            runner._completed_task_is_reusable = MagicMock(return_value=True)
+            runner._executor.submit = MagicMock()
+
+            result = runner.start(user_id="alice", run_date="2026-07-14", per_track=2)
+
+            self.assertNotEqual(result["task_id"], "incremental")
+            self.assertEqual(result["paper_count"], 4)
+            self.assertFalse(result.get("reused_existing", False))
+            runner._executor.submit.assert_called_once()
+            runner.shutdown()
+
+    def test_word_digest_validation_accepts_balanced_two_or_four_papers(self):
+        module = load_build_module()
+
+        def digest_paper(track: str, index: int) -> dict:
+            return {
+                "track": track,
+                "title": f"Paper {track} {index}",
+                "overview_zh": "概述",
+                "abstract_zh": "摘要",
+                "innovations": ["创新"],
+                "results": [{"metric": "accuracy", "value": "90%"}],
+                "landing_url": "https://example.org/paper",
+            }
+
+        two = [digest_paper(track, 1) for track in ("非成像光学", "Agent")]
+        four = [digest_paper(track, index) for track in ("非成像光学", "Agent") for index in (1, 2)]
+
+        self.assertEqual(len(module.validate({"papers": two})), 2)
+        self.assertEqual(len(module.validate({"papers": four})), 4)
+        with self.assertRaises(ValueError):
+            module.validate({"papers": two[:1]})
 
     def test_history_state_matches_doi_arxiv_title_url_and_sha(self):
         module = load_fetch_module()

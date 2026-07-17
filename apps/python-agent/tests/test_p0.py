@@ -2597,11 +2597,20 @@ class P0BaselineTests(unittest.TestCase):
             self.assertEqual(market["hub_status"], "ok")
             self.assertEqual(
                 {item["id"] for item in market["featured"]},
-                {"paper-daily-digest", "scientific-brainstorming", "literature-review", "scientific-visualization"},
+                {
+                    "paper-daily-digest",
+                    "scientific-brainstorming",
+                    "literature-review",
+                    "scientific-visualization",
+                },
             )
             self.assertTrue(any(item["id"] == "superpowers" for item in market["github"]))
             self.assertTrue(all(item["installable"] for item in market["featured"]))
-            self.assertTrue(all(not item["installable"] and item["source_url"] for item in market["github"]))
+            superpowers = next(item for item in market["github"] if item["id"] == "superpowers")
+            references = [item for item in market["github"] if item["id"] != "superpowers"]
+            self.assertTrue(superpowers["installable"])
+            self.assertEqual(superpowers["permissions"], ["instructions:read"])
+            self.assertTrue(all(not item["installable"] and item["source_url"] for item in references))
 
             install = service.install("paper-daily-digest")
             self.assertTrue(install["success"])
@@ -5362,6 +5371,24 @@ class P0BaselineTests(unittest.TestCase):
         inf.delete_rag_chunks_from_es.assert_called_once_with([1, 2])
         inf.delete_rag_chunks_from_milvus.assert_called_once_with([1, 2])
         inf.publish_event.assert_called_once()
+
+    def test_strict_external_delete_batches_es_and_milvus(self):
+        from internal.infra.infra import Infrastructure
+
+        inf = Infrastructure.__new__(Infrastructure)
+        inf.cfg = SimpleNamespace(
+            es_addresses=["http://localhost:9200"], milvus_host="localhost", neo4j_enabled=False,
+        )
+        inf._es = MagicMock()
+        inf._es.delete_by_query.return_value = {"failures": []}
+        inf._milvus = MagicMock()
+
+        self.assertEqual(inf._delete_external_strict("elasticsearch", [1, 2, 3]), "deleted")
+        self.assertEqual(inf._delete_external_strict("milvus", [1, 2, 3]), "deleted")
+        inf._es.delete_by_query.assert_called_once()
+        inf._milvus.delete.assert_called_once_with(
+            collection_name="rag_embeddings", filter="pg_id in [1, 2, 3]",
+        )
 
     def test_parent_backfill_builds_parent_windows(self):
         from scripts.backfill_parent_content import build_updates

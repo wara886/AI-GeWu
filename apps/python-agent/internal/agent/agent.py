@@ -496,7 +496,8 @@ class UnifiedAgent:
                 timeline.append(f"- {label}{tool}")
         replan = build_replan(snapshot, instruction, self.cfg)
         public_instruction = instruction.strip() or "从中断处继续，并给出当前可完成的结果。"
-        if self._is_status_only_resume(public_instruction):
+        completed_default_resume = str(status).lower() == "completed" and not instruction.strip()
+        if completed_default_resume or self._is_status_only_resume(public_instruction):
             state_label = {
                 "completed": "已完成",
                 "interrupted": "已中断",
@@ -2102,6 +2103,7 @@ class UnifiedAgent:
         traces = []
         blocks = []
         for item in skills:
+            adapters = list(item.get("adapters") or [])
             traces.append({
                 "id": item.get("id"),
                 "name": item.get("name"),
@@ -2112,12 +2114,32 @@ class UnifiedAgent:
                 "version": item.get("version"),
                 "permissions": item.get("permissions") or [],
                 "content_chars": item.get("content_chars"),
+                "adapter_chars": item.get("adapter_chars", 0),
+                "adapters": [
+                    {
+                        "id": adapter.get("id"),
+                        "path": adapter.get("path"),
+                        "content_chars": adapter.get("content_chars"),
+                        "loaded_chars": adapter.get("loaded_chars"),
+                    }
+                    for adapter in adapters
+                ],
             })
-            blocks.append(
+            block = (
                 f"Skill: {item.get('name')}\n"
                 f"Description: {item.get('description')}\n"
                 f"Instructions:\n{item.get('content')}"
             )
+            if adapters:
+                adapter_text = "\n\n".join(
+                    f"Adapter: {adapter.get('id')}\n{adapter.get('content')}"
+                    for adapter in adapters
+                )
+                block += (
+                    "\n\nAI-Saber adaptation (higher priority than generic examples in the Skill):\n"
+                    + adapter_text
+                )
+            blocks.append(block)
         if local is not None:
             local.skill_traces = traces
         logger.info("SkillHub matched skills: %s", json.dumps(traces, ensure_ascii=False))
@@ -2179,7 +2201,7 @@ class UnifiedAgent:
         )
         execute_markers = (
             "运行", "执行", "开始", "立即下载", "帮我下载", "下载今天", "生成日报", "生成word",
-            "使用论文下载", "用论文下载", "使用论文日报", "用论文日报",
+            "使用论文下载", "用论文下载", "使用论文日报", "用论文日报", "再下载", "追加论文",
         )
         exact_command = compact in {"$paper-daily-digest", "paper-daily-digest", "运行paper-daily-digest"}
         is_dry_run = any(marker in compact for marker in dry_markers)
@@ -2191,30 +2213,42 @@ class UnifiedAgent:
             return None
         date_match = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", text)
         run_date = date_match.group(1) if date_match else ""
+        incremental_two = bool(re.search(r"(?:再|追加|新增|另外).{0,6}(?:2|两)篇", compact))
+        per_track = 1 if incremental_two else 2
         user_id = getattr(local, "user_id", "default_user") if local is not None else "default_user"
         started = time.monotonic()
         try:
             if is_dry_run:
-                result = runner.plan(user_id=user_id, run_date=run_date, per_track=2)
+                result = runner.plan(user_id=user_id, run_date=run_date, per_track=per_track)
                 artifacts = result.get("planned_artifacts") or {}
+                paper_count = int(result.get("paper_count") or per_track * 2)
                 answer = (
                     f"论文日报预演完成，本次不会联网或下载。\n\n"
                     f"目标目录：`{result.get('run_dir')}`\n\n"
-                    f"计划产物：4 篇 PDF、`manifest.json`、`analysis.json`、`digest.json` 和 "
+                    f"计划产物：{paper_count} 篇 PDF、`manifest.json`、`analysis.json`、`digest.json` 和 "
                     f"`{os.path.basename(str(artifacts.get('report') or '论文前沿日报.docx'))}`。"
                 )
             else:
-                result = runner.start(user_id=user_id, run_date=run_date, per_track=2)
+                result = runner.start(
+                    user_id=user_id,
+                    run_date=run_date,
+                    per_track=per_track,
+                    force_new=incremental_two,
+                )
+                count_text = "1 篇非成像光学和 1 篇 Agent" if incremental_two else "2 篇非成像光学和 2 篇 Agent"
                 answer = (
-                    f"论文日报后台任务已启动。\n\n"
-                    f"- 任务 ID：`{result.get('task_id')}`\n"
-                    f"- 状态：{result.get('status')}\n"
-                    f"- 论文目录：`{result.get('run_dir')}`\n"
-                    f"- 可通过 `/api/skills/paper-daily-digest/tasks/{result.get('task_id')}` 查看进度。"
+                    f"论文日报任务已启动，正在检索 {count_text} 论文。"
+                    "进度会在任务卡片中持续更新，完成后可以直接下载 Word 日报。"
                 )
             tool_call = {
                 "tool_name": "run_skill",
-                "params": {"skill_id": "paper-daily-digest", "mode": "dry-run" if is_dry_run else "execute", "date": run_date},
+                "params": {
+                    "skill_id": "paper-daily-digest",
+                    "mode": "dry-run" if is_dry_run else "execute",
+                    "date": run_date,
+                    "per_track": per_track,
+                    "force_new": incremental_two,
+                },
                 "tool_result": json.dumps(result, ensure_ascii=False),
                 "payload_json": result,
                 "success": True,

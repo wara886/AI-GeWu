@@ -5,7 +5,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -71,9 +71,56 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
 
         self.assertIsNotNone(execution)
         answer, tool_call = execution
-        self.assertIn("paper-task", answer)
+        self.assertIn("任务卡片", answer)
+        self.assertNotIn("/api/skills/", answer)
+        self.assertEqual(tool_call["payload_json"]["task_id"], "paper-task")
         self.assertEqual(tool_call["params"]["mode"], "execute")
         agent.paper_daily_runner.start.assert_called_once()
+
+    def test_pinned_superpowers_skill_install_match_and_uninstall_lifecycle(self):
+        skill_body = """---
+name: systematic-debugging
+description: Find root cause before proposing fixes.
+---
+# Systematic Debugging
+Always reproduce the issue and gather evidence before changing code.
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+            manifest = service.marketplace["superpowers"]
+            self.assertIn("d884ae04edebef577e82ff7c4e143debd0bbec99", manifest.remote_skill_url)
+            self.assertEqual(manifest.permissions, ["instructions:read"])
+
+            response = MagicMock(content=skill_body.encode("utf-8"))
+            response.raise_for_status.return_value = None
+            with patch("internal.skills.skillhub.requests.get", return_value=response) as get:
+                installed = service.install("superpowers", user_id="demo")
+
+            self.assertTrue(installed["skill"]["installed"])
+            get.assert_called_once_with(manifest.remote_skill_url, timeout=(3, 15))
+            matches = service.active_instructions(
+                "使用 $superpowers 系统化诊断接口超时问题", user_id="demo", allow_embedding=False,
+            )
+            self.assertEqual(matches[0]["id"], "superpowers")
+            self.assertEqual(matches[0]["match_reason"], "explicit")
+            self.assertEqual([item["id"] for item in matches[0]["adapters"]], ["global", "superpowers"])
+            self.assertGreater(matches[0]["adapter_chars"], 0)
+            self.assertIn("PostgreSQL", matches[0]["adapters"][0]["content"])
+            self.assertIn("rag_consistency_jobs", matches[0]["adapters"][1]["content"])
+            removed = service.uninstall("superpowers", user_id="demo")
+            self.assertTrue(removed["removed"])
+            self.assertEqual(service.active_instructions("$superpowers 调试", user_id="demo"), [])
+
+    def test_global_skill_adapter_loads_only_after_a_skill_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+            service.install("literature-review", user_id="demo")
+
+            self.assertEqual(service.active_instructions("今天天气怎么样", user_id="demo", allow_embedding=False), [])
+            matches = service.active_instructions("使用 literature-review 做文献综述", user_id="demo", allow_embedding=False)
+
+            self.assertEqual([item["id"] for item in matches[0]["adapters"]], ["global"])
+            self.assertLessEqual(matches[0]["adapter_chars"], 1600)
 
     def test_paper_skill_information_question_does_not_start_download(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
@@ -88,6 +135,26 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIsNone(execution)
         agent.paper_daily_runner.start.assert_not_called()
         agent.paper_daily_runner.plan.assert_not_called()
+
+    def test_paper_skill_incremental_followup_starts_two_new_papers(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._request_local = threading.local()
+        agent._request_local.user_id = "alice"
+        agent._request_local.skill_matches = [{"id": "paper-daily-digest"}]
+        agent._active_skill_prompt = MagicMock(return_value="skill prompt")
+        agent.paper_daily_runner = MagicMock()
+        agent.paper_daily_runner.start.return_value = {
+            "task_id": "incremental-task", "status": "queued", "paper_count": 2,
+        }
+
+        answer, tool_call = agent._maybe_execute_skill_request("再下载两篇论文")
+
+        self.assertIn("1 篇非成像光学和 1 篇 Agent", answer)
+        self.assertEqual(tool_call["params"]["per_track"], 1)
+        self.assertTrue(tool_call["params"]["force_new"])
+        agent.paper_daily_runner.start.assert_called_once_with(
+            user_id="alice", run_date="", per_track=1, force_new=True,
+        )
 
     def test_explicit_web_language_is_synthesized_instead_of_returning_raw_tool_text(self):
         with open(os.path.join(APP_ROOT, "internal", "agent", "agent.py"), encoding="utf-8") as handle:
@@ -281,6 +348,40 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         button_css = html.split(".skill-action-btn {", 1)[1].split("}", 1)[0]
         self.assertIn("flex-wrap: wrap", actions_css)
         self.assertIn("white-space: nowrap", button_css)
+
+    def test_skill_metadata_does_not_stretch_cards_vertically(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        grid_css = html.split(".skill-grid {", 1)[1].split("}", 1)[0]
+        metadata_css = html.split(".skill-meta {", 1)[1].split("}", 1)[0]
+        footer_metadata_css = html.split(".skill-card-foot > .skill-meta {", 1)[1].split("}", 1)[0]
+        self.assertIn("align-items: start", grid_css)
+        self.assertNotIn("flex:", metadata_css)
+        self.assertIn("flex: 1 1 180px", footer_metadata_css)
+
+    def test_chat_triggered_paper_skill_renders_and_polls_task_card(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("function paperDigestTaskCardHtml", html)
+        self.assertIn("function updatePaperDigestTaskCards", html)
+        self.assertIn("if (tc.tool_name === 'run_skill')", html)
+        self.assertIn("pollPaperDigestTask(paperTask.task_id)", html)
+        self.assertIn("后台任务已创建，进度和产物会在任务卡片中持续更新。", html)
+        self.assertIn("适配层", html)
+
+    def test_document_delete_is_optimistic_and_snapshot_completed_has_no_resume_button(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        delete_block = html.split("async function deleteDocument", 1)[1].split("function renderDocs", 1)[0]
+        replay_block = html.split("async function replaySnapshot", 1)[1].split("async function resumeSnapshot", 1)[0]
+        self.assertIn("uploadedDocs = uploadedDocs.filter", delete_block)
+        self.assertIn("button.disabled = true", delete_block)
+        self.assertIn("data.status === 'pending_retry'", delete_block)
+        self.assertIn("轨迹已结束", replay_block)
+        self.assertIn("const completed", replay_block)
 
     def test_plain_scientific_formula_is_normalized_before_katex_rendering(self):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:

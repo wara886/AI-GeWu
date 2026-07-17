@@ -71,8 +71,9 @@ class PaperDailyDigestRunner:
     def plan(self, *, user_id: str, run_date: str = "", per_track: int = 2) -> Dict[str, Any]:
         owner = str(user_id or "default_user")
         selected_date = self._validate_date(run_date)
-        if int(per_track) != 2:
-            raise ValueError("论文日报当前固定为每个领域 2 篇，共 4 篇")
+        per_track = int(per_track)
+        if per_track not in {1, 2}:
+            raise ValueError("每个领域仅支持下载 1 或 2 篇论文")
         self._require_enabled(owner)
         run_dir = self._run_dir(owner, selected_date)
         return {
@@ -81,12 +82,13 @@ class PaperDailyDigestRunner:
             "skill_id": SKILL_ID,
             "mode": "dry-run",
             "date": selected_date,
-            "papers_per_track": 2,
+            "papers_per_track": per_track,
+            "paper_count": per_track * len(TRACK_LABELS),
             "tracks": list(TRACK_LABELS.values()),
             "run_dir": str(run_dir),
             "network_writes": False,
             "planned_artifacts": {
-                "pdfs": 4,
+                "pdfs": per_track * len(TRACK_LABELS),
                 "manifest": str(run_dir / "manifest.json"),
                 "analysis": str(run_dir / "analysis.json"),
                 "digest": str(run_dir / "digest.json"),
@@ -104,12 +106,13 @@ class PaperDailyDigestRunner:
         run_date: str = "",
         per_track: int = 2,
         mailto: str = "",
+        force_new: bool = False,
     ) -> Dict[str, Any]:
         owner = str(user_id or "default_user")
         plan = self.plan(user_id=owner, run_date=run_date, per_track=per_track)
         contact = self._validate_mailto(mailto)
         with self._lock:
-            matching = sorted(
+            dated_tasks = sorted(
                 (
                     task for task in self._tasks.values()
                     if task.get("user_id") == owner and task.get("date") == plan["date"]
@@ -117,19 +120,29 @@ class PaperDailyDigestRunner:
                 key=lambda item: str(item.get("created_at") or ""),
                 reverse=True,
             )
-            invalid_completed: list[Dict[str, Any]] = []
-            for task in matching:
+            for task in dated_tasks:
                 if task.get("status") in {"queued", "running", "cancel_requested"}:
                     return self._public(task)
-                if task.get("status") == "completed" and self._completed_task_is_reusable(task):
+
+            matching = [
+                task for task in dated_tasks
+                if int(task.get("papers_per_track") or 2) == int(plan["papers_per_track"])
+            ]
+            invalid_completed: list[Dict[str, Any]] = []
+            for task in matching:
+                if task.get("status") != "completed":
+                    continue
+                reusable = self._completed_task_is_reusable(task)
+                if not force_new and reusable:
                     self._cleanup_unreferenced_pdfs(task)
                     reused = self._public(task)
+                    paper_count = int(task.get("paper_count") or plan["paper_count"])
                     reused.update({
                         "reused_existing": True,
-                        "message": "今日论文日报已经完成，直接复用现有四篇论文和 Word，不再重复下载。",
+                        "message": f"今日论文日报已经完成，直接复用现有 {paper_count} 篇论文和 Word，不再重复下载。",
                     })
                     return reused
-                if task.get("status") == "completed":
+                if not reusable:
                     invalid_completed.append(task)
             task_id = f"skill_{uuid.uuid4().hex}"
             now = self._now()
@@ -142,6 +155,9 @@ class PaperDailyDigestRunner:
                 "user_id": owner,
                 "owner_hash": self._owner_hash(owner),
                 "date": plan["date"],
+                "papers_per_track": int(plan["papers_per_track"]),
+                "paper_count": int(plan["paper_count"]),
+                "force_new": bool(force_new),
                 "status": "queued",
                 "stage": "queued",
                 "progress": 0,
@@ -205,7 +221,14 @@ class PaperDailyDigestRunner:
             if task.get("status") not in {"failed", "cancelled", "interrupted"}:
                 raise ValueError("只能重试失败、已取消或被中断的任务")
             run_date = str(task.get("date") or "")
-        return self.start(user_id=str(user_id or "default_user"), run_date=run_date, per_track=2)
+            per_track = int(task.get("papers_per_track") or 2)
+            force_new = bool(task.get("force_new"))
+        return self.start(
+            user_id=str(user_id or "default_user"),
+            run_date=run_date,
+            per_track=per_track,
+            force_new=force_new,
+        )
 
     def set_schedule(
         self,
@@ -303,6 +326,8 @@ class PaperDailyDigestRunner:
             self.llm.begin_usage()
         try:
             task = self._task(task_id)
+            per_track = int(task.get("papers_per_track") or 2)
+            expected_count = per_track * len(TRACK_LABELS)
             cancel_event = self._cancel_events.setdefault(task_id, threading.Event())
             self._raise_if_cancelled(cancel_event)
             self._update(task_id, status="running", stage="discovery", progress=5, started_at=self._now(), message="正在检索并下载开放获取论文")
@@ -321,7 +346,7 @@ class PaperDailyDigestRunner:
                 "--date",
                 task["date"],
                 "--per-track",
-                "2",
+                str(per_track),
             ]
             if mailto:
                 fetch_command.extend(["--mailto", mailto])
@@ -344,10 +369,12 @@ class PaperDailyDigestRunner:
                 raise RuntimeError(f"论文清单未生成：{self._command_error(fetch)}")
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             papers = list(manifest.get("papers") or [])
-            if fetch.returncode != 0 or not manifest.get("complete") or len(papers) != 4:
-                raise RuntimeError(f"只获得 {len(papers)}/4 篇合法开放 PDF；请查看 manifest.json。{self._command_error(fetch)}")
+            if fetch.returncode != 0 or not manifest.get("complete") or len(papers) != expected_count:
+                raise RuntimeError(
+                    f"只获得 {len(papers)}/{expected_count} 篇合法开放 PDF；请查看 manifest.json。{self._command_error(fetch)}"
+                )
 
-            self._update(task_id, stage="analysis", progress=45, message="四篇 PDF 已下载，正在阅读全文并提取创新点与实验结果")
+            self._update(task_id, stage="analysis", progress=45, message=f"{expected_count} 篇 PDF 已下载，正在阅读全文并提取创新点与实验结果")
             analyzed = []
             for index, paper in enumerate(papers, start=1):
                 self._raise_if_cancelled(cancel_event)
@@ -355,14 +382,15 @@ class PaperDailyDigestRunner:
                     paper,
                     cache_root=self._user_root(str(task.get("user_id") or "default_user")) / "cache" / "analysis",
                 ))
-                self._update(task_id, stage="analysis", progress=45 + index * 10, message=f"已完成 {index}/4 篇论文分析")
+                analysis_progress = 45 + int(index / expected_count * 40)
+                self._update(task_id, stage="analysis", progress=analysis_progress, message=f"已完成 {index}/{expected_count} 篇论文分析")
 
             retrieved_at = self._now()
             digest = {
                 "date": task["date"],
                 "title": "非成像光学与 Agent 论文前沿日报",
                 "retrieved_at": retrieved_at,
-                "selection_note": "两篇非成像光学 + 两篇 AI Agent；仅使用合法开放获取全文。",
+                "selection_note": f"每个领域 {per_track} 篇，共 {expected_count} 篇；仅使用合法开放获取全文。",
                 "cross_domain_observations": "两个领域共同关注可验证性能、系统边界与复现实验；不同指标定义不可直接横向换算。",
                 "papers": analyzed,
             }
@@ -389,6 +417,7 @@ class PaperDailyDigestRunner:
                 "digest": str(digest_path),
                 "report": str(report_path),
             }
+            self._record_task_usage(task_id)
             self._update(
                 task_id,
                 status="completed",
@@ -397,10 +426,10 @@ class PaperDailyDigestRunner:
                 finished_at=self._now(),
                 artifacts=artifacts,
                 duration_ms=int((time.monotonic() - started) * 1000),
-                message="四篇论文和 Word 日报已生成",
+                message=f"{expected_count} 篇论文和 Word 日报已生成",
             )
-            self._record_task_usage(task_id)
         except InterruptedError as exc:
+            self._record_task_usage(task_id)
             self._update(
                 task_id,
                 success=False,
@@ -411,8 +440,8 @@ class PaperDailyDigestRunner:
                 duration_ms=int((time.monotonic() - started) * 1000),
                 message="论文日报任务已取消，已保留中间产物",
             )
-            self._record_task_usage(task_id)
         except Exception as exc:
+            self._record_task_usage(task_id)
             self._update(
                 task_id,
                 success=False,
@@ -423,7 +452,6 @@ class PaperDailyDigestRunner:
                 duration_ms=int((time.monotonic() - started) * 1000),
                 message="论文日报任务失败，已保留可审计的中间产物",
             )
-            self._record_task_usage(task_id)
 
     def _record_task_usage(self, task_id: str) -> None:
         reader = getattr(self.llm, "current_usage", None)

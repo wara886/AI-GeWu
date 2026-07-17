@@ -1846,20 +1846,23 @@ class Infrastructure:
                 return "disabled"
             if not self._es:
                 raise RuntimeError("Elasticsearch configured but unavailable")
-            for pg_id in pg_ids:
-                try:
-                    self._es.delete(index="rag_chunks", id=pg_id)
-                except Exception as exc:
-                    if "404" not in str(exc) and "not_found" not in str(exc).lower():
-                        raise
+            response = self._es.delete_by_query(
+                index="rag_chunks",
+                query={"ids": {"values": [str(value) for value in pg_ids]}},
+                conflicts="proceed",
+                refresh=True,
+            )
+            failures = list((response or {}).get("failures") or [])
+            if failures:
+                raise RuntimeError(f"Elasticsearch batch delete failed: {failures[:3]}")
             return "deleted"
         if backend == "milvus":
             if not self._backend_configured(backend):
                 return "disabled"
             if not self._milvus:
                 raise RuntimeError("Milvus configured but unavailable")
-            for pg_id in pg_ids:
-                self._milvus.delete(collection_name="rag_embeddings", filter=f"pg_id == {pg_id}")
+            values = ", ".join(str(int(value)) for value in pg_ids)
+            self._milvus.delete(collection_name="rag_embeddings", filter=f"pg_id in [{values}]")
             return "deleted"
         if backend == "neo4j":
             if not self._backend_configured(backend):
@@ -1878,7 +1881,11 @@ class Infrastructure:
                 steps[backend] = self._delete_external_strict(backend, pg_ids)
             deleted_ids = self.delete_rag_chunks_by_doc_id(doc_id, source_path="upload", owner_id=owner_id)
             if set(deleted_ids) != set(pg_ids):
-                raise RuntimeError(f"PostgreSQL delete mismatch: expected {len(pg_ids)}, got {len(deleted_ids)}")
+                remaining = self.allowed_rag_pg_ids(pg_ids, owner_id)
+                if remaining:
+                    raise RuntimeError(
+                        f"PostgreSQL delete mismatch: expected {len(pg_ids)}, got {len(deleted_ids)}, remaining {len(remaining)}"
+                    )
             steps["postgresql"] = "deleted"
             self._update_consistency_job(job_id, "completed")
             return {"status": "completed", "job_id": job_id, "doc_id": doc_id, "deleted_chunks": len(pg_ids), "steps": steps, "error": ""}

@@ -265,6 +265,7 @@ class PaperDailyRunRequest(BaseModel):
     date: str = ""
     per_track: int = Field(default=2, ge=1, le=2)
     mailto: str = ""
+    force_new: bool = False
 
 
 class PaperDailyScheduleRequest(BaseModel):
@@ -1356,6 +1357,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 run_date=req.date,
                 per_track=req.per_track,
                 mailto=req.mailto,
+                force_new=req.force_new,
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
