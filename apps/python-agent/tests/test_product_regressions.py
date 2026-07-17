@@ -141,6 +141,12 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn("export class ApiError", api_source)
         self.assertIn("agi:chat-mode-changed", main_source)
         self.assertIn("useSessionStore", main_source)
+        self.assertTrue(os.path.isfile(os.path.join(source_root, "components", "SidebarSessions.vue")))
+
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+        self.assertIn('id="sidebar-sessions-root"', html)
+        self.assertIn("getSessions: () =>", html)
 
     def test_paper_skill_natural_language_alias_routes_and_executes(self):
         query = "使用论文下载skill"

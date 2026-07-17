@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { bridge } from '../api'
 
 const STORAGE_KEY = 'ai_sessions'
 const MAX_SESSIONS = 5
@@ -59,8 +60,9 @@ export const useSessionStore = defineStore('sessions', {
       this.persist()
     },
     syncFromLegacy() {
-      this.sessions = readSessions()
-      if (this.currentId && !this.sessions.some(item => item.id === this.currentId)) this.currentId = null
+      const legacy = bridge().getSessions?.()
+      this.sessions = Array.isArray(legacy?.sessions) ? legacy.sessions : readSessions()
+      this.currentId = legacy?.currentId || null
     },
   },
 })

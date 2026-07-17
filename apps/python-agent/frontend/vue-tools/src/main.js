@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import ArtifactWorkspace from './components/ArtifactWorkspace.vue'
+import SidebarSessions from './components/SidebarSessions.vue'
 import { bridge } from './api'
 import { useAuthStore } from './stores/auth'
 import { useChatStore } from './stores/chat'
@@ -27,5 +28,10 @@ if (mountPoint) {
   chatStore.setMode(bridge().getChatMode?.())
 
   app.mount(mountPoint)
+  const sidebarMountPoint = document.getElementById('sidebar-sessions-root')
+  if (sidebarMountPoint) {
+    createApp(SidebarSessions).use(pinia).mount(sidebarMountPoint)
+    document.body.classList.add('vue-sidebar-sessions-ready')
+  }
   window.dispatchEvent(new CustomEvent('agi:vue-ready'))
 }

@@ -2069,17 +2069,19 @@ body {
   </div>
 
   <!-- 近期对话 -->
-  <div class="sec-label recent-label foldable" id="recentToggle" onclick="toggleSidebarFold('sessionList', 'recentToggle')">近期对话</div>
-  <div class="recent sidebar-fold" id="sessionList" aria-hidden="true" inert>
+  <div class="sec-label recent-label foldable legacy-session-ui" id="recentToggle" onclick="toggleSidebarFold('sessionList', 'recentToggle')">近期对话</div>
+  <div class="recent sidebar-fold legacy-session-ui" id="sessionList" aria-hidden="true" inert>
     <div class="sess-empty">暂无对话记录</div>
   </div>
+  <div id="sidebar-sessions-root"></div>
 
   <div class="sec-label snapshot-label foldable" id="snapshotToggle" onclick="toggleSidebarFold('snapshotList', 'snapshotToggle')">最近任务</div>
   <div class="snapshot-list sidebar-fold" id="snapshotList" aria-hidden="true" inert>
     <div class="snapshot-empty">暂无可继续任务</div>
   </div>
 
-  <button class="new-chat-btn" onclick="newSession()">＋ 新建对话</button>
+  <button class="new-chat-btn legacy-session-ui" onclick="newSession()">＋ 新建对话</button>
+  <div id="sidebar-new-chat-root"></div>
 </aside>
 
 <!-- ═══════════════ MAIN ═══════════════ -->
@@ -2515,6 +2517,7 @@ function switchSession(id) {
   if (!sess) return;
   clearMessages();
   sess.messages.forEach(m => appendBubble(m.role, m.html, true));
+  window.dispatchEvent(new CustomEvent('agi:sessions-changed'));
 }
 
 function saveSessions() {
@@ -2555,13 +2558,19 @@ function renameSession(e, id) {
   if (!sess) return;
   const next = prompt('重命名对话', sess.title || '新对话');
   if (next === null) return;
-  const title = next.trim().slice(0, 36);
-  if (!title) return;
+  renameSessionTo(id, next);
+}
+
+function renameSessionTo(id, value) {
+  const sess = sessions.find(s => s.id === id);
+  const title = String(value || '').trim().slice(0, 36);
+  if (!sess || !title) return false;
   sess.title = title;
   sess.customTitle = true;
   sess.ts = Date.now();
   saveSessions();
   renderSessions();
+  return true;
 }
 
 function renderSessions() {
@@ -4939,6 +4948,11 @@ function notifyArtifactsChanged() {
 window.AGISaberBridge = {
   getCurrentUserId: () => currentUserId,
   getChatMode: () => ({ useRag: ragOn, useWeb: webOn, selectedTools: [...selectedTools] }),
+  getSessions: () => ({ sessions: JSON.parse(JSON.stringify(sessions)), currentId }),
+  createSession: () => newSession(),
+  selectSession: id => switchSession(id),
+  renameSession: (id, title) => renameSessionTo(id, title),
+  removeSession: id => deleteSession({ stopPropagation() {} }, id),
   openDocument: documentId => viewLibraryDocument(documentId),
   replayTask: taskId => replaySnapshot(taskId),
 };
