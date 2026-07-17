@@ -3712,16 +3712,11 @@ function hideWelcome() {
 
 function appendBubble(role, html, isHtml = false) {
   hideWelcome();
-  const wrap = document.createElement('div');
-  wrap.className = 'msg-row ' + role;
-  const name = role === 'user' ? '你' : 'AI';
-  const initial = role === 'user' ? 'U' : '✦';
-  wrap.innerHTML = `
-    <div class="avatar ${role}">${initial}</div>
-    <div class="msg-body">
-      <div class="msg-name">${name}</div>
-      <div class="bubble ${role}">${isHtml ? html : escHtml(html)}</div>
-    </div>`;
+  const wrap = document.createElement('agi-message-bubble');
+  const content = isHtml ? String(html || '') : escHtml(html);
+  wrap.setAttribute('role-kind', role === 'user' ? 'user' : 'ai');
+  wrap.setAttribute('payload', encodeURIComponent(content));
+  if (content.includes('class="typing-wrap"')) wrap.setAttribute('transient', '');
   document.getElementById('messages').appendChild(wrap);
   document.getElementById('messages').scrollTop = 999999;
   return wrap;

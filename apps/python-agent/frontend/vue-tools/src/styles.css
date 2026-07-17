@@ -5,8 +5,45 @@
 }
 
 agi-think-panel,
-agi-source-panel {
+agi-source-panel,
+agi-message-bubble {
   display: block;
+}
+
+.vue-message-meta {
+  display: flex;
+  min-height: 20px;
+  align-items: center;
+  gap: 6px;
+}
+
+.msg-row.user .vue-message-meta {
+  flex-direction: row-reverse;
+}
+
+.vue-message-copy {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.vue-message-row:hover .vue-message-copy,
+.vue-message-copy:focus-visible {
+  opacity: 1;
+}
+
+.vue-message-copy:hover {
+  background: var(--surface);
+  color: var(--primary);
 }
 
 .vue-think-header {
