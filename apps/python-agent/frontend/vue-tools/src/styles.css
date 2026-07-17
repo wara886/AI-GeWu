@@ -8,7 +8,16 @@
   display: none !important;
 }
 
+.vue-sidebar-snapshots-ready .legacy-snapshot-ui {
+  display: none !important;
+}
+
 #sidebar-sessions-root {
+  flex: 0 0 auto;
+}
+
+#sidebar-snapshots-root,
+.vue-snapshot-section {
   flex: 0 0 auto;
 }
 
@@ -37,6 +46,30 @@
 .vue-session-list {
   flex: 0 0 auto;
   max-height: 180px;
+}
+
+.vue-snapshot-list {
+  display: flex;
+}
+
+.vue-snapshot-item {
+  width: 100%;
+  font: inherit;
+  text-align: left;
+}
+
+.vue-snapshot-item .snapshot-title {
+  display: block;
+}
+
+.vue-snapshot-item .snapshot-meta {
+  display: flex;
+}
+
+.vue-inline-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .vue-session-action {

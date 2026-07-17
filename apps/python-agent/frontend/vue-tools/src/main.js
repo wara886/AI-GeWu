@@ -2,11 +2,13 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import ArtifactWorkspace from './components/ArtifactWorkspace.vue'
 import SidebarSessions from './components/SidebarSessions.vue'
+import SidebarSnapshots from './components/SidebarSnapshots.vue'
 import { bridge } from './api'
 import { useAuthStore } from './stores/auth'
 import { useChatStore } from './stores/chat'
 import { useDocumentStore } from './stores/documents'
 import { useSessionStore } from './stores/sessions'
+import { useSnapshotStore } from './stores/snapshots'
 import { useSkillStore } from './stores/skills'
 import './styles.css'
 
@@ -19,11 +21,14 @@ if (mountPoint) {
   const authStore = useAuthStore(pinia)
   const chatStore = useChatStore(pinia)
   const sessionStore = useSessionStore(pinia)
+  const snapshotStore = useSnapshotStore(pinia)
   useDocumentStore(pinia)
   useSkillStore(pinia)
 
   window.addEventListener('agi:user-changed', event => authStore.syncFromLegacy(event))
   window.addEventListener('agi:sessions-changed', () => sessionStore.syncFromLegacy())
+  window.addEventListener('agi:artifacts-changed', () => snapshotStore.load())
+  window.addEventListener('agi:user-changed', () => snapshotStore.load())
   window.addEventListener('agi:chat-mode-changed', event => chatStore.setMode(event.detail || bridge().getChatMode?.()))
   chatStore.setMode(bridge().getChatMode?.())
 
@@ -32,6 +37,11 @@ if (mountPoint) {
   if (sidebarMountPoint) {
     createApp(SidebarSessions).use(pinia).mount(sidebarMountPoint)
     document.body.classList.add('vue-sidebar-sessions-ready')
+  }
+  const snapshotMountPoint = document.getElementById('sidebar-snapshots-root')
+  if (snapshotMountPoint) {
+    createApp(SidebarSnapshots).use(pinia).mount(snapshotMountPoint)
+    document.body.classList.add('vue-sidebar-snapshots-ready')
   }
   window.dispatchEvent(new CustomEvent('agi:vue-ready'))
 }
