@@ -63,6 +63,26 @@ class Client:
             logger.error("LLM API 调用失败: %s", e)
             return MODEL_UNAVAILABLE_MESSAGE
 
+    def chat_json(
+        self,
+        messages: List[Message],
+        system_prompt: str = "",
+        *,
+        max_completion_tokens: int = 4096,
+    ) -> str:
+        """Request a strict JSON object and surface transport failures to callers."""
+        if not self.cfg.is_real_llm():
+            answer = self._mock(messages)
+            self._record_usage(self._estimate_input(messages, system_prompt), self._estimate_tokens(answer), estimated=True)
+            return answer
+        return self._call_chat(
+            system_prompt,
+            messages,
+            response_format={"type": "json_object"},
+            max_completion_tokens=max(512, int(max_completion_tokens or 4096)),
+            disable_thinking=True,
+        )
+
     def stream_chat(self, messages: List[Message], system_prompt: str = "") -> Iterator[str]:
         """Yield OpenAI-compatible streaming chat deltas, with non-stream fallback."""
         if not self.cfg.is_real_llm():
@@ -93,7 +113,15 @@ class Client:
             return "[已中断]"
         return self.chat(messages, system_prompt=system_prompt)
 
-    def _call_chat(self, system_prompt: str, messages: List[Message]) -> str:
+    def _call_chat(
+        self,
+        system_prompt: str,
+        messages: List[Message],
+        *,
+        response_format: Optional[Dict[str, Any]] = None,
+        max_completion_tokens: Optional[int] = None,
+        disable_thinking: bool = False,
+    ) -> str:
         msgs: List[Dict[str, str]] = []
         if system_prompt:
             msgs.append({"role": "system", "content": system_prompt})
@@ -104,6 +132,12 @@ class Client:
             "messages": msgs,
             "temperature": self.cfg.temperature,
         }
+        if response_format:
+            payload["response_format"] = response_format
+        if max_completion_tokens:
+            payload["max_completion_tokens"] = int(max_completion_tokens)
+        if disable_thinking and "mimo" in str(self.cfg.llm_model or "").lower():
+            payload["thinking"] = {"type": "disabled"}
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.cfg.llm_api_key}",

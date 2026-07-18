@@ -14,6 +14,7 @@ if APP_ROOT not in sys.path:
 
 from internal.agent.agent import ChatOptions, UnifiedAgent
 from internal.handler.handler import _build_artifact_items
+from internal.memory.memory import ShortTerm
 from internal.rag.query_variants import build_query_variants
 from internal.rag.rag import Engine
 from internal.skills import SkillHubService
@@ -315,6 +316,97 @@ Always reproduce the issue and gather evidence before changing code.
         )
 
         self.assertEqual(result, {})
+
+    def test_unknown_explicit_skill_is_clarified_before_rag(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        superpowers = SimpleNamespace(
+            id="superpowers",
+            name="Superpowers · 系统化调试",
+            description="先复现和收集证据，再定位根因。",
+        )
+        agent.skillhub = SimpleNamespace(
+            marketplace={"superpowers": superpowers},
+            installed=lambda _user_id: {
+                "skills": [{"id": "superpowers", "enabled": True}],
+            },
+        )
+
+        result = agent._unknown_explicit_skill_intent(
+            "简历内容简单概括，不足在哪里？使用 superstar skill 分析",
+            user_id="alice",
+            skill_route=False,
+        )
+
+        self.assertEqual(result["reason"], "unknown_explicit_skill")
+        self.assertEqual(result["requested_skill"], "superstar")
+        self.assertEqual(result["suggested_skill"], "superpowers")
+        self.assertIn("不适合简历分析", result["message"])
+        self.assertEqual(
+            [item["intent"] for item in result["candidates"]],
+            ["chat", "rag_query"],
+        )
+        self.assertNotIn("superstar", result["candidates"][0]["query"].lower())
+        self.assertEqual(result["candidates"][0]["query"], "简历内容简单概括，不足在哪里？")
+
+    def test_unknown_skill_clarification_can_correct_a_debugging_typo(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        superpowers = SimpleNamespace(
+            id="superpowers",
+            name="Superpowers · 系统化调试",
+            description="先复现和收集证据，再定位根因。",
+        )
+        agent.skillhub = SimpleNamespace(
+            marketplace={"superpowers": superpowers},
+            installed=lambda _user_id: {
+                "skills": [{"id": "superpowers", "enabled": True}],
+            },
+        )
+
+        result = agent._unknown_explicit_skill_intent(
+            "使用 superstar skill 排查 FastAPI 500",
+            user_id="alice",
+            skill_route=False,
+        )
+
+        corrected = next(item for item in result["candidates"] if item["intent"] == "skill")
+        self.assertIn("$superpowers", corrected["query"])
+
+    def test_frontend_uses_candidate_query_when_correcting_skill_name(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("sendChatMessage(candidate.query || stored.query", html)
+
+    def test_clarification_does_not_pollute_conversation_history(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = SimpleNamespace()
+        agent.stm = ShortTerm(5)
+        agent._ensure_user_context = lambda user_id: user_id
+        agent._should_auto_use_rag = lambda *_args: False
+        agent._start_runtime = MagicMock(return_value=SimpleNamespace(
+            complete=lambda: None,
+            snapshot=lambda: {"status": "completed"},
+        ))
+        agent._preferred_skill_route = lambda _query: False
+        agent._unknown_explicit_skill_intent = lambda *_args, **_kwargs: {
+            "intent": "clarify",
+            "need_clarification": True,
+            "message": "Skill 不存在",
+            "candidates": [],
+        }
+        agent._save_runtime_snapshot = lambda *_args: None
+        agent._save_chat_history = MagicMock()
+        agent._async_update_memory = MagicMock()
+
+        response = agent._process_with_options_locked(
+            "使用 superstar skill 分析简历",
+            ChatOptions(user_id="alice", use_rag=True, explicit=True),
+        )
+
+        self.assertEqual(response.mode, "clarify")
+        self.assertEqual(agent.stm.count(), 0)
+        agent._save_chat_history.assert_not_called()
+        agent._async_update_memory.assert_not_called()
 
     def test_compound_web_queries_are_collected_concurrently(self):
         class SlowExecutor:

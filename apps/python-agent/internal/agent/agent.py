@@ -10,6 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from difflib import get_close_matches
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -564,6 +565,25 @@ class UnifiedAgent:
         query_for_response = self._query_with_intent_note(query, opts)
         resp = Response(query=query)
         runtime = self._start_runtime(query)
+        skill_route = self._preferred_skill_route(query)
+        intent_result = self._unknown_explicit_skill_intent(
+            query,
+            user_id=user_id,
+            skill_route=skill_route,
+            intent_override=str(getattr(opts, "intent_override", "") or ""),
+        ) or self._maybe_clarify_intent(query, opts)
+        if intent_result:
+            resp.mode = "clarify"
+            resp.answer = str(intent_result.pop("message", "") or "我不确定你希望我怎么处理这个问题。请选择一个方向，或输入你的具体想法。")
+            resp.intent_result = intent_result
+            runtime.complete()
+            resp.task = runtime.snapshot()
+            self._save_runtime_snapshot(runtime, resp)
+            return resp
+
+        # A clarification request is not a committed user turn. Persist only the
+        # cleaned query submitted after the user chooses a route, otherwise the
+        # unresolved wording can leak into the next model call and its summary.
         self.stm.add("user", query)
         self._save_chat_history("user", query, user_id)
 
@@ -574,18 +594,8 @@ class UnifiedAgent:
         hist_msgs = self._build_history_messages(query)
         query_for_response = self._resolve_contextual_learning_query(query_for_response, query)
         hist_msgs = self._history_with_intent_note(hist_msgs, query_for_response)
-        skill_route = self._preferred_skill_route(query)
         force_rag = bool(getattr(opts, "explicit", False) and getattr(opts, "use_rag", False))
         priority_direct_tools = {} if force_rag else self._priority_direct_tools(query)
-        intent_result = self._maybe_clarify_intent(query, opts)
-        if intent_result:
-            resp.mode = "clarify"
-            resp.answer = "我不确定你希望我怎么处理这个问题。请选择一个方向，或输入你的具体想法。"
-            resp.intent_result = intent_result
-            runtime.complete()
-            resp.task = runtime.snapshot()
-            self._save_runtime_snapshot(runtime, resp)
-            return resp
 
         if self._is_cancelled():
             resp.interrupted = True
@@ -2181,6 +2191,121 @@ class UnifiedAgent:
                         delattr(local, name)
         authoritative = {"explicit", "keyword", "semantic_alias"}
         return any(str(item.get("match_reason") or "") in authoritative for item in (skills or []))
+
+    @staticmethod
+    def _explicit_skill_reference(query: str) -> str:
+        text = str(query or "").strip()
+        dollar = re.search(r"\$([A-Za-z0-9][A-Za-z0-9._-]{1,80})", text)
+        if dollar:
+            return dollar.group(1).lower()
+        named = re.search(
+            r"(?:使用|用|调用|启用)\s*([A-Za-z0-9][A-Za-z0-9._-]{1,80})\s*(?:skill|技能)",
+            text,
+            re.I,
+        )
+        return named.group(1).lower() if named else ""
+
+    @staticmethod
+    def _query_without_explicit_skill_reference(query: str) -> str:
+        text = str(query or "").strip()
+        text = re.sub(
+            r"(?:使用|用|调用|启用)\s*\$?[A-Za-z0-9][A-Za-z0-9._-]{1,80}\s*(?:skill|技能)?",
+            "",
+            text,
+            flags=re.I,
+        )
+        text = re.sub(r"(?:^|\s)分析\s*$", "", text)
+        return re.sub(r"\s+", " ", text).strip(" ，,。") or str(query or "").strip()
+
+    def _unknown_explicit_skill_intent(
+        self,
+        query: str,
+        *,
+        user_id: str,
+        skill_route: bool,
+        intent_override: str = "",
+    ) -> Dict[str, Any]:
+        if skill_route or intent_override:
+            return {}
+        requested = self._explicit_skill_reference(query)
+        skillhub = getattr(self, "skillhub", None)
+        if not requested or skillhub is None:
+            return {}
+        try:
+            installed_items = list((skillhub.installed(user_id) or {}).get("skills") or [])
+            marketplace = dict(getattr(skillhub, "marketplace", {}) or {})
+        except Exception as exc:
+            logger.warning("检查显式 Skill 请求失败: %s", exc)
+            return {}
+
+        installed_by_id = {str(item.get("id") or "").lower(): item for item in installed_items}
+        exact = installed_by_id.get(requested)
+        if exact and bool(exact.get("enabled", True)):
+            return {}
+
+        known = marketplace.get(requested)
+        suggestion_id = ""
+        if not known:
+            close = get_close_matches(requested, list(marketplace), n=1, cutoff=0.52)
+            suggestion_id = close[0] if close else ""
+        suggestion = marketplace.get(suggestion_id) if suggestion_id else None
+        suggestion_installed = installed_by_id.get(suggestion_id)
+        clean_query = self._query_without_explicit_skill_reference(query)
+        is_resume = any(marker in query.lower() for marker in ("简历", "求职", "岗位", "招聘"))
+
+        if exact and not bool(exact.get("enabled", True)):
+            message = f"Skill `{requested}` 已安装但当前处于停用状态。请先在 Skill 广场启用，或选择其他处理方式。"
+        elif known:
+            message = f"Skill `{requested}` 尚未安装。请先在 Skill 广场安装并启用，或选择其他处理方式。"
+        else:
+            message = f"没有找到名为 `{requested}` 的 Skill。"
+            if suggestion:
+                message += f" 你可能想使用 `{suggestion_id}`（{suggestion.name}）。"
+                if is_resume and suggestion_id == "superpowers":
+                    message += "但 Superpowers 面向系统化调试，不适合简历分析。"
+
+        candidates = [
+            {
+                "label": "直接分析",
+                "intent": "chat",
+                "description": "不使用 Skill，由通用模型分析当前问题。",
+                "query": clean_query,
+                "use_rag": False,
+                "selected_tools": [],
+            },
+            {
+                "label": "基于资料分析",
+                "intent": "rag_query",
+                "description": "检索已上传的简历或知识库资料后分析。",
+                "query": clean_query,
+                "use_rag": True,
+                "selected_tools": [],
+            },
+        ]
+        if (
+            suggestion
+            and suggestion_installed
+            and bool(suggestion_installed.get("enabled", True))
+            and not (is_resume and suggestion_id == "superpowers")
+        ):
+            candidates.append({
+                "label": f"改用 {suggestion.name}",
+                "intent": "skill",
+                "description": str(suggestion.description or "使用匹配到的已安装 Skill。"),
+                "query": re.sub(re.escape(requested), f"${suggestion_id}", query, count=1, flags=re.I),
+                "use_rag": False,
+                "selected_tools": [],
+            })
+        return {
+            "intent": "clarify",
+            "confidence": 0.0,
+            "need_clarification": True,
+            "reason": "unknown_explicit_skill",
+            "requested_skill": requested,
+            "suggested_skill": suggestion_id,
+            "message": message,
+            "candidates": candidates[:3],
+        }
 
     def _maybe_execute_skill_request(self, query: str) -> Optional[tuple[str, Dict[str, Any]]]:
         """Start only a trusted runner for a clearly requested installed Skill."""

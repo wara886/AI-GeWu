@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI-Saber 助手</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<link rel="stylesheet" href="/assets/vue-tools/app.css">
+<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260718-paper-retry">
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -3437,6 +3437,7 @@ function skillCardHtml(item = {}) {
       <div class="skill-actions">
         ${sourceUrl ? `<button class="skill-action-btn" type="button" onclick="copySkillLink('${escJs(sourceUrl)}', this)">复制链接</button>` : ''}
         ${local && installed && enabled && item.id === 'paper-daily-digest' ? `<button class="skill-action-btn" type="button" onclick="runPaperDigest('dry-run', this)">预演</button>` : ''}
+        ${local && installed && enabled && item.id === 'paper-daily-digest' ? `<button class="skill-action-btn" type="button" onclick="runPaperDigest('retry-latest', this)">恢复失败</button>` : ''}
         ${local && installed && enabled && item.id === 'paper-daily-digest' ? `<button class="skill-action-btn primary" type="button" onclick="runPaperDigest('execute', this)">运行今日</button>` : ''}
         ${local && installed && enabled && item.id === 'paper-daily-digest' ? `<button class="skill-action-btn" type="button" onclick="setPaperDigestSchedule(true, this)">每日 08:00</button>` : ''}
         ${local && installed && enabled && item.id === 'paper-daily-digest' ? `<button class="skill-action-btn" type="button" onclick="setPaperDigestSchedule(false, this)">关闭定时</button>` : ''}
@@ -4379,7 +4380,7 @@ function chooseIntent(choiceId, idx) {
   const candidate = stored.candidates[idx] || {};
   markIntentChoiceResolved(choiceId);
   delete intentChoiceStore[choiceId];
-  sendChatMessage(stored.query, {
+  sendChatMessage(candidate.query || stored.query, {
     use_rag: Boolean(candidate.use_rag || candidate.intent === 'rag_query'),
     use_web: Boolean(candidate.use_web || candidate.intent === 'web_search'),
     selected_tools: Array.isArray(candidate.selected_tools) ? candidate.selected_tools : [],
@@ -5023,6 +5024,6 @@ if (sessions.length > 0) {
   // don't auto-switch, just show sessions in sidebar
 }
 </script>
-<script type="module" src="/assets/vue-tools/app.js"></script>
+<script type="module" src="/assets/vue-tools/app.js?v=20260718-paper-retry"></script>
 </body>
 </html>

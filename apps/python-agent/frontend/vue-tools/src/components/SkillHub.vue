@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { Blocks, Check, Clock3, Copy, Download, ExternalLink, LoaderCircle, Play, Power, Search, Trash2, X } from '@lucide/vue'
+import { Blocks, Check, Clock3, Copy, Download, ExternalLink, LoaderCircle, Play, Power, RotateCcw, Search, Trash2, X } from '@lucide/vue'
 import { bridge } from '../api'
 import { useSkillStore } from '../stores/skills'
 
@@ -155,6 +155,7 @@ function stars(value) {
                     <button v-if="sourceUrl(item)" class="skill-action-btn vue-icon-action" type="button" :aria-label="`打开 ${item.name} 的 GitHub`" title="打开 GitHub" @click="openSource(item)"><ExternalLink :size="14" aria-hidden="true" /></button>
                     <template v-if="item.installed">
                       <button v-if="item.id === 'paper-daily-digest' && item.enabled !== false" class="skill-action-btn" type="button" @click="runPaper('dry-run')">预演</button>
+                      <button v-if="item.id === 'paper-daily-digest' && item.enabled !== false" class="skill-action-btn" type="button" @click="runPaper('retry-latest')"><RotateCcw :size="13" aria-hidden="true" />恢复失败</button>
                       <button v-if="item.id === 'paper-daily-digest' && item.enabled !== false" class="skill-action-btn primary" type="button" @click="runPaper('execute')"><Play :size="13" aria-hidden="true" />运行今日</button>
                       <button v-if="item.id === 'paper-daily-digest' && item.enabled !== false" class="skill-action-btn" type="button" @click="schedulePaper(true)"><Clock3 :size="13" aria-hidden="true" />每日 08:00</button>
                       <button class="skill-action-btn" type="button" :disabled="isBusy(item.id)" @click="mutate(item, 'toggle', item.enabled === false)"><Power :size="13" aria-hidden="true" />{{ item.enabled === false ? '启用' : '停用' }}</button>

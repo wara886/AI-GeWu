@@ -1487,8 +1487,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                     run_date=req.date,
                     per_track=req.per_track,
                 )
+            if mode in {"retry", "retry-latest", "resume-failed"}:
+                return await asyncio.to_thread(paper_daily_runner.retry_latest, user_id=owner)
             if mode not in {"execute", "run"}:
-                raise ValueError("mode 仅支持 dry-run 或 execute")
+                raise ValueError("mode 仅支持 dry-run、execute 或 retry-latest")
             return await asyncio.to_thread(
                 paper_daily_runner.start,
                 user_id=owner,

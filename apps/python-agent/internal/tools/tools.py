@@ -600,7 +600,7 @@ def default_tools(cfg: Optional[Any] = None) -> List[Tool]:
         ),
         Tool(
             name="exec_command",
-            description="在受限沙箱中执行白名单终端命令；支持 local/docker 后端，危险命令会拒绝，警告级命令需 confirm=true",
+            description="在受限沙箱中执行白名单终端命令；选中后可直接输入命令，无需“执行命令”前缀；支持 local/docker 后端，危险命令会拒绝，警告级命令需 confirm=true",
             params=[
                 {"name": "command", "type": "string", "description": "要执行的单条命令"},
                 {"name": "confirm", "type": "boolean", "description": "警告级命令二次确认"},

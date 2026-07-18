@@ -107,6 +107,7 @@ class PaperDailyDigestRunner:
         per_track: int = 2,
         mailto: str = "",
         force_new: bool = False,
+        retry_of: str = "",
     ) -> Dict[str, Any]:
         owner = str(user_id or "default_user")
         plan = self.plan(user_id=owner, run_date=run_date, per_track=per_track)
@@ -128,6 +129,17 @@ class PaperDailyDigestRunner:
                 task for task in dated_tasks
                 if int(task.get("papers_per_track") or 2) == int(plan["papers_per_track"])
             ]
+            if not retry_of and not force_new:
+                retry_source = next(
+                    (
+                        task for task in matching
+                        if task.get("status") in {"failed", "cancelled", "interrupted"}
+                        and self._retry_manifest_from_task(task, int(plan["paper_count"])) is not None
+                    ),
+                    None,
+                )
+                if retry_source is not None:
+                    retry_of = str(retry_source.get("task_id") or "")
             invalid_completed: list[Dict[str, Any]] = []
             for task in matching:
                 if task.get("status") != "completed":
@@ -158,6 +170,7 @@ class PaperDailyDigestRunner:
                 "papers_per_track": int(plan["papers_per_track"]),
                 "paper_count": int(plan["paper_count"]),
                 "force_new": bool(force_new),
+                "retry_of": str(retry_of or ""),
                 "status": "queued",
                 "stage": "queued",
                 "progress": 0,
@@ -243,7 +256,34 @@ class PaperDailyDigestRunner:
             run_date=run_date,
             per_track=per_track,
             force_new=force_new,
+            retry_of=str(task_id or ""),
         )
+
+    def retry_latest(self, *, user_id: str) -> Dict[str, Any]:
+        owner = str(user_id or "default_user")
+        with self._lock:
+            candidates = sorted(
+                (
+                    dict(task) for task in self._tasks.values()
+                    if self._owns(task, owner)
+                    and task.get("status") in {"failed", "cancelled", "interrupted"}
+                ),
+                key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""),
+                reverse=True,
+            )
+        source = next(
+            (
+                task for task in candidates
+                if self._retry_manifest_from_task(
+                    task,
+                    int(task.get("paper_count") or int(task.get("papers_per_track") or 2) * len(TRACK_LABELS)),
+                ) is not None
+            ),
+            None,
+        )
+        if source is None:
+            raise ValueError("没有可恢复的论文日报失败任务；请运行今日任务")
+        return self.retry(str(source.get("task_id") or ""), user_id=owner)
 
     def set_schedule(
         self,
@@ -345,58 +385,68 @@ class PaperDailyDigestRunner:
             expected_count = per_track * len(TRACK_LABELS)
             cancel_event = self._cancel_events.setdefault(task_id, threading.Event())
             self._raise_if_cancelled(cancel_event)
-            self._update(task_id, status="running", stage="discovery", progress=5, started_at=self._now(), message="正在检索并下载开放获取论文")
+            retry_of = str(task.get("retry_of") or "")
+            discovery_message = "正在复用失败任务已下载的论文" if retry_of else "正在检索并下载开放获取论文"
+            self._update(task_id, status="running", stage="discovery", progress=5, started_at=self._now(), message=discovery_message)
             run_dir = Path(task["run_dir"])
             run_dir.parent.mkdir(parents=True, exist_ok=True)
             catalog = self._catalog_dir()
             fetch_script = catalog / "scripts" / "fetch_papers.py"
             build_script = catalog / "scripts" / "build_digest_docx.py"
-            fetch_command = [
-                sys.executable,
-                str(fetch_script),
-                "--run-dir",
-                str(run_dir),
-                "--history-root",
-                str(self._user_root(str(task.get("user_id") or "default_user"))),
-                "--date",
-                task["date"],
-                "--per-track",
-                str(per_track),
-            ]
-            if mailto:
-                fetch_command.extend(["--mailto", mailto])
-            openalex_key = str(os.environ.get("OPENALEX_API_KEY") or os.environ.get("AGI_OPENALEX_API_KEY") or "").strip()
-            semantic_key = str(os.environ.get("SEMANTIC_SCHOLAR_API_KEY") or os.environ.get("AGI_SEMANTIC_SCHOLAR_API_KEY") or "").strip()
-            if openalex_key:
-                fetch_command.extend(["--openalex-api-key", openalex_key])
-            if semantic_key:
-                fetch_command.extend(["--semantic-scholar-api-key", semantic_key])
-            fetch_command.extend(["--max-download-mb", str(max(1, int(os.environ.get("AGI_PAPER_MAX_PDF_MB") or 40)))])
-            fetch = self._execute_command(
-                fetch_command,
-                cwd=str(self.app_root),
-                timeout=900,
-                cancel_event=cancel_event,
-            )
-            self._raise_if_cancelled(cancel_event)
             manifest_path = run_dir / "manifest.json"
-            if not manifest_path.exists():
-                raise RuntimeError(f"论文清单未生成：{self._command_error(fetch)}")
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest = self._load_retry_manifest(task, expected_count)
+            if manifest is not None:
+                self._write_json(manifest_path, manifest)
+            else:
+                fetch_command = [
+                    sys.executable,
+                    str(fetch_script),
+                    "--run-dir",
+                    str(run_dir),
+                    "--history-root",
+                    str(self._user_root(str(task.get("user_id") or "default_user"))),
+                    "--date",
+                    task["date"],
+                    "--per-track",
+                    str(per_track),
+                ]
+                if mailto:
+                    fetch_command.extend(["--mailto", mailto])
+                openalex_key = str(os.environ.get("OPENALEX_API_KEY") or os.environ.get("AGI_OPENALEX_API_KEY") or "").strip()
+                semantic_key = str(os.environ.get("SEMANTIC_SCHOLAR_API_KEY") or os.environ.get("AGI_SEMANTIC_SCHOLAR_API_KEY") or "").strip()
+                if openalex_key:
+                    fetch_command.extend(["--openalex-api-key", openalex_key])
+                if semantic_key:
+                    fetch_command.extend(["--semantic-scholar-api-key", semantic_key])
+                fetch_command.extend(["--max-download-mb", str(max(1, int(os.environ.get("AGI_PAPER_MAX_PDF_MB") or 40)))])
+                fetch = self._execute_command(
+                    fetch_command,
+                    cwd=str(self.app_root),
+                    timeout=900,
+                    cancel_event=cancel_event,
+                )
+                self._raise_if_cancelled(cancel_event)
+                if not manifest_path.exists():
+                    raise RuntimeError(f"论文清单未生成：{self._command_error(fetch)}")
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             papers = list(manifest.get("papers") or [])
-            if fetch.returncode != 0 or not manifest.get("complete") or len(papers) != expected_count:
+            if not manifest.get("complete") or len(papers) != expected_count:
                 raise RuntimeError(
-                    f"只获得 {len(papers)}/{expected_count} 篇合法开放 PDF；请查看 manifest.json。{self._command_error(fetch)}"
+                    f"只获得 {len(papers)}/{expected_count} 篇合法开放 PDF；请查看 manifest.json。"
                 )
 
             self._update(task_id, stage="analysis", progress=45, message=f"{expected_count} 篇 PDF 已下载，正在阅读全文并提取创新点与实验结果")
             analyzed = []
             for index, paper in enumerate(papers, start=1):
                 self._raise_if_cancelled(cancel_event)
-                analyzed.append(self._analyze_paper(
-                    paper,
-                    cache_root=self._user_root(str(task.get("user_id") or "default_user")) / "cache" / "analysis",
-                ))
+                try:
+                    analyzed.append(self._analyze_paper(
+                        paper,
+                        cache_root=self._user_root(str(task.get("user_id") or "default_user")) / "cache" / "analysis",
+                    ))
+                except Exception as exc:
+                    title = str(paper.get("title") or "未命名论文")
+                    raise RuntimeError(f"论文《{title}》分析失败：{exc}") from exc
                 analysis_progress = 45 + int(index / expected_count * 40)
                 self._update(task_id, stage="analysis", progress=analysis_progress, message=f"已完成 {index}/{expected_count} 篇论文分析")
 
@@ -540,6 +590,14 @@ class PaperDailyDigestRunner:
         chunks = self._page_chunks(page_texts)
         chunk_analyses = []
         for chunk_index, evidence_text in enumerate(chunks, start=1):
+            chunk_cache = (
+                cache_root / "chunks-v2" / f"{sha256}.chunk-{chunk_index}-of-{len(chunks)}.json"
+                if cache_root is not None and sha256 else None
+            )
+            cached_chunk = self._load_cached_json(chunk_cache)
+            if cached_chunk is not None:
+                chunk_analyses.append(cached_chunk)
+                continue
             prompt = f"""请分析下面的学术论文全文证据块（{chunk_index}/{len(chunks)}），并只输出一个 JSON 对象。
 不得猜测；未出现的内容写“未报告”。实验结果必须保留指标、数值、单位、基线、变化方向和页码/表格/图片位置。
 不要逐字复制受版权保护的完整摘要，只做忠实中文转述。
@@ -564,11 +622,16 @@ JSON 字段：
 带页码的全文证据块：
 {evidence_text}
 """
-            raw = self.llm.chat(
-                [Message(role="user", content=prompt)],
-                system_prompt="你是严谨的科研论文审阅助手。只根据提供的论文全文证据输出合法 JSON。",
-            )
-            chunk_analyses.append(self._parse_json_object(raw))
+            try:
+                chunk_analysis = self._request_analysis_json(
+                    prompt,
+                    "你是严谨的科研论文审阅助手。只根据提供的论文全文证据输出合法 JSON。",
+                )
+            except Exception as exc:
+                raise RuntimeError(f"第 {chunk_index}/{len(chunks)} 个证据块未生成合法 JSON（已自动重试）") from exc
+            chunk_analyses.append(chunk_analysis)
+            if chunk_cache is not None:
+                self._write_json(chunk_cache, chunk_analysis)
         analysis = self._merge_chunk_analyses(paper, chunk_analyses)
         results = analysis.get("results") if isinstance(analysis.get("results"), list) else []
         if not results:
@@ -726,14 +789,145 @@ JSON 字段：
         prompt = f"""合并下面同一篇论文的分块分析，只输出一个 JSON 对象。
 去重但不丢失实验数值；保留每个 results 的 evidence_location 和 evidence_quote；不得添加分块中没有的事实。
 需要输出字段：one_liner, overview_zh, abstract_zh, innovations, method, data_setup, baselines, limitations, reproducibility, results。
+严格控制长度：one_liner 120 字内；overview_zh 和 abstract_zh 各 500 字内；innovations 最多 5 项；
+baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每个 evidence_quote 最多 160 字。
 论文元数据：{json.dumps({"title": paper.get("title"), "authors": paper.get("authors")}, ensure_ascii=False)}
 分块分析：{json.dumps(analyses, ensure_ascii=False)}
 """
-        raw = self.llm.chat(
-            [Message(role="user", content=prompt)],
-            system_prompt="你是科研证据整理器，只输出合法 JSON，不得修改或猜测实验数字。",
-        )
-        return self._parse_json_object(raw)
+        try:
+            return self._request_analysis_json(
+                prompt,
+                "你是科研证据整理器，只输出合法 JSON，不得修改或猜测实验数字。",
+                max_completion_tokens=8192,
+            )
+        except Exception:
+            return self._merge_chunk_analyses_locally(analyses)
+
+    @classmethod
+    def _merge_chunk_analyses_locally(cls, analyses: list[Dict[str, Any]]) -> Dict[str, Any]:
+        def texts(key: str, limit: int) -> str:
+            values = []
+            for item in analyses:
+                value = str(item.get(key) or "").strip()
+                if value and value != "未报告" and value not in values:
+                    values.append(value)
+            merged = "\n".join(values) or "未报告"
+            return merged[:limit]
+
+        def list_values(key: str, limit: int) -> list[str]:
+            values = []
+            for item in analyses:
+                raw = item.get(key)
+                candidates = raw if isinstance(raw, list) else [raw]
+                for value in candidates:
+                    text = str(value or "").strip()
+                    if text and text != "未报告" and text not in values:
+                        values.append(text[:240])
+                    if len(values) >= limit:
+                        return values
+            return values or ["未报告"]
+
+        results = []
+        signatures = set()
+        for analysis in analyses:
+            for raw in analysis.get("results") or []:
+                if not isinstance(raw, dict):
+                    continue
+                item = dict(raw)
+                item["evidence_quote"] = str(item.get("evidence_quote") or "")[:160]
+                signature = (
+                    str(item.get("metric") or ""),
+                    str(item.get("value") or ""),
+                    str(item.get("evidence_location") or ""),
+                )
+                if signature in signatures:
+                    continue
+                signatures.add(signature)
+                results.append(item)
+                if len(results) >= 10:
+                    break
+            if len(results) >= 10:
+                break
+        return {
+            "one_liner": texts("one_liner", 120),
+            "overview_zh": texts("overview_zh", 500),
+            "abstract_zh": texts("abstract_zh", 500),
+            "innovations": list_values("innovations", 5),
+            "method": texts("method", 1000),
+            "data_setup": texts("data_setup", 800),
+            "baselines": list_values("baselines", 6),
+            "limitations": list_values("limitations", 5),
+            "reproducibility": texts("reproducibility", 600),
+            "results": results,
+            "merge_fallback": "deterministic_local",
+        }
+
+    def _request_analysis_json(
+        self,
+        prompt: str,
+        system_prompt: str,
+        attempts: int = 2,
+        max_completion_tokens: int = 4096,
+    ) -> Dict[str, Any]:
+        last_error: Optional[Exception] = None
+        for attempt in range(max(1, int(attempts or 1))):
+            try:
+                if callable(getattr(type(self.llm), "chat_json", None)):
+                    raw = self.llm.chat_json(
+                        [Message(role="user", content=prompt)],
+                        system_prompt=system_prompt,
+                        max_completion_tokens=max_completion_tokens,
+                    )
+                else:
+                    raw = self.llm.chat(
+                        [Message(role="user", content=prompt)],
+                        system_prompt=system_prompt,
+                    )
+                return self._parse_json_object(raw)
+            except Exception as exc:
+                last_error = exc
+                if attempt + 1 < attempts:
+                    prompt = "上一次输出不是合法 JSON。严格只输出 JSON 对象，不要 Markdown、解释或思考过程。\n\n" + prompt
+        raise RuntimeError("模型未返回可解析的论文分析 JSON") from last_error
+
+    @staticmethod
+    def _load_cached_json(path: Optional[Path]) -> Optional[Dict[str, Any]]:
+        if path is None or not path.is_file():
+            return None
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    def _load_retry_manifest(self, task: Dict[str, Any], expected_count: int) -> Optional[Dict[str, Any]]:
+        retry_of = str(task.get("retry_of") or "")
+        if not retry_of:
+            return None
+        with self._lock:
+            source = dict(self._tasks.get(retry_of) or {})
+        if not source or source.get("user_id") != task.get("user_id"):
+            return None
+        manifest = self._retry_manifest_from_task(source, expected_count)
+        if manifest is None:
+            return None
+        reused = dict(manifest)
+        reused["retry_of"] = retry_of
+        reused["reused_downloads"] = True
+        return reused
+
+    def _retry_manifest_from_task(self, source: Dict[str, Any], expected_count: int) -> Optional[Dict[str, Any]]:
+        path = Path(str(source.get("run_dir") or "")).expanduser().resolve() / "manifest.json"
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        papers = list(manifest.get("papers") or [])
+        if not manifest.get("complete") or len(papers) != expected_count:
+            return None
+        if not all(self._valid_pdf(Path(str(item.get("pdf_path") or "")).expanduser().resolve()) for item in papers):
+            return None
+        return dict(manifest)
 
     @staticmethod
     def _numeric_tokens(value: Any) -> list[str]:

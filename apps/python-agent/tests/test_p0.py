@@ -6214,9 +6214,32 @@ class P0BaselineTests(unittest.TestCase):
 
         params = agent._parse_tool_params("exec_command", "执行命令: echo hello")
         natural = agent._parse_tool_params("exec_command", "运行 echo hello_saber")
+        raw = agent._parse_tool_params(
+            "exec_command",
+            'python3 -c "print(sum([2, 7, 11, 15]))"',
+        )
 
         self.assertEqual(params["command"], "echo hello")
         self.assertEqual(natural["command"], "echo hello_saber")
+        self.assertEqual(raw["command"], 'python3 -c "print(sum([2, 7, 11, 15]))"')
+
+    def test_single_selected_exec_tool_accepts_a_raw_command_without_prefix(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._detect_tool = lambda _query, _tools: None
+        agent._execute_tool = MagicMock(return_value=("35", {"success": True}))
+        tools = {"exec_command": SimpleNamespace(name="exec_command")}
+
+        answer, tool_call = agent._run_fast_tool(
+            'python3 -c "print(sum([2, 7, 11, 15]))"',
+            tools,
+        )
+
+        self.assertEqual(answer, "35")
+        self.assertEqual(tool_call, {"success": True})
+        agent._execute_tool.assert_called_once_with(
+            "exec_command",
+            'python3 -c "print(sum([2, 7, 11, 15]))"',
+        )
 
     def test_context_assembler_renders_schema_slots_and_traces(self):
         task_mem = TaskMemBuffer()

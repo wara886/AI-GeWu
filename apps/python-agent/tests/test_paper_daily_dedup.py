@@ -55,6 +55,156 @@ def paper(track: str, index: int, path: Path) -> dict:
 
 
 class PaperDailyDedupTests(unittest.TestCase):
+    def test_analysis_json_retries_after_non_json_model_output(self):
+        class FlakyLLM:
+            def __init__(self):
+                self.calls = 0
+
+            def chat_json(self, messages, system_prompt="", max_completion_tokens=4096):
+                self.calls += 1
+                return "模型服务暂时不可用" if self.calls == 1 else '{"one_liner":"ok"}'
+
+        runner = object.__new__(PaperDailyDigestRunner)
+        runner.llm = FlakyLLM()
+
+        result = runner._request_analysis_json("paper", "strict json")
+
+        self.assertEqual(result["one_liner"], "ok")
+        self.assertEqual(runner.llm.calls, 2)
+
+    def test_chunk_merge_falls_back_to_bounded_deterministic_merge(self):
+        class InvalidLLM:
+            def chat_json(self, messages, system_prompt="", max_completion_tokens=4096):
+                return "not-json"
+
+        runner = object.__new__(PaperDailyDigestRunner)
+        runner.llm = InvalidLLM()
+        analyses = [
+            {
+                "one_liner": "结论 A", "overview_zh": "概述 A", "abstract_zh": "摘要 A",
+                "innovations": ["创新 A"], "method": "方法 A", "data_setup": "设置 A",
+                "baselines": ["基线 A"], "limitations": ["局限 A"], "reproducibility": "代码 A",
+                "results": [{"metric": "Accuracy", "value": "91%", "evidence_location": "p. 3", "evidence_quote": "x" * 300}],
+            },
+            {
+                "one_liner": "结论 B", "overview_zh": "概述 B", "abstract_zh": "摘要 B",
+                "innovations": ["创新 B"], "method": "方法 B", "data_setup": "设置 B",
+                "baselines": ["基线 B"], "limitations": ["局限 B"], "reproducibility": "代码 B",
+                "results": [{"metric": "Latency", "value": "12ms", "evidence_location": "p. 9", "evidence_quote": "evidence"}],
+            },
+        ]
+
+        merged = runner._merge_chunk_analyses({"title": "Paper"}, analyses)
+
+        self.assertEqual(merged["merge_fallback"], "deterministic_local")
+        self.assertEqual(len(merged["results"]), 2)
+        self.assertLessEqual(len(merged["results"][0]["evidence_quote"]), 160)
+        self.assertIn("创新 A", merged["innovations"])
+
+    def test_retry_reuses_the_failed_tasks_downloaded_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            skillhub.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(), skillhub=skillhub, app_root=str(APP_ROOT),
+                output_root=str(root / "papers"), enable_scheduler=False,
+            )
+            source_dir = runner._task_run_dir("alice", "2026-07-17", "failed")
+            papers = []
+            for track in ("non-imaging-optics", "ai-agent"):
+                for index in (1, 2):
+                    path = source_dir / track / f"{index}.pdf"
+                    write_pdf(path, f"-{track}-{index}".encode())
+                    papers.append(paper(track, index, path))
+            source_dir.mkdir(parents=True, exist_ok=True)
+            (source_dir / "manifest.json").write_text(
+                json.dumps({"complete": True, "papers": papers}), encoding="utf-8",
+            )
+            runner._tasks["failed"] = {
+                "task_id": "failed", "user_id": "alice", "date": "2026-07-17",
+                "papers_per_track": 2, "force_new": False, "status": "failed",
+                "run_dir": str(source_dir),
+            }
+            runner._executor.submit = MagicMock()
+
+            retried = runner.retry("failed", user_id="alice")
+            manifest = runner._load_retry_manifest(runner._tasks[retried["task_id"]], 4)
+
+            self.assertEqual(runner._tasks[retried["task_id"]]["retry_of"], "failed")
+            self.assertTrue(manifest["reused_downloads"])
+            self.assertEqual(len(manifest["papers"]), 4)
+            runner.shutdown()
+
+    def test_start_today_automatically_resumes_latest_valid_failed_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            skillhub.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(), skillhub=skillhub, app_root=str(APP_ROOT),
+                output_root=str(root / "papers"), enable_scheduler=False,
+            )
+            source_dir = runner._task_run_dir("alice", "2026-07-17", "failed")
+            papers = []
+            for track in ("non-imaging-optics", "ai-agent"):
+                for index in (1, 2):
+                    path = source_dir / track / f"{index}.pdf"
+                    write_pdf(path, f"-{track}-{index}".encode())
+                    papers.append(paper(track, index, path))
+            (source_dir / "manifest.json").write_text(
+                json.dumps({"complete": True, "papers": papers}), encoding="utf-8",
+            )
+            runner._tasks["failed"] = {
+                "task_id": "failed", "user_id": "alice", "date": "2026-07-17",
+                "papers_per_track": 2, "status": "failed", "created_at": "2026-07-17T09:00:00+08:00",
+                "run_dir": str(source_dir),
+            }
+            runner._executor.submit = MagicMock()
+
+            resumed = runner.start(user_id="alice", run_date="2026-07-17", per_track=2)
+
+            self.assertEqual(runner._tasks[resumed["task_id"]]["retry_of"], "failed")
+            runner.shutdown()
+
+    def test_retry_latest_skips_incomplete_cancelled_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            skillhub.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(), skillhub=skillhub, app_root=str(APP_ROOT),
+                output_root=str(root / "papers"), enable_scheduler=False,
+            )
+            source_dir = runner._task_run_dir("alice", "2026-07-17", "failed-valid")
+            papers = []
+            for track in ("non-imaging-optics", "ai-agent"):
+                for index in (1, 2):
+                    path = source_dir / track / f"{index}.pdf"
+                    write_pdf(path, f"-{track}-{index}".encode())
+                    papers.append(paper(track, index, path))
+            (source_dir / "manifest.json").write_text(
+                json.dumps({"complete": True, "papers": papers}), encoding="utf-8",
+            )
+            runner._tasks.update({
+                "failed-valid": {
+                    "task_id": "failed-valid", "user_id": "alice", "date": "2026-07-17",
+                    "papers_per_track": 2, "paper_count": 4, "status": "failed",
+                    "updated_at": "2026-07-17T23:00:00+08:00", "run_dir": str(source_dir),
+                },
+                "cancelled-empty": {
+                    "task_id": "cancelled-empty", "user_id": "alice", "date": "2026-07-18",
+                    "papers_per_track": 2, "paper_count": 4, "status": "cancelled",
+                    "updated_at": "2026-07-18T09:00:00+08:00", "run_dir": str(root / "empty"),
+                },
+            })
+            runner._executor.submit = MagicMock()
+
+            resumed = runner.retry_latest(user_id="alice")
+
+            self.assertEqual(runner._tasks[resumed["task_id"]]["retry_of"], "failed-valid")
+            runner.shutdown()
+
     def test_task_listing_is_user_isolated_and_recent_first(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
