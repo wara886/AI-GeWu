@@ -1141,8 +1141,24 @@ class UnifiedAgent:
         reason = str((diagnostics or {}).get("reason") or "no_relevant_content")
         return GraphCallResult(True, payload=f"知识库中未找到相关内容。检索状态：{reason}")
 
-    def rag_ingest(self, document: str, *, title: str = "Uploaded Document", source_path: str = "upload", owner_id: str = "shared") -> int:
-        return self.rag.ingest(document, title=title, source_path=source_path, owner_id=owner_id)
+    def rag_ingest(
+        self,
+        document: str,
+        *,
+        title: str = "Uploaded Document",
+        source_path: str = "upload",
+        owner_id: str = "shared",
+        visible: bool = True,
+        cancel_event=None,
+    ) -> int:
+        return self.rag.ingest(
+            document,
+            title=title,
+            source_path=source_path,
+            owner_id=owner_id,
+            visible=visible,
+            cancel_event=cancel_event,
+        )
 
     def rag_query(self, question: str) -> tuple:
         cancel_event = self._current_cancel_event()

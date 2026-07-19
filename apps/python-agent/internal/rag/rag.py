@@ -146,7 +146,27 @@ class Engine:
 
     # ── 入库 ────────────────────────────────────────────────────────────────
 
-    def ingest(self, doc: str, *, title: str = "Uploaded Document", source_path: str = "upload", owner_id: str = "shared") -> int:
+    @staticmethod
+    def document_id(doc: str, owner_id: str = "shared") -> str:
+        owner = str(owner_id or "shared")
+        content_hash = hashlib.sha256(doc.encode("utf-8")).hexdigest()[:16]
+        if owner == "shared":
+            return content_hash
+        owner_hash = hashlib.sha256(owner.encode("utf-8")).hexdigest()[:8]
+        return f"{owner_hash}_{content_hash}"
+
+    def ingest(
+        self,
+        doc: str,
+        *,
+        title: str = "Uploaded Document",
+        source_path: str = "upload",
+        owner_id: str = "shared",
+        visible: bool = True,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> int:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("文档入库已取消")
         parents = self.parent_splitter.split(doc)
         chunks: List[Chunk] = []
         parent_contents: List[str] = []
@@ -174,17 +194,21 @@ class Engine:
 
         contents = [c.content for c in chunks]
         should_embed = self._embedding_compatible_with_milvus(log_skip=True)
-        embeddings = [self._llm.embed(content) for content in contents] if should_embed else [[] for _ in contents]
+        embeddings = []
+        for content in contents:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("文档入库已取消")
+            embeddings.append(self._llm.embed(content) if should_embed else [])
 
         pg_ids: List[int] = []
         valid_contents: List[str] = []
         valid_embeddings: List[List[float]] = []
         owner = str(owner_id or "shared")
-        content_hash = hashlib.sha256(doc.encode("utf-8")).hexdigest()[:16]
-        owner_hash = hashlib.sha256(owner.encode("utf-8")).hexdigest()[:8]
-        doc_hash = content_hash if owner == "shared" else f"{owner_hash}_{content_hash}"
+        doc_hash = self.document_id(doc, owner)
         indexed_rows: List[dict] = []
         for i, chunk in enumerate(chunks):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("文档入库已取消")
             external_chunk_id = f"{doc_hash}_{i:06d}"
             pg_id = self.inf.save_rag_chunk(
                 doc_hash,
@@ -199,6 +223,7 @@ class Engine:
                 parent_chunk_idx=parent_ids[i],
                 metadata_json=json.dumps(chunk_metadata[i], ensure_ascii=False),
                 owner_id=owner,
+                visible=bool(visible),
             )
             if pg_id > 0:
                 pg_ids.append(pg_id)
@@ -229,6 +254,8 @@ class Engine:
             self.inf.insert_rag_chunks(pg_ids, valid_contents, valid_embeddings, metadata_rows=indexed_rows)
 
         for i, pg_id in enumerate(pg_ids):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("文档入库已取消")
             meta = indexed_rows[i]
             self.inf.index_rag_chunk(
                 pg_id,
@@ -253,8 +280,9 @@ class Engine:
         if not pg_ids:
             return 0
 
-        self._remember_upload_doc(doc_hash, owner_id=owner)
-        self.loaded = True
+        if visible:
+            self._remember_upload_doc(doc_hash, owner_id=owner)
+            self.loaded = True
         self.inf.publish_event("rag.ingest", json.dumps({
             "chunk_count": len(pg_ids),
             "parent_count": len(parents),

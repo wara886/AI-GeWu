@@ -732,6 +732,7 @@ class Infrastructure:
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS parent_chunk_idx INT",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS metadata JSONB",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS owner_id TEXT NOT NULL DEFAULT 'shared'",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS visible BOOLEAN NOT NULL DEFAULT TRUE",
             "CREATE INDEX IF NOT EXISTS rag_chunks_owner_idx ON rag_chunks (owner_id, id)",
             "CREATE UNIQUE INDEX IF NOT EXISTS rag_chunks_external_chunk_id_uidx ON rag_chunks (external_chunk_id)",
             "CREATE INDEX IF NOT EXISTS rag_chunks_source_created_idx ON rag_chunks (source_path, created_at DESC)",
@@ -1996,6 +1997,7 @@ class Infrastructure:
         parent_chunk_idx: Optional[int] = None,
         metadata_json: str = "{}",
         owner_id: str = "shared",
+        visible: bool = True,
     ) -> int:
         if not self._pg:
             return -1
@@ -2007,9 +2009,9 @@ class Infrastructure:
                                doc_hash, chunk_idx, content, embedding,
                                external_chunk_id, doc_id, title, source_path,
                                source_url, language, domain,
-                               parent_content, parent_chunk_idx, metadata, owner_id
+                               parent_content, parent_chunk_idx, metadata, owner_id, visible
                            )
-                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                            ON CONFLICT (external_chunk_id) DO UPDATE SET
                                doc_hash = EXCLUDED.doc_hash,
                                chunk_idx = EXCLUDED.chunk_idx,
@@ -2024,7 +2026,8 @@ class Infrastructure:
                                parent_content = EXCLUDED.parent_content,
                                parent_chunk_idx = EXCLUDED.parent_chunk_idx,
                                metadata = EXCLUDED.metadata,
-                               owner_id = EXCLUDED.owner_id
+                               owner_id = EXCLUDED.owner_id,
+                               visible = EXCLUDED.visible
                            RETURNING id""",
                         (
                             doc_hash,
@@ -2042,14 +2045,15 @@ class Infrastructure:
                             parent_chunk_idx,
                             metadata_json,
                             owner_id or "shared",
+                            bool(visible),
                         ),
                     )
                 else:
                     cur.execute(
                         """INSERT INTO rag_chunks
-                              (doc_hash, chunk_idx, content, embedding, parent_content, parent_chunk_idx, owner_id)
-                           VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-                        (doc_hash, chunk_idx, content, embedding_json, parent_content, parent_chunk_idx, owner_id or "shared"),
+                              (doc_hash, chunk_idx, content, embedding, parent_content, parent_chunk_idx, owner_id, visible)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                        (doc_hash, chunk_idx, content, embedding_json, parent_content, parent_chunk_idx, owner_id or "shared", bool(visible)),
                     )
                 row = cur.fetchone()
                 return row[0] if row else -1
@@ -2245,7 +2249,7 @@ class Infrastructure:
             return 0
         try:
             with self._pg.cursor() as cur:
-                cur.execute("SELECT COUNT(*) FROM rag_chunks")
+                cur.execute("SELECT COUNT(*) FROM rag_chunks WHERE visible = TRUE")
                 row = cur.fetchone()
                 return row[0] if row else 0
         except Exception as e:
@@ -2262,7 +2266,7 @@ class Infrastructure:
                     f"""SELECT id, content, external_chunk_id, doc_id, title,
                                source_path, source_url, language, domain,
                                chunk_idx, parent_content, parent_chunk_idx, metadata
-                        FROM rag_chunks WHERE id IN ({placeholders})""",
+                        FROM rag_chunks WHERE id IN ({placeholders}) AND visible = TRUE""",
                     tuple(ids),
                 )
                 rows = []
@@ -2312,6 +2316,7 @@ class Infrastructure:
                         """SELECT doc_id
                            FROM rag_chunks
                            WHERE source_path = 'upload'
+                             AND visible = TRUE
                              AND NULLIF(doc_id, '') IS NOT NULL
                            GROUP BY doc_id
                            ORDER BY MAX(created_at) DESC
@@ -2323,6 +2328,7 @@ class Infrastructure:
                         """SELECT doc_id
                            FROM rag_chunks
                            WHERE source_path = 'upload'
+                             AND visible = TRUE
                              AND owner_id = %s
                              AND NULLIF(doc_id, '') IS NOT NULL
                            GROUP BY doc_id
@@ -2360,6 +2366,7 @@ class Infrastructure:
                                chunk_idx, parent_content, parent_chunk_idx, metadata
                         FROM rag_chunks
                         WHERE doc_id IN ({placeholders})
+                          AND visible = TRUE
                           AND NULLIF(external_chunk_id, '') IS NOT NULL
                           {owner_clause}
                         ORDER BY created_at DESC, chunk_idx
@@ -2424,7 +2431,7 @@ class Infrastructure:
                            MIN(created_at) AS created_at,
                            MAX(created_at) AS updated_at
                        FROM rag_chunks
-                       WHERE source_path = 'upload' AND owner_id IN ('shared', %s)
+                       WHERE source_path = 'upload' AND visible = TRUE AND owner_id IN ('shared', %s)
                        GROUP BY COALESCE(NULLIF(doc_id, ''), doc_hash), doc_hash
                        ORDER BY MAX(created_at) DESC
                        LIMIT %s""",
@@ -2461,7 +2468,8 @@ class Infrastructure:
                            MIN(created_at) AS created_at,
                            MAX(created_at) AS updated_at
                        FROM rag_chunks
-                       WHERE NULLIF(COALESCE(NULLIF(doc_id, ''), doc_hash), '') IS NOT NULL
+                       WHERE visible = TRUE
+                         AND NULLIF(COALESCE(NULLIF(doc_id, ''), doc_hash), '') IS NOT NULL
                        GROUP BY COALESCE(NULLIF(doc_id, ''), doc_hash), doc_hash
                        ORDER BY MAX(created_at) DESC
                        LIMIT %s""",
@@ -2482,6 +2490,74 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  加载 RAG 文档列表失败: %s", e)
             return []
+
+    def has_published_rag_document(self, doc_id: str, owner_id: str) -> bool:
+        if not self._pg or not str(doc_id or "").strip():
+            return False
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT 1 FROM rag_chunks
+                       WHERE doc_id = %s AND owner_id = %s AND visible = TRUE
+                       LIMIT 1""",
+                    (str(doc_id), str(owner_id or "shared")),
+                )
+                return cur.fetchone() is not None
+        except Exception as e:
+            logger.warning("⚠️  已发布 RAG 文档检查失败: %s", e)
+            return False
+
+    def publish_staged_rag_document(self, doc_id: str, owner_id: str, expected_count: int) -> int:
+        if not self._pg or not str(doc_id or "").strip() or int(expected_count or 0) <= 0:
+            return 0
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """WITH candidates AS (
+                         SELECT id FROM rag_chunks
+                         WHERE doc_id = %s AND owner_id = %s AND visible = FALSE
+                       ), valid AS (
+                         SELECT COUNT(*) AS total FROM candidates HAVING COUNT(*) = %s
+                       ), published AS (
+                         UPDATE rag_chunks SET visible = TRUE
+                         WHERE id IN (SELECT id FROM candidates)
+                           AND EXISTS (SELECT 1 FROM valid)
+                         RETURNING id
+                       )
+                       SELECT COUNT(*) FROM published""",
+                    (str(doc_id), str(owner_id or "shared"), int(expected_count)),
+                )
+                row = cur.fetchone()
+                return int((row or [0])[0] or 0)
+        except Exception as e:
+            logger.warning("⚠️  staged RAG 文档发布失败: %s", e)
+            return 0
+
+    def discard_staged_rag_document(self, doc_id: str, owner_id: str) -> int:
+        if not self._pg or not str(doc_id or "").strip():
+            return 0
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT id FROM rag_chunks
+                       WHERE doc_id = %s AND owner_id = %s AND visible = FALSE""",
+                    (str(doc_id), str(owner_id or "shared")),
+                )
+                pg_ids = [int(row[0]) for row in cur.fetchall()]
+            if not pg_ids:
+                return 0
+            self.delete_rag_chunks_from_es(pg_ids)
+            self.delete_rag_chunks_from_milvus(pg_ids)
+            self.delete_rag_chunks_from_neo4j(pg_ids)
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM rag_chunks WHERE id = ANY(%s) AND visible = FALSE",
+                    (pg_ids,),
+                )
+                return int(cur.rowcount or 0)
+        except Exception as e:
+            logger.warning("⚠️  staged RAG 文档清理失败: %s", e)
+            return 0
 
     def delete_uploaded_document(self, doc_id: str) -> int:
         # Preserve the lightweight legacy path used by disconnected/test
@@ -3032,7 +3108,7 @@ class Infrastructure:
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
-                    "SELECT id FROM rag_chunks WHERE id = ANY(%s) AND owner_id IN ('shared', %s)",
+                    "SELECT id FROM rag_chunks WHERE id = ANY(%s) AND visible = TRUE AND owner_id IN ('shared', %s)",
                     (clean, str(owner_id or "shared")),
                 )
                 return {int(row[0]) for row in cur.fetchall()}
@@ -3082,6 +3158,7 @@ class Infrastructure:
                                   chunk_idx, parent_content, parent_chunk_idx, metadata
                            FROM rag_chunks
                            WHERE doc_id = %s AND chunk_idx BETWEEN %s AND %s
+                             AND visible = TRUE
                              AND NULLIF(external_chunk_id, '') IS NOT NULL
                            ORDER BY chunk_idx""",
                         (doc_id, chunk_idx - window, chunk_idx + window),
