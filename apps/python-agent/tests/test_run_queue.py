@@ -12,6 +12,7 @@ class FakeQueueStorage:
         self.enqueued = []
         self.jobs = []
         self.finished = []
+        self.heartbeats = []
         self.cancelled = []
         self.lock = threading.Lock()
 
@@ -31,21 +32,37 @@ class FakeQueueStorage:
                     return self.jobs.pop(index)
         return None
 
-    def finish_background_run(self, run_id, kind, status, error=""):
+    def finish_background_run(self, run_id, kind, status, error="", lease_owner=""):
         self.finished.append((run_id, kind, status, error))
+
+    def heartbeat_background_run(self, run_id, kind, lease_owner, lease_seconds):
+        self.heartbeats.append((run_id, kind, lease_owner, lease_seconds))
+        return True
 
 
 def test_queue_claims_and_finishes_a_job():
     storage = FakeQueueStorage()
-    queue = PostgresRunQueue(storage, kind="paper_daily", worker_count=1, lease_seconds=10)
+    queue = PostgresRunQueue(
+        storage,
+        kind="paper_daily",
+        worker_count=1,
+        lease_seconds=10,
+        heartbeat_interval_seconds=0.02,
+    )
     done = threading.Event()
     queue.enqueue("run-1", "alice", {"mailto": ""})
-    queue.start(lambda job: (done.set(), "completed")[1])
+    def handler(job):
+        time.sleep(0.08)
+        done.set()
+        return "completed"
+
+    queue.start(handler)
     assert done.wait(2)
     queue.shutdown()
 
     assert storage.enqueued[0][0] == "run-1"
     assert storage.finished == [("run-1", "paper_daily", "completed", "")]
+    assert storage.heartbeats
 
 
 def test_queue_cancel_delegates_owner_scope():
@@ -69,3 +86,33 @@ def test_paper_runner_submits_to_queue_when_enabled():
     runner._submit_task("run-1", "alice", "mailto@example.com")
 
     assert calls == [("run-1", "alice", {"mailto": "mailto@example.com"})]
+
+
+def test_stale_worker_cannot_finish_a_reclaimed_job():
+    storage = FakeQueueStorage()
+    queue = PostgresRunQueue(storage, kind="paper_daily")
+
+    # The queue passes the lease owner through to the persistence adapter;
+    # PostgreSQL uses it in the UPDATE predicate to reject stale workers.
+    seen = {}
+    original = storage.finish_background_run
+
+    def finish(run_id, kind, status, error="", lease_owner=""):
+        seen["lease_owner"] = lease_owner
+        return original(run_id, kind, status, error)
+
+    storage.finish_background_run = finish
+    storage.jobs.append({
+        "run_id": "run-stale",
+        "kind": "paper_daily",
+        "user_id": "alice",
+        "payload": {},
+        "lease_owner": "worker-a",
+    })
+    queue.start(lambda _job: "completed")
+    deadline = time.time() + 2
+    while not storage.finished and time.time() < deadline:
+        time.sleep(0.01)
+    queue.shutdown()
+
+    assert seen["lease_owner"] == "worker-a"

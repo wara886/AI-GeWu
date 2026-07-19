@@ -9,11 +9,25 @@ from typing import Any, Callable, Dict, Optional
 
 
 class PostgresRunQueue:
-    def __init__(self, infrastructure: Any, *, kind: str, worker_count: int = 1, lease_seconds: int = 60):
+    def __init__(
+        self,
+        infrastructure: Any,
+        *,
+        kind: str,
+        worker_count: int = 1,
+        lease_seconds: int = 60,
+        heartbeat_interval_seconds: Optional[float] = None,
+    ):
         self.infrastructure = infrastructure
         self.kind = kind
         self.worker_count = max(1, int(worker_count or 1))
         self.lease_seconds = max(10, int(lease_seconds or 60))
+        self.heartbeat_interval_seconds = max(
+            0.05,
+            float(heartbeat_interval_seconds)
+            if heartbeat_interval_seconds is not None
+            else min(20.0, self.lease_seconds / 3.0),
+        )
         self._stop = threading.Event()
         self._workers: list[threading.Thread] = []
         self._handler: Optional[Callable[[Dict[str, Any]], str]] = None
@@ -38,11 +52,50 @@ class PostgresRunQueue:
                 self._stop.wait(0.25)
                 continue
             run_id = str(job.get("run_id") or "")
+            lease_owner = str(job.get("lease_owner") or "")
+            heartbeat_stop = threading.Event()
+            heartbeat = threading.Thread(
+                target=self._heartbeat_loop,
+                args=(run_id, lease_owner, heartbeat_stop),
+                name=f"run-heartbeat-{self.kind}",
+                daemon=True,
+            )
+            heartbeat.start()
             try:
                 status = self._handler(job) if self._handler else "failed"
-                self.infrastructure.finish_background_run(run_id, self.kind, str(status or "completed"))
+                self.infrastructure.finish_background_run(
+                    run_id,
+                    self.kind,
+                    str(status or "completed"),
+                    lease_owner=lease_owner,
+                )
             except Exception as exc:
-                self.infrastructure.finish_background_run(run_id, self.kind, "failed", str(exc))
+                self.infrastructure.finish_background_run(
+                    run_id,
+                    self.kind,
+                    "failed",
+                    str(exc),
+                    lease_owner=lease_owner,
+                )
+            finally:
+                heartbeat_stop.set()
+                heartbeat.join(timeout=max(0.2, self.heartbeat_interval_seconds * 2))
+
+    def _heartbeat_loop(self, run_id: str, lease_owner: str, stop: threading.Event) -> None:
+        while not stop.wait(self.heartbeat_interval_seconds):
+            try:
+                renewed = self.infrastructure.heartbeat_background_run(
+                    run_id,
+                    self.kind,
+                    lease_owner,
+                    self.lease_seconds,
+                )
+                if not renewed:
+                    return
+            except Exception:
+                # The lease will expire and another worker may safely reclaim
+                # the task. Do not let a heartbeat failure kill the worker.
+                return
 
     def shutdown(self) -> None:
         self._stop.set()

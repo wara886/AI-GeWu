@@ -923,7 +923,14 @@ class Infrastructure:
         payload = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
         return {"run_id": row[0], "kind": row[1], "user_id": row[2], "payload": payload, "attempts": row[4], "lease_owner": owner}
 
-    def finish_background_run(self, run_id: str, kind: str, status: str, error: str = "") -> None:
+    def finish_background_run(
+        self,
+        run_id: str,
+        kind: str,
+        status: str,
+        error: str = "",
+        lease_owner: str = "",
+    ) -> None:
         if not self._pg:
             return
         normalized = status if status in {"completed", "failed", "cancelled", "interrupted"} else "completed"
@@ -931,9 +938,28 @@ class Infrastructure:
             cur.execute(
                 """UPDATE background_run_queue
                    SET status = %s, last_error = %s, lease_owner = '', lease_expires_at = NULL, updated_at = NOW()
-                   WHERE run_id = %s AND kind = %s""",
-                (normalized, str(error or ""), run_id, kind),
+                   WHERE run_id = %s AND kind = %s
+                     AND (%s = '' OR lease_owner = %s)""",
+                (normalized, str(error or ""), run_id, kind, lease_owner, lease_owner),
             )
+
+    def heartbeat_background_run(
+        self,
+        run_id: str,
+        kind: str,
+        lease_owner: str,
+        lease_seconds: int = 60,
+    ) -> bool:
+        if not self._pg:
+            return False
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """UPDATE background_run_queue
+                   SET lease_expires_at = NOW() + (%s * INTERVAL '1 second'), updated_at = NOW()
+                   WHERE run_id = %s AND kind = %s AND status = 'running' AND lease_owner = %s""",
+                (max(10, int(lease_seconds or 60)), run_id, kind, lease_owner),
+            )
+            return cur.rowcount > 0
 
     def cancel_background_run(self, run_id: str, user_id: str, kind: str) -> bool:
         if not self._pg:
