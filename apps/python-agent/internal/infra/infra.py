@@ -1461,6 +1461,43 @@ class Infrastructure:
                 (normalized, str(error or ""), run_id, kind, lease_owner, lease_owner),
             )
 
+    def get_background_run(self, run_id: str, user_id: str, kind: str) -> Optional[Dict[str, Any]]:
+        if not self._pg:
+            return None
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """SELECT run_id, kind, user_id, payload, status, attempts,
+                          lease_owner, lease_expires_at, last_error, created_at, updated_at
+                   FROM background_run_queue
+                   WHERE run_id = %s AND kind = %s AND user_id = %s""",
+                (str(run_id or ""), str(kind or ""), str(user_id or "default_user")),
+            )
+            row = cur.fetchone()
+        if not row:
+            return None
+        payload = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
+        return {
+            "run_id": str(row[0]), "kind": str(row[1]), "user_id": str(row[2]),
+            "payload": payload, "status": str(row[4]), "attempts": int(row[5] or 0),
+            "lease_owner": str(row[6] or ""),
+            "lease_expires_at": row[7].isoformat() if row[7] else None,
+            "last_error": str(row[8] or ""),
+            "created_at": row[9].isoformat() if row[9] else None,
+            "updated_at": row[10].isoformat() if row[10] else None,
+        }
+
+    def owns_background_run(self, run_id: str, kind: str, lease_owner: str) -> bool:
+        if not self._pg or not run_id or not lease_owner:
+            return False
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """SELECT 1 FROM background_run_queue
+                   WHERE run_id = %s AND kind = %s AND status = 'running'
+                     AND lease_owner = %s AND lease_expires_at >= NOW()""",
+                (run_id, kind, lease_owner),
+            )
+            return cur.fetchone() is not None
+
     def heartbeat_background_run(
         self,
         run_id: str,
@@ -1484,8 +1521,10 @@ class Infrastructure:
             return False
         with self._pg.cursor() as cur:
             cur.execute(
-                """UPDATE background_run_queue SET status = 'cancelled', updated_at = NOW()
-                   WHERE run_id = %s AND kind = %s AND user_id = %s AND status = 'queued'""",
+                """UPDATE background_run_queue
+                   SET status = 'cancelled', lease_owner = '', lease_expires_at = NULL, updated_at = NOW()
+                   WHERE run_id = %s AND kind = %s AND user_id = %s
+                     AND status IN ('queued', 'running')""",
                 (run_id, kind, user_id or "default_user"),
             )
             return cur.rowcount > 0
@@ -2507,17 +2546,35 @@ class Infrastructure:
             logger.warning("⚠️  已发布 RAG 文档检查失败: %s", e)
             return False
 
-    def publish_staged_rag_document(self, doc_id: str, owner_id: str, expected_count: int) -> int:
+    def publish_staged_rag_document(
+        self,
+        doc_id: str,
+        owner_id: str,
+        expected_count: int,
+        *,
+        run_id: str = "",
+        run_kind: str = "",
+        lease_owner: str = "",
+    ) -> int:
         if not self._pg or not str(doc_id or "").strip() or int(expected_count or 0) <= 0:
             return 0
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
-                    """WITH candidates AS (
+                    """WITH lease AS (
+                         SELECT run_id FROM background_run_queue
+                         WHERE %s = '' OR (
+                           run_id = %s AND kind = %s AND status = 'running'
+                           AND lease_owner = %s AND lease_expires_at >= NOW()
+                         )
+                         LIMIT 1
+                       ), candidates AS (
                          SELECT id FROM rag_chunks
                          WHERE doc_id = %s AND owner_id = %s AND visible = FALSE
                        ), valid AS (
-                         SELECT COUNT(*) AS total FROM candidates HAVING COUNT(*) = %s
+                         SELECT COUNT(*) AS total FROM candidates
+                         WHERE (%s = '' OR EXISTS (SELECT 1 FROM lease))
+                         HAVING COUNT(*) = %s
                        ), published AS (
                          UPDATE rag_chunks SET visible = TRUE
                          WHERE id IN (SELECT id FROM candidates)
@@ -2525,7 +2582,10 @@ class Infrastructure:
                          RETURNING id
                        )
                        SELECT COUNT(*) FROM published""",
-                    (str(doc_id), str(owner_id or "shared"), int(expected_count)),
+                    (
+                        str(run_id or ""), str(run_id or ""), str(run_kind or ""), str(lease_owner or ""),
+                        str(doc_id), str(owner_id or "shared"), str(run_id or ""), int(expected_count),
+                    ),
                 )
                 row = cur.fetchone()
                 return int((row or [0])[0] or 0)

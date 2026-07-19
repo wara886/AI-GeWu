@@ -38,6 +38,8 @@ from internal.sandbox import sandbox_status
 from internal.services import (
     ChatCommand,
     ChatService,
+    DOCUMENT_INGEST_KIND,
+    DocumentIngestService,
     ReadOnlyRecoveryService,
     RecoveryCheckpointNotFound,
     RecoveryLeaseActive,
@@ -777,6 +779,25 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     # and integrations that construct it without the HTTP application.
     agent.snapshot_repository = snapshot_repository
     agent.workspace_file_repository = workspace_repository
+    document_run_queue = None
+    document_ingest_service = None
+    if bool(getattr(cfg, "document_ingest_worker_enabled", False)):
+        if not workspace_repository.enabled:
+            raise RuntimeError("大文档后台入库要求先启用 AGI_FILE_WORKSPACE_ENABLED")
+        document_run_queue = PostgresRunQueue(
+            inf,
+            kind=DOCUMENT_INGEST_KIND,
+            worker_count=max(1, int(getattr(cfg, "document_ingest_workers", 1) or 1)),
+            lease_seconds=max(10, int(getattr(cfg, "document_ingest_lease_seconds", 30) or 30)),
+            heartbeat_interval_seconds=max(
+                0.25,
+                float(getattr(cfg, "document_ingest_heartbeat_interval_seconds", 1) or 1),
+            ),
+        )
+        document_ingest_service = DocumentIngestService(
+            agent, inf, workspace_repository, document_run_queue,
+        )
+        document_run_queue.start(document_ingest_service.run_queued)
     skillhub = agent.skillhub
     paper_run_queue = None
     if bool(getattr(cfg, "background_runs_enabled", False)):
@@ -793,6 +814,13 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     agent.paper_daily_runner = paper_daily_runner
     if paper_run_queue is not None:
         paper_run_queue.start(paper_daily_runner.run_queued)
+
+    @app.on_event("shutdown")
+    def shutdown_run_queues():
+        if paper_run_queue is not None:
+            paper_run_queue.shutdown()
+        if document_run_queue is not None:
+            document_run_queue.shutdown()
     multimodal_service = MultimodalService(
         agent.llm,
         output_root=Path(os.environ.get("AGI_MULTIMODAL_OUTPUT_ROOT") or Path(__file__).resolve().parents[2] / "data" / "multimodal"),
@@ -1141,6 +1169,28 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                     )
                 except Exception as exc:
                     logger.warning("工作区 staging 失败，继续使用同步上传路径: %s", exc)
+            if document_ingest_service is not None:
+                if not workspace_file:
+                    raise HTTPException(status_code=503, detail="原文件 staging 失败，无法安全启动后台入库")
+                if hasattr(inf, "record_usage_event"):
+                    inf.record_usage_event(
+                        user_id, "upload", units=len(content),
+                        metadata={"filename": filename, "background": True},
+                    )
+                queued = await asyncio.to_thread(
+                    document_ingest_service.submit, workspace_file["file_id"], user_id,
+                )
+                return JSONResponse(
+                    status_code=202,
+                    content={
+                        **queued,
+                        "success": True,
+                        "chunk_count": 0,
+                        "title": filename,
+                        "file_status": "staged",
+                        "message": "文档已进入后台入库队列",
+                    },
+                )
             text = extract_text_from_file(file, content)
             if not text.strip():
                 if workspace_file:
@@ -1252,6 +1302,42 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if not row:
             raise HTTPException(status_code=404, detail="工作区文件不存在")
         return {"success": True, "file": _workspace_file_public(row)}
+
+    @app.get("/api/document-ingest/tasks/{task_id}")
+    async def document_ingest_status(
+        task_id: str,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if document_ingest_service is None:
+            raise HTTPException(status_code=404, detail="大文档后台入库未启用")
+        owner = _user_id_from_auth(authorization, "default_user")
+        try:
+            result = await asyncio.to_thread(document_ingest_service.status, task_id, owner)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        run = result.get("run") or {}
+        return {
+            "success": True,
+            "task_id": task_id,
+            "status": result.get("status"),
+            "attempts": int(run.get("attempts") or 0),
+            "error": str(run.get("last_error") or ""),
+            "file": _workspace_file_public(result.get("file") or {}),
+        }
+
+    @app.post("/api/document-ingest/tasks/{task_id}/cancel")
+    async def document_ingest_cancel(
+        task_id: str,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if document_ingest_service is None:
+            raise HTTPException(status_code=404, detail="大文档后台入库未启用")
+        owner = _user_id_from_auth(authorization, "default_user")
+        try:
+            result = await asyncio.to_thread(document_ingest_service.cancel, task_id, owner)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"success": True, "task_id": task_id, "status": result.get("status")}
 
     @app.post("/api/multimodal/analyze")
     async def multimodal_analyze(
@@ -1649,6 +1735,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "graph_readonly_resume_enabled": bool(getattr(cfg, "graph_readonly_resume_enabled", False)),
             "run_lease_seconds": int(getattr(cfg, "run_lease_seconds", 30) or 30),
             "file_workspace_enabled": bool(getattr(cfg, "file_workspace_enabled", False)),
+            "document_ingest_worker_enabled": bool(getattr(cfg, "document_ingest_worker_enabled", False)),
             "rag_parallel_search_enabled": cfg.rag_parallel_search_enabled,
             "rag_upload_boost_enabled": cfg.rag_upload_boost_enabled,
             "rag_metadata_boost_enabled": cfg.rag_metadata_boost_enabled,

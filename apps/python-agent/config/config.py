@@ -225,6 +225,10 @@ class APIConfig:
         self.background_run_workers = 1
         self.file_workspace_enabled = False
         self.file_workspace_root = os.path.join(PROJECT_ROOT, "data", "workspace")
+        self.document_ingest_worker_enabled = False
+        self.document_ingest_workers = 1
+        self.document_ingest_lease_seconds = 30
+        self.document_ingest_heartbeat_interval_seconds = 1
 
         # Sandbox
         self.sandbox_backend = "local"
@@ -569,6 +573,17 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.background_run_workers = _env_int("AGI_BACKGROUND_RUN_WORKERS", c.background_run_workers)
     c.file_workspace_enabled = _env_bool("AGI_FILE_WORKSPACE_ENABLED", c.file_workspace_enabled)
     c.file_workspace_root = os.environ.get("AGI_FILE_WORKSPACE_ROOT", c.file_workspace_root)
+    c.document_ingest_worker_enabled = _env_bool(
+        "AGI_DOCUMENT_INGEST_WORKER_ENABLED", c.document_ingest_worker_enabled,
+    )
+    c.document_ingest_workers = _env_int("AGI_DOCUMENT_INGEST_WORKERS", c.document_ingest_workers)
+    c.document_ingest_lease_seconds = _env_int(
+        "AGI_DOCUMENT_INGEST_LEASE_SECONDS", c.document_ingest_lease_seconds,
+    )
+    c.document_ingest_heartbeat_interval_seconds = _env_int(
+        "AGI_DOCUMENT_INGEST_HEARTBEAT_INTERVAL_SECONDS",
+        c.document_ingest_heartbeat_interval_seconds,
+    )
     c.rag_rewrite_enabled = _env_bool("AGI_RAG_REWRITE_ENABLED", c.rag_rewrite_enabled)
     c.rag_rewrite_num_queries = _env_int("AGI_RAG_REWRITE_NUM_QUERIES", c.rag_rewrite_num_queries)
     c.rag_rewrite_timeout_ms = _env_int("AGI_RAG_REWRITE_TIMEOUT_MS", c.rag_rewrite_timeout_ms)

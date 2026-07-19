@@ -715,6 +715,9 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertIn('@app.get("/api/workspace/files")', handler)
         self.assertIn('"file_workspace_enabled": bool(', handler)
         self.assertIn("AGI_FILE_WORKSPACE_ENABLED=false", env_example)
+        self.assertIn("self.document_ingest_worker_enabled = False", config)
+        self.assertIn('@app.get("/api/document-ingest/tasks/{task_id}")', handler)
+        self.assertIn("AGI_DOCUMENT_INGEST_WORKER_ENABLED=false", env_example)
 
     def test_stop_button_cancels_the_active_stream_task(self):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
