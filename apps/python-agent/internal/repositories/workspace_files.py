@@ -1,0 +1,183 @@
+"""Durable, owner-scoped source files for resumable long-running tasks."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Protocol
+
+
+class WorkspaceFileRepository(Protocol):
+    def stage(
+        self,
+        content: bytes,
+        *,
+        owner_id: str,
+        filename: str,
+        content_type: str = "",
+        kind: str = "upload",
+    ) -> Dict[str, Any]:
+        ...
+
+    def mark(
+        self,
+        file_id: str,
+        *,
+        owner_id: str,
+        status: str,
+        document_id: str = "",
+        error: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        ...
+
+    def get(self, file_id: str, *, owner_id: str) -> Optional[Dict[str, Any]]:
+        ...
+
+    def list(self, *, owner_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        ...
+
+    def path_for(self, file_id: str, *, owner_id: str) -> Optional[Path]:
+        ...
+
+
+class InfrastructureWorkspaceFileRepository:
+    ALLOWED_STATUSES = {"staged", "indexing", "indexed", "failed", "deleted"}
+
+    def __init__(self, infrastructure: Any, *, root: Path, enabled: bool = False):
+        self.infrastructure = infrastructure
+        self.root = Path(root).expanduser().resolve()
+        self.enabled = bool(enabled)
+
+    def stage(
+        self,
+        content: bytes,
+        *,
+        owner_id: str,
+        filename: str,
+        content_type: str = "",
+        kind: str = "upload",
+    ) -> Dict[str, Any]:
+        if not self.enabled:
+            raise RuntimeError("文件工作区未启用")
+        if not isinstance(content, bytes) or not content:
+            raise ValueError("工作区文件内容不能为空")
+        owner = str(owner_id or "default_user")
+        safe_name = Path(str(filename or "upload.bin").replace("\\", "/")).name or "upload.bin"
+        safe_kind = str(kind or "upload").strip().lower()
+        if safe_kind not in {"upload", "artifact", "report"}:
+            raise ValueError("不支持的工作区文件类型")
+        digest = hashlib.sha256(content).hexdigest()
+        owner_hash = hashlib.sha256(owner.encode("utf-8")).hexdigest()[:16]
+        file_id = f"wf_{owner_hash}_{safe_kind}_{digest[:20]}"
+        owner_dir = self.root / owner_hash
+        self._ensure_owner_dir(owner_dir)
+        target = owner_dir / f"{file_id}.source"
+        if target.is_symlink():
+            raise RuntimeError("工作区目标不能是符号链接")
+        created = False
+        if not target.exists():
+            self._atomic_write(target, content)
+            created = True
+        relative_path = target.relative_to(self.root).as_posix()
+        record = {
+            "file_id": file_id,
+            "user_id": owner,
+            "kind": safe_kind,
+            "filename": safe_name,
+            "content_type": str(content_type or "application/octet-stream"),
+            "sha256": digest,
+            "size_bytes": len(content),
+            "storage_path": relative_path,
+            "status": "staged",
+            "document_id": "",
+            "error": "",
+            "metadata": {},
+        }
+        writer = getattr(self.infrastructure, "upsert_workspace_file", None)
+        if not callable(writer):
+            raise RuntimeError("文件工作区元数据存储不可用")
+        try:
+            saved = writer(record)
+        except Exception:
+            if created:
+                target.unlink(missing_ok=True)
+            raise
+        if not isinstance(saved, dict):
+            if created:
+                target.unlink(missing_ok=True)
+            raise RuntimeError("文件工作区元数据写入失败")
+        return saved
+
+    def mark(
+        self,
+        file_id: str,
+        *,
+        owner_id: str,
+        status: str,
+        document_id: str = "",
+        error: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        normalized = str(status or "").strip().lower()
+        if normalized not in self.ALLOWED_STATUSES:
+            raise ValueError(f"不支持的文件状态: {normalized}")
+        writer = getattr(self.infrastructure, "update_workspace_file", None)
+        if not self.enabled or not callable(writer):
+            return None
+        return writer(
+            str(file_id or ""),
+            str(owner_id or "default_user"),
+            normalized,
+            document_id=str(document_id or ""),
+            error=str(error or "")[:2000],
+            metadata=dict(metadata or {}),
+        )
+
+    def get(self, file_id: str, *, owner_id: str) -> Optional[Dict[str, Any]]:
+        reader = getattr(self.infrastructure, "get_workspace_file", None)
+        if not self.enabled or not callable(reader):
+            return None
+        return reader(str(file_id or ""), str(owner_id or "default_user"))
+
+    def list(self, *, owner_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        reader = getattr(self.infrastructure, "list_workspace_files", None)
+        if not self.enabled or not callable(reader):
+            return []
+        return list(reader(str(owner_id or "default_user"), limit=max(1, min(int(limit or 50), 200))) or [])
+
+    def path_for(self, file_id: str, *, owner_id: str) -> Optional[Path]:
+        row = self.get(file_id, owner_id=owner_id)
+        if not row:
+            return None
+        relative = Path(str(row.get("storage_path") or ""))
+        if relative.is_absolute():
+            return None
+        candidate = (self.root / relative).resolve()
+        if candidate == self.root or self.root not in candidate.parents or candidate.is_symlink():
+            return None
+        return candidate if candidate.is_file() else None
+
+    def _ensure_owner_dir(self, owner_dir: Path) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        if self.root.is_symlink():
+            raise RuntimeError("工作区根目录不能是符号链接")
+        owner_dir.mkdir(parents=True, exist_ok=True)
+        resolved = owner_dir.resolve()
+        if owner_dir.is_symlink() or self.root not in resolved.parents:
+            raise RuntimeError("工作区用户目录越界")
+
+    @staticmethod
+    def _atomic_write(target: Path, content: bytes) -> None:
+        descriptor, temporary = tempfile.mkstemp(prefix=".staging-", dir=str(target.parent))
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)

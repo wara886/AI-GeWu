@@ -702,6 +702,20 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertIn("/resume-readonly`)", html)
         self.assertIn("![404, 409].includes(resumeResponse.status)", html)
 
+    def test_file_workspace_is_additive_and_disabled_by_default(self):
+        with open(os.path.join(APP_ROOT, "config", "config.py"), encoding="utf-8") as handle:
+            config = handle.read()
+        with open(os.path.join(APP_ROOT, "internal", "handler", "handler.py"), encoding="utf-8") as handle:
+            handler = handle.read()
+        with open(os.path.join(APP_ROOT, ".env.example"), encoding="utf-8") as handle:
+            env_example = handle.read()
+
+        self.assertIn("self.file_workspace_enabled = False", config)
+        self.assertIn('AGI_FILE_WORKSPACE_ENABLED", c.file_workspace_enabled', config)
+        self.assertIn('@app.get("/api/workspace/files")', handler)
+        self.assertIn('"file_workspace_enabled": bool(', handler)
+        self.assertIn("AGI_FILE_WORKSPACE_ENABLED=false", env_example)
+
     def test_stop_button_cancels_the_active_stream_task(self):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()

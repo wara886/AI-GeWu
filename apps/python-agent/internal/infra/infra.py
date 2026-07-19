@@ -579,6 +579,23 @@ class Infrastructure:
                 created_at   TIMESTAMP DEFAULT NOW(),
                 updated_at   TIMESTAMP DEFAULT NOW()
             )""",
+            """CREATE TABLE IF NOT EXISTS workspace_files (
+                file_id       TEXT PRIMARY KEY,
+                user_id       TEXT NOT NULL,
+                kind          TEXT NOT NULL DEFAULT 'upload',
+                filename      TEXT NOT NULL,
+                content_type  TEXT NOT NULL DEFAULT 'application/octet-stream',
+                sha256        TEXT NOT NULL,
+                size_bytes    BIGINT NOT NULL,
+                storage_path  TEXT NOT NULL,
+                status        TEXT NOT NULL DEFAULT 'staged',
+                document_id   TEXT NOT NULL DEFAULT '',
+                error         TEXT NOT NULL DEFAULT '',
+                metadata      JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at    TIMESTAMP DEFAULT NOW(),
+                updated_at    TIMESTAMP DEFAULT NOW(),
+                UNIQUE (user_id, kind, sha256)
+            )""",
             """CREATE TABLE IF NOT EXISTS chat_history (
                 id         SERIAL PRIMARY KEY,
                 user_id    TEXT NOT NULL DEFAULT 'default_user',
@@ -699,6 +716,8 @@ class Infrastructure:
             "CREATE INDEX IF NOT EXISTS agent_runs_lease_idx ON agent_runs (status, lease_expires_at)",
             "CREATE INDEX IF NOT EXISTS agent_run_events_run_seq_idx ON agent_run_events (run_id, seq)",
             "CREATE INDEX IF NOT EXISTS background_run_queue_claim_idx ON background_run_queue (kind, status, created_at)",
+            "CREATE INDEX IF NOT EXISTS workspace_files_user_updated_idx ON workspace_files (user_id, updated_at DESC)",
+            "CREATE INDEX IF NOT EXISTS workspace_files_document_idx ON workspace_files (user_id, document_id)",
             "CREATE INDEX IF NOT EXISTS user_skills_user_idx ON user_skills (user_id, installed_at DESC)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_id_idx ON long_term_memory (user_id, id)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_category_idx ON long_term_memory (user_id, category, id)",
@@ -1232,6 +1251,147 @@ class Infrastructure:
         if isinstance(result, dict):
             return result
         return {"_pending": True, "status": str(row[0] or "running")}
+
+    @staticmethod
+    def _workspace_file_row(row) -> Dict[str, Any]:
+        metadata = row[11] if isinstance(row[11], dict) else json.loads(row[11] or "{}")
+        return {
+            "file_id": str(row[0] or ""),
+            "user_id": str(row[1] or ""),
+            "kind": str(row[2] or "upload"),
+            "filename": str(row[3] or ""),
+            "content_type": str(row[4] or "application/octet-stream"),
+            "sha256": str(row[5] or ""),
+            "size_bytes": int(row[6] or 0),
+            "storage_path": str(row[7] or ""),
+            "status": str(row[8] or "staged"),
+            "document_id": str(row[9] or ""),
+            "error": str(row[10] or ""),
+            "metadata": metadata if isinstance(metadata, dict) else {},
+            "created_at": row[12].isoformat() if row[12] else None,
+            "updated_at": row[13].isoformat() if row[13] else None,
+        }
+
+    def upsert_workspace_file(self, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not self._pg:
+            return None
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO workspace_files (
+                           file_id, user_id, kind, filename, content_type, sha256,
+                           size_bytes, storage_path, status, document_id, error, metadata
+                       ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (user_id, kind, sha256) DO UPDATE SET
+                         filename = EXCLUDED.filename,
+                         content_type = EXCLUDED.content_type,
+                         size_bytes = EXCLUDED.size_bytes,
+                         storage_path = EXCLUDED.storage_path,
+                         status = 'staged',
+                         document_id = '',
+                         error = '',
+                         metadata = EXCLUDED.metadata,
+                         updated_at = NOW()
+                       RETURNING file_id, user_id, kind, filename, content_type,
+                                 sha256, size_bytes, storage_path, status, document_id,
+                                 error, metadata, created_at, updated_at""",
+                    (
+                        str(record.get("file_id") or ""),
+                        str(record.get("user_id") or "default_user"),
+                        str(record.get("kind") or "upload"),
+                        str(record.get("filename") or "upload.bin"),
+                        str(record.get("content_type") or "application/octet-stream"),
+                        str(record.get("sha256") or ""),
+                        max(0, int(record.get("size_bytes") or 0)),
+                        str(record.get("storage_path") or ""),
+                        str(record.get("status") or "staged"),
+                        str(record.get("document_id") or ""),
+                        str(record.get("error") or ""),
+                        json.dumps(record.get("metadata") or {}, ensure_ascii=False),
+                    ),
+                )
+                row = cur.fetchone()
+                return self._workspace_file_row(row) if row else None
+        except Exception as e:
+            logger.warning("⚠️  工作区文件元数据写入失败: %s", e)
+            return None
+
+    def update_workspace_file(
+        self,
+        file_id: str,
+        owner_id: str,
+        status: str,
+        *,
+        document_id: str = "",
+        error: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        if not self._pg:
+            return None
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """UPDATE workspace_files
+                       SET status = %s,
+                           document_id = CASE WHEN %s <> '' THEN %s ELSE document_id END,
+                           error = %s,
+                           metadata = metadata || %s::jsonb,
+                           updated_at = NOW()
+                       WHERE file_id = %s AND user_id = %s
+                       RETURNING file_id, user_id, kind, filename, content_type,
+                                 sha256, size_bytes, storage_path, status, document_id,
+                                 error, metadata, created_at, updated_at""",
+                    (
+                        str(status or "staged"),
+                        str(document_id or ""),
+                        str(document_id or ""),
+                        str(error or "")[:2000],
+                        json.dumps(metadata or {}, ensure_ascii=False),
+                        str(file_id or ""),
+                        str(owner_id or "default_user"),
+                    ),
+                )
+                row = cur.fetchone()
+                return self._workspace_file_row(row) if row else None
+        except Exception as e:
+            logger.warning("⚠️  工作区文件状态更新失败: %s", e)
+            return None
+
+    def get_workspace_file(self, file_id: str, owner_id: str) -> Optional[Dict[str, Any]]:
+        if not self._pg:
+            return None
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT file_id, user_id, kind, filename, content_type,
+                              sha256, size_bytes, storage_path, status, document_id,
+                              error, metadata, created_at, updated_at
+                       FROM workspace_files WHERE file_id = %s AND user_id = %s""",
+                    (str(file_id or ""), str(owner_id or "default_user")),
+                )
+                row = cur.fetchone()
+                return self._workspace_file_row(row) if row else None
+        except Exception as e:
+            logger.warning("⚠️  工作区文件读取失败: %s", e)
+            return None
+
+    def list_workspace_files(self, owner_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        if not self._pg:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT file_id, user_id, kind, filename, content_type,
+                              sha256, size_bytes, storage_path, status, document_id,
+                              error, metadata, created_at, updated_at
+                       FROM workspace_files WHERE user_id = %s
+                       ORDER BY updated_at DESC LIMIT %s""",
+                    (str(owner_id or "default_user"), max(1, min(int(limit or 50), 200))),
+                )
+                return [self._workspace_file_row(row) for row in cur.fetchall()]
+        except Exception as e:
+            logger.warning("⚠️  工作区文件列表读取失败: %s", e)
+            return []
 
     def enqueue_background_run(self, run_id: str, kind: str, user_id: str, payload: Dict[str, Any]) -> None:
         if not self._pg:

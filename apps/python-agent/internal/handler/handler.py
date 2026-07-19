@@ -28,7 +28,10 @@ from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
 from internal.middleware import ContextDelegationMiddleware
-from internal.repositories import InfrastructureSnapshotRepository
+from internal.repositories import (
+    InfrastructureSnapshotRepository,
+    InfrastructureWorkspaceFileRepository,
+)
 from internal.runtime import PostgresRunQueue
 from internal.runtime import GraphCheckpointError
 from internal.sandbox import sandbox_status
@@ -326,6 +329,17 @@ def _chunk_text(text: str, size: int = 36) -> List[str]:
         return []
     step = max(1, int(size))
     return [text[i:i + step] for i in range(0, len(text), step)]
+
+
+def _workspace_file_public(item: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        key: item.get(key)
+        for key in (
+            "file_id", "kind", "filename", "content_type", "sha256",
+            "size_bytes", "status", "document_id", "error", "metadata",
+            "created_at", "updated_at",
+        )
+    }
 
 
 def _rag_results_payload(results: List[dict]) -> List[dict]:
@@ -754,9 +768,15 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise RuntimeError("生产安全门禁未通过：" + "；".join(security_errors))
     auth = AuthService(inf, secret=auth_secret or None)
     snapshot_repository = InfrastructureSnapshotRepository(inf)
+    workspace_repository = InfrastructureWorkspaceFileRepository(
+        inf,
+        root=Path(str(getattr(cfg, "file_workspace_root", "") or Path(__file__).resolve().parents[2] / "data" / "workspace")),
+        enabled=bool(getattr(cfg, "file_workspace_enabled", False)),
+    )
     # The Agent keeps the same Infrastructure fallback for direct unit tests
     # and integrations that construct it without the HTTP application.
     agent.snapshot_repository = snapshot_repository
+    agent.workspace_file_repository = workspace_repository
     skillhub = agent.skillhub
     paper_run_queue = None
     if bool(getattr(cfg, "background_runs_enabled", False)):
@@ -1095,6 +1115,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/upload")
     async def upload(file: UploadFile = File(...), authorization: Optional[str] = Header(default=None)):
+        workspace_file: Optional[Dict[str, Any]] = None
+        user_id = "default_user"
         try:
             user_id = _user_id_from_auth(authorization, "default_user")
             filename = str(file.filename or "Uploaded Document")
@@ -1108,9 +1130,32 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             daily_limit = max(1, int(getattr(cfg, "user_daily_upload_mb", 100))) * 1024 * 1024
             if int(daily.get("upload_bytes") or 0) + len(content) > daily_limit:
                 raise HTTPException(status_code=429, detail="今日上传容量配额已用完")
+            if workspace_repository.enabled:
+                try:
+                    workspace_file = await asyncio.to_thread(
+                        workspace_repository.stage,
+                        content,
+                        owner_id=user_id,
+                        filename=filename,
+                        content_type=str(file.content_type or "application/octet-stream"),
+                    )
+                except Exception as exc:
+                    logger.warning("工作区 staging 失败，继续使用同步上传路径: %s", exc)
             text = extract_text_from_file(file, content)
             if not text.strip():
-                return {"chunk_count": 0, "success": False, "message": "文件内容为空"}
+                if workspace_file:
+                    await asyncio.to_thread(
+                        workspace_repository.mark,
+                        workspace_file["file_id"], owner_id=user_id, status="failed", error="文件内容为空",
+                    )
+                result = {"chunk_count": 0, "success": False, "message": "文件内容为空"}
+                if workspace_file:
+                    result.update({"file_id": workspace_file["file_id"], "file_status": "failed"})
+                return result
+            if workspace_file:
+                await asyncio.to_thread(
+                    workspace_repository.mark, workspace_file["file_id"], owner_id=user_id, status="indexing",
+                )
             chunk_count = await asyncio.to_thread(
                 agent.rag_ingest,
                 text,
@@ -1119,26 +1164,56 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 owner_id=user_id,
             )
             if chunk_count <= 0:
-                return {
+                if workspace_file:
+                    await asyncio.to_thread(
+                        workspace_repository.mark,
+                        workspace_file["file_id"], owner_id=user_id, status="failed", error="知识库未写入任何 chunk",
+                    )
+                result = {
                     "chunk_count": 0,
                     "doc_id": "",
                     "title": filename,
                     "success": False,
                     "message": "上传未写入知识库，请确认 PostgreSQL/Elasticsearch 服务已启动",
                 }
+                if workspace_file:
+                    result.update({"file_id": workspace_file["file_id"], "file_status": "failed"})
+                return result
             docs = inf.list_uploaded_documents(limit=1, owner_id=user_id)
             latest_doc = docs[0] if docs else {}
             if hasattr(inf, "record_usage_event"):
                 inf.record_usage_event(user_id, "upload", units=len(content), metadata={"filename": filename, "chunks": chunk_count})
-            return {
+            if workspace_file:
+                await asyncio.to_thread(
+                    workspace_repository.mark,
+                    workspace_file["file_id"],
+                    owner_id=user_id,
+                    status="indexed",
+                    document_id=str(latest_doc.get("doc_id") or ""),
+                    metadata={"chunk_count": int(chunk_count)},
+                )
+            result = {
                 "chunk_count": chunk_count,
                 "doc_id": latest_doc.get("doc_id", ""),
                 "title": filename,
                 "success": True,
             }
-        except HTTPException:
+            if workspace_file:
+                result.update({"file_id": workspace_file["file_id"], "file_status": "indexed"})
+            return result
+        except HTTPException as exc:
+            if workspace_file:
+                await asyncio.to_thread(
+                    workspace_repository.mark,
+                    workspace_file["file_id"], owner_id=user_id, status="failed", error=str(exc.detail),
+                )
             raise
         except Exception as e:
+            if workspace_file:
+                await asyncio.to_thread(
+                    workspace_repository.mark,
+                    workspace_file["file_id"], owner_id=user_id, status="failed", error=str(e),
+                )
             logger.error("上传接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
@@ -1153,6 +1228,30 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         except Exception as e:
             logger.error("文档列表接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
+
+    @app.get("/api/workspace/files")
+    async def workspace_files(
+        limit: int = 50,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if not workspace_repository.enabled:
+            raise HTTPException(status_code=404, detail="文件工作区未启用")
+        owner = _user_id_from_auth(authorization, "default_user")
+        rows = await asyncio.to_thread(workspace_repository.list, owner_id=owner, limit=limit)
+        return {"success": True, "files": [_workspace_file_public(row) for row in rows]}
+
+    @app.get("/api/workspace/files/{file_id}")
+    async def workspace_file_detail(
+        file_id: str,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if not workspace_repository.enabled:
+            raise HTTPException(status_code=404, detail="文件工作区未启用")
+        owner = _user_id_from_auth(authorization, "default_user")
+        row = await asyncio.to_thread(workspace_repository.get, file_id, owner_id=owner)
+        if not row:
+            raise HTTPException(status_code=404, detail="工作区文件不存在")
+        return {"success": True, "file": _workspace_file_public(row)}
 
     @app.post("/api/multimodal/analyze")
     async def multimodal_analyze(
@@ -1549,6 +1648,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "rag_generation_timeout_ms": cfg.rag_generation_timeout_ms,
             "graph_readonly_resume_enabled": bool(getattr(cfg, "graph_readonly_resume_enabled", False)),
             "run_lease_seconds": int(getattr(cfg, "run_lease_seconds", 30) or 30),
+            "file_workspace_enabled": bool(getattr(cfg, "file_workspace_enabled", False)),
             "rag_parallel_search_enabled": cfg.rag_parallel_search_enabled,
             "rag_upload_boost_enabled": cfg.rag_upload_boost_enabled,
             "rag_metadata_boost_enabled": cfg.rag_metadata_boost_enabled,

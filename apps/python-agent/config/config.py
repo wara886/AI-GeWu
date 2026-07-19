@@ -223,6 +223,8 @@ class APIConfig:
         self.run_heartbeat_interval_seconds = 5
         self.background_runs_enabled = False
         self.background_run_workers = 1
+        self.file_workspace_enabled = False
+        self.file_workspace_root = os.path.join(PROJECT_ROOT, "data", "workspace")
 
         # Sandbox
         self.sandbox_backend = "local"
@@ -565,6 +567,8 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     )
     c.background_runs_enabled = _env_bool("AGI_BACKGROUND_RUNS_ENABLED", c.background_runs_enabled)
     c.background_run_workers = _env_int("AGI_BACKGROUND_RUN_WORKERS", c.background_run_workers)
+    c.file_workspace_enabled = _env_bool("AGI_FILE_WORKSPACE_ENABLED", c.file_workspace_enabled)
+    c.file_workspace_root = os.environ.get("AGI_FILE_WORKSPACE_ROOT", c.file_workspace_root)
     c.rag_rewrite_enabled = _env_bool("AGI_RAG_REWRITE_ENABLED", c.rag_rewrite_enabled)
     c.rag_rewrite_num_queries = _env_int("AGI_RAG_REWRITE_NUM_QUERIES", c.rag_rewrite_num_queries)
     c.rag_rewrite_timeout_ms = _env_int("AGI_RAG_REWRITE_TIMEOUT_MS", c.rag_rewrite_timeout_ms)
