@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "chat_request_defaults": {
+    "message": "contract-query",
+    "use_rag": false,
+    "use_web": false,
+    "selected_tools": null,
+    "explicit": false,
+    "user_id": "default_user",
+    "intent_override": "",
+    "intent_override_note": "",
+    "multimodal_context": []
+  },
+  "response_keys": [
+    "answer",
+    "conversation_compressed",
+    "conversation_summary",
+    "extracted_info",
+    "intent_result",
+    "interrupted",
+    "long_term_count",
+    "mode",
+    "preferences",
+    "query",
+    "rag_diagnostics",
+    "search_results",
+    "short_term_count",
+    "skill_traces",
+    "steps",
+    "success",
+    "task",
+    "tool_call",
+    "usage"
+  ],
+  "step_keys": ["content", "params", "tool", "type"],
+  "supported_modes": [
+    "chat",
+    "clarify",
+    "hybrid",
+    "learning_plan",
+    "rag",
+    "react",
+    "skill",
+    "subagents",
+    "tool",
+    "web"
+  ],
+  "compat_event_sequences": {
+    "chat": ["route", "token", "done"],
+    "clarify": ["route", "token", "done"],
+    "rag": ["route", "rag_result", "rag_diagnostics", "token", "done"],
+    "skill": ["route", "tool_call", "token", "done"],
+    "tool": ["route", "tool_call", "token", "done"],
+    "web": ["route", "tool_call", "rag_result", "token", "done"]
+  },
+  "runtime_event_sequence": [
+    "graph_ready",
+    "node_start",
+    "step",
+    "node_done",
+    "replan"
+  ],
+  "stage_sequences": {
+    "chat": ["route", "generate"],
+    "rag": ["route", "retrieve", "compose", "generate"],
+    "tool": ["route", "tool", "compose"]
+  },
+  "required_stream_events": [
+    "start",
+    "stage",
+    "route",
+    "token",
+    "delta",
+    "final",
+    "done"
+  ]
+}
