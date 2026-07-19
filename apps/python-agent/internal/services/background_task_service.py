@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import uuid
 from typing import Any, Dict, Optional
 
+from internal.sandbox import exec_command_sandbox
+
 RESEARCH_REPORT_KIND = "research_report"
+SANDBOX_TASK_KIND = "sandbox_exec"
 
 
 class BackgroundTaskService:
@@ -132,3 +136,75 @@ class ResearchReportService(BackgroundTaskService):
         sections.extend(["", "## 说明", "", "本报告由 Research / Writer / Review Agent 协作生成，结论仍应结合原始证据复核。", ""])
         return "\n".join(sections)
 
+
+class SandboxTaskService(BackgroundTaskService):
+    def __init__(self, cfg: Any, infrastructure: Any, workspace: Any, run_queue: Any):
+        super().__init__(infrastructure, run_queue, kind=SANDBOX_TASK_KIND)
+        self.cfg = cfg
+        self.workspace = workspace
+
+    def submit(self, command: str, owner_id: str, *, confirm: bool = False, timeout_s: int = 30) -> Dict[str, Any]:
+        cleaned = str(command or "").strip()
+        if not cleaned:
+            raise ValueError("命令不能为空")
+        owner = str(owner_id or "default_user")
+        run_id = f"sandbox_{uuid.uuid4().hex}"
+        payload = {
+            "command": cleaned,
+            "confirm": bool(confirm),
+            "timeout_s": max(1, min(int(timeout_s or 30), 300)),
+        }
+        self.run_queue.enqueue(run_id, owner, payload)
+        self._event(run_id, "queued", {"stage": "queued", "progress": 0, "message": "沙箱任务已排队"})
+        return {"task_id": run_id, "kind": self.kind, "status": "queued", "accepted": True}
+
+    def run_queued(self, job: Dict[str, Any]) -> str:
+        run_id = str(job.get("run_id") or "")
+        owner = str(job.get("user_id") or "default_user")
+        lease_owner = str(job.get("lease_owner") or "")
+        cancel_event = job.get("lease_lost_event") or threading.Event()
+        payload = dict(job.get("payload") or {})
+        if not self._owns(run_id, lease_owner):
+            return "interrupted"
+        self._event(run_id, "stage", {
+            "stage": "sandbox", "progress": 15, "message": "正在受限沙箱中执行命令",
+        }, lease_owner)
+        result = exec_command_sandbox(payload, self.cfg, cancel_event=cancel_event, max_timeout_s=300)
+        if cancel_event.is_set() or not self._owns(run_id, lease_owner):
+            return "interrupted"
+        result_payload = {
+            "command": result.command,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "exit_code": result.exit_code,
+            "duration_ms": result.duration_ms,
+            "killed": result.killed,
+            "backend": result.backend,
+            "validation": {"level": result.validation.level, "reason": result.validation.reason},
+        }
+        artifact = self.workspace.stage_for_run(
+            json.dumps(result_payload, ensure_ascii=False, indent=2).encode("utf-8"),
+            owner_id=owner,
+            filename=f"沙箱执行_{run_id[-8:]}.json",
+            content_type="application/json",
+            kind="artifact",
+            run_id=run_id,
+            run_kind=self.kind,
+            lease_owner=lease_owner,
+            metadata={"command": result.command, "exit_code": result.exit_code, "backend": result.backend},
+        )
+        if not artifact:
+            return "interrupted"
+        result_payload.update({"artifact_id": artifact.get("file_id"), "artifact_name": artifact.get("filename")})
+        if not self.infrastructure.set_background_run_result(
+            run_id, self.kind, result_payload, lease_owner=lease_owner,
+        ):
+            return "interrupted"
+        status = "completed" if result.exit_code == 0 else "failed"
+        self._event(run_id, status, {
+            "stage": status,
+            "progress": 100,
+            "message": "沙箱执行完成" if status == "completed" else "沙箱执行失败",
+            "artifact_id": artifact.get("file_id"),
+        }, lease_owner)
+        return status

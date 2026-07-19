@@ -44,7 +44,9 @@ from internal.services import (
     RecoveryCheckpointNotFound,
     RecoveryLeaseActive,
     RESEARCH_REPORT_KIND,
+    SANDBOX_TASK_KIND,
     ResearchReportService,
+    SandboxTaskService,
 )
 from internal.skills import PaperDailyDigestRunner
 from internal.tools.tools import ToolError, ToolResult
@@ -243,6 +245,12 @@ class DocumentIngestRequest(BaseModel):
 
 class ResearchTaskRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=12000)
+
+
+class SandboxTaskRequest(BaseModel):
+    command: str = Field(..., min_length=1, max_length=500)
+    confirm: bool = False
+    timeout_s: int = Field(default=60, ge=1, le=300)
 
 
 class DocumentMetadataUpdateRequest(BaseModel):
@@ -819,6 +827,21 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             agent, inf, workspace_repository, research_run_queue,
         )
         research_run_queue.start(research_report_service.run_queued)
+    sandbox_run_queue = None
+    sandbox_task_service = None
+    if bool(getattr(cfg, "sandbox_task_worker_enabled", False)):
+        if not workspace_repository.enabled:
+            raise RuntimeError("长耗时沙箱后台化要求先启用 AGI_FILE_WORKSPACE_ENABLED")
+        sandbox_run_queue = PostgresRunQueue(
+            inf,
+            kind=SANDBOX_TASK_KIND,
+            worker_count=max(1, int(getattr(cfg, "sandbox_task_workers", 1) or 1)),
+            lease_seconds=max(10, int(getattr(cfg, "sandbox_task_lease_seconds", 30) or 30)),
+        )
+        sandbox_task_service = SandboxTaskService(
+            cfg, inf, workspace_repository, sandbox_run_queue,
+        )
+        sandbox_run_queue.start(sandbox_task_service.run_queued)
     skillhub = agent.skillhub
     paper_run_queue = None
     if bool(getattr(cfg, "background_runs_enabled", False)):
@@ -844,6 +867,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             document_run_queue.shutdown()
         if research_run_queue is not None:
             research_run_queue.shutdown()
+        if sandbox_run_queue is not None:
+            sandbox_run_queue.shutdown()
     multimodal_service = MultimodalService(
         agent.llm,
         output_root=Path(os.environ.get("AGI_MULTIMODAL_OUTPUT_ROOT") or Path(__file__).resolve().parents[2] / "data" / "multimodal"),
@@ -1361,6 +1386,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return {
             DOCUMENT_INGEST_KIND: document_ingest_service,
             RESEARCH_REPORT_KIND: research_report_service,
+            SANDBOX_TASK_KIND: sandbox_task_service,
         }.get(str(kind or ""))
 
     @app.post("/api/research/tasks", status_code=202)
@@ -1373,6 +1399,22 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         owner = _user_id_from_auth(authorization, "default_user")
         _check_token_quota(owner)
         return await asyncio.to_thread(research_report_service.submit, req.query, owner)
+
+    @app.post("/api/sandbox/tasks", status_code=202)
+    async def sandbox_task_submit(
+        req: SandboxTaskRequest,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if sandbox_task_service is None:
+            raise HTTPException(status_code=404, detail="长耗时沙箱后台任务未启用")
+        owner = _user_id_from_auth(authorization, "default_user")
+        return await asyncio.to_thread(
+            sandbox_task_service.submit,
+            req.command,
+            owner,
+            confirm=req.confirm,
+            timeout_s=req.timeout_s,
+        )
 
     @app.get("/api/background/tasks")
     async def background_tasks(

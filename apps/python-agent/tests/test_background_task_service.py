@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import threading
+import time
 from contextlib import nullcontext
 from types import SimpleNamespace
 
-from internal.services import ResearchReportService
+from internal.services import ResearchReportService, SandboxTaskService
+from internal.sandbox import exec_command_sandbox
 
 
 class FakeQueue:
@@ -132,3 +134,40 @@ def test_background_task_status_is_owner_scoped():
     else:
         raise AssertionError("cross-owner task access must fail")
 
+
+def test_sandbox_task_persists_structured_result_with_mock_backend():
+    infrastructure = FakeInfrastructure("sandbox_exec")
+    workspace = FakeWorkspace(infrastructure)
+    cfg = SimpleNamespace(
+        sandbox_backend="mock", sandbox_timeout_s=10, sandbox_max_output=4000,
+        sandbox_memory_mb=128, sandbox_cpu_percent=50, sandbox_max_pids=64,
+        sandbox_network_disabled=True, sandbox_read_only_rootfs=True,
+    )
+    service = SandboxTaskService(cfg, infrastructure, workspace, FakeQueue())
+    status = service.run_queued({
+        "run_id": "sandbox-1", "user_id": "alice", "lease_owner": "lease-1",
+        "payload": {"command": "python -V", "timeout_s": 60},
+        "lease_lost_event": threading.Event(),
+    })
+    assert status == "completed"
+    assert len(workspace.published) == 1
+    assert infrastructure.results[0][2]["backend"] == "mock"
+
+
+def test_local_sandbox_process_stops_when_cancelled():
+    cancel = threading.Event()
+    timer = threading.Timer(0.15, cancel.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        result = exec_command_sandbox(
+            {"command": "python -c \"__import__('time').sleep(5)\"", "timeout_s": 5},
+            SimpleNamespace(sandbox_backend="local", sandbox_timeout_s=5, sandbox_max_output=1000),
+            cancel_event=cancel,
+            max_timeout_s=10,
+        )
+    finally:
+        timer.cancel()
+    assert result.killed is True
+    assert result.exit_code == -9
+    assert time.monotonic() - started < 2
