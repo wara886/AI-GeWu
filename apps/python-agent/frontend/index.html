@@ -4700,6 +4700,8 @@ function streamEventTypeLabel(type) {
     graph_ready: '图谱',
     node_start: '开始',
     node_done: '完成',
+    node_failed: '失败',
+    graph_layer_done: '阶段',
     step: '步骤',
     replan: '调整',
     memory: '记忆',
@@ -4776,6 +4778,8 @@ async function recoverStreamTask(taskId, handleEvent, signal) {
           handleEvent('stage', { stage: data.phase || 'compose', message: '任务仍在继续执行…' });
         } else if (item.event === 'complete') {
           handleEvent('stage', { stage: 'answer', message: '任务已完成，正在恢复结果…' });
+        } else if (['graph_ready', 'node_start', 'node_done', 'node_failed', 'graph_layer_done', 'replan'].includes(item.event)) {
+          handleEvent(item.event, data);
         }
       }
     }
@@ -4886,6 +4890,19 @@ async function streamChat(body, typingRow, signal) {
       };
       pushStreamEvent(event, labels[event] || event, payload);
       renderStreamingState('处理中…');
+    } else if (['graph_ready', 'node_start', 'node_done', 'node_failed', 'graph_layer_done', 'replan'].includes(event)) {
+      if (dotsEl) dotsEl.style.display = 'none';
+      const executor = payload.executor || payload.tool || payload.id || '';
+      const labels = {
+        graph_ready: '已恢复任务执行图',
+        node_start: executor ? `开始执行 ${executor}` : '开始执行节点',
+        node_done: executor ? `${executor} 执行完成` : '节点执行完成',
+        node_failed: executor ? `${executor} 执行失败` : '节点执行失败',
+        graph_layer_done: '当前执行阶段已完成',
+        replan: '已调整后续执行计划',
+      };
+      pushStreamEvent(event, labels[event], payload);
+      renderStreamingState(labels[event]);
     } else if (event === 'sources') {
       if (dotsEl) dotsEl.style.display = 'none';
       streamedSources = buildRagSourcesHtml(payload.search_results || [], payload.summary || '', streamedDiagnostics);
@@ -4986,6 +5003,21 @@ function streamProcessEvent(type, label, payload = {}) {
   }
   if (eventType === 'step') {
     return { stepType: 'thought', title: label, detail: '', badge: '步骤', badgeClass: 'badge-react' };
+  }
+  if (eventType === 'graph_ready' || eventType === 'replan') {
+    return { stepType: 'thought', title: label, detail: '', badge: '思考', badgeClass: 'badge-react' };
+  }
+  if (eventType === 'node_start') {
+    return { stepType: 'action', title: label, detail: '', badge: '动作', badgeClass: 'badge-tool' };
+  }
+  if (eventType === 'node_done' || eventType === 'graph_layer_done' || eventType === 'node_failed') {
+    return {
+      stepType: 'observation',
+      title: label,
+      detail: '',
+      badge: eventType === 'node_failed' ? '失败' : '观察',
+      badgeClass: eventType === 'node_failed' ? 'badge-rag-partial' : 'badge-react',
+    };
   }
   return {
     stepType: 'thought',

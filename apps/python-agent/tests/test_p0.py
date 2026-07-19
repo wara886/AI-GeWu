@@ -3661,8 +3661,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('@app.post("/api/tasks/{task_id}/resume-readonly")', source)
         self.assertIn("graph_readonly_resume_enabled", source)
         self.assertIn("只读图恢复试点未启用", source)
-        self.assertIn("execution.completed and not execution.interrupted and not failed", source)
-        self.assertIn('elif failed or not execution.completed:', source)
+        self.assertIn("recovery_service.resume", source)
+        self.assertIn("RecoveryCheckpointNotFound", source)
         self.assertIn('@app.post("/api/snapshots/{task_id}/resume")', source)
         self.assertFalse(APIConfig().graph_readonly_resume_enabled)
 

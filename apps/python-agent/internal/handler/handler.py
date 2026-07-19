@@ -32,7 +32,12 @@ from internal.repositories import InfrastructureSnapshotRepository
 from internal.runtime import PostgresRunQueue
 from internal.runtime import GraphCheckpointError
 from internal.sandbox import sandbox_status
-from internal.services import ChatCommand, ChatService
+from internal.services import (
+    ChatCommand,
+    ChatService,
+    ReadOnlyRecoveryService,
+    RecoveryCheckpointNotFound,
+)
 from internal.skills import PaperDailyDigestRunner
 from internal.tools.tools import ToolError, ToolResult
 
@@ -869,6 +874,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             )
         ],
     )
+    recovery_service = ReadOnlyRecoveryService(agent, agent.run_repository)
 
     def _chat_service_v2_enabled() -> bool:
         return str(os.environ.get("AGI_CHAT_SERVICE_V2", "")).strip().lower() in {"1", "true", "yes", "on"}
@@ -1945,28 +1951,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if not bool(getattr(cfg, "graph_readonly_resume_enabled", False)):
             raise HTTPException(status_code=404, detail="只读图恢复试点未启用")
         owner = _user_id_from_auth(authorization, user_id)
-        checkpoint = await asyncio.to_thread(agent.run_repository.get_checkpoint, task_id, owner)
-        if not checkpoint:
-            raise HTTPException(status_code=404, detail="只读图 checkpoint 不存在")
         try:
-            execution = await asyncio.to_thread(agent.resume_read_only_checkpoint, checkpoint, owner)
+            return await asyncio.to_thread(recovery_service.resume, task_id, owner)
+        except RecoveryCheckpointNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
         except GraphCheckpointError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
-        failed = bool(execution.errors)
-        if execution.interrupted:
-            status = "cancelled"
-        elif failed or not execution.completed:
-            status = "failed"
-        else:
-            status = "completed"
-        return {
-            "success": bool(execution.completed and not execution.interrupted and not failed),
-            "task_id": task_id,
-            "status": status,
-            "observations": execution.observations,
-            "errors": execution.errors,
-            "graph": execution.graph,
-        }
 
     @app.post("/api/snapshots/{task_id}/resume")
     async def snapshot_resume(task_id: str, req: ResumeRequest, authorization: Optional[str] = Header(default=None)):

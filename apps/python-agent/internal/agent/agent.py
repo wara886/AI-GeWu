@@ -563,7 +563,14 @@ class UnifiedAgent:
             resp.task["resume_query"] = resp.query
         return resp
 
-    def resume_read_only_checkpoint(self, checkpoint: Dict[str, Any], user_id: str):
+    def resume_read_only_checkpoint(
+        self,
+        checkpoint: Dict[str, Any],
+        user_id: str,
+        *,
+        on_event=None,
+        on_checkpoint=None,
+    ):
         target_user = self._normalize_user_id(user_id)
         with self.request_lock(target_user):
             self._activate_light_request_context(target_user)
@@ -573,7 +580,11 @@ class UnifiedAgent:
                     prepare_context=lambda: self._activate_light_request_context(target_user),
                     executor_overrides={"rag_search": self._rag_tool_retrieve_only},
                 )
-                return recovery.execute(checkpoint)
+                return recovery.execute(
+                    checkpoint,
+                    on_event=on_event,
+                    on_snapshot=on_checkpoint,
+                )
             finally:
                 self._release_request_runtime()
 

@@ -30,6 +30,13 @@ class FakeInfrastructure:
     def get_run_result(self, run_id, owner_id):
         return {"task_id": run_id, "owner_id": owner_id, "answer": "restored"}
 
+    def last_run_event_seq(self, run_id, owner_id):
+        return 7
+
+    def finalize_run_recovery(self, run_id, owner_id, snapshot, checkpoint):
+        self.calls.append(("finalize", run_id, owner_id, snapshot, checkpoint))
+        return True
+
 
 def test_run_repository_is_disabled_by_default():
     infrastructure = FakeInfrastructure()
@@ -109,6 +116,27 @@ def test_run_repository_reads_owner_scoped_final_result():
     result = repository.get_result("run-result", "alice")
 
     assert result == {"task_id": "run-result", "owner_id": "alice", "answer": "restored"}
+
+
+def test_run_repository_forwards_recovery_sequence_and_terminal_state():
+    infrastructure = FakeInfrastructure()
+    repository = InfrastructureRunRepository(infrastructure, enabled=True)
+    snapshot = {"task_id": "run-recovery", "status": "completed"}
+    checkpoint = {"checkpoint_version": "graph-runtime-v1", "graph": {"nodes": []}}
+
+    last_seq = repository.last_event_seq("run-recovery", "alice")
+    finalized = repository.finalize_recovery(
+        "run-recovery",
+        "alice",
+        snapshot,
+        checkpoint,
+    )
+
+    assert last_seq == 7
+    assert finalized is True
+    assert infrastructure.calls == [
+        ("finalize", "run-recovery", "alice", snapshot, checkpoint),
+    ]
 
 
 def test_runtime_snapshot_writes_legacy_repository_before_shadow_repository():

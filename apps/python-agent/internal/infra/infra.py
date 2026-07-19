@@ -966,6 +966,73 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  Agent run 事件影子写入失败: %s", e)
 
+    def last_run_event_seq(self, run_id: str, owner_id: str) -> int:
+        if not self._pg or not run_id:
+            return 0
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT COALESCE(MAX(e.seq), 0)
+                       FROM agent_run_events e
+                       JOIN agent_runs r ON r.run_id = e.run_id
+                       WHERE e.run_id = %s AND r.user_id = %s""",
+                    (run_id, owner_id or "default_user"),
+                )
+                row = cur.fetchone()
+                return max(0, int((row or [0])[0] or 0))
+        except Exception as e:
+            logger.warning("⚠️  Agent run 事件序号读取失败: %s", e)
+            return 0
+
+    def finalize_run_recovery(
+        self,
+        run_id: str,
+        owner_id: str,
+        snapshot: Dict[str, Any],
+        checkpoint: Dict[str, Any],
+    ) -> bool:
+        if not self._pg or not run_id or not isinstance(snapshot, dict) or not isinstance(checkpoint, dict):
+            return False
+        checkpoint_version = str(checkpoint.get("checkpoint_version") or "")
+        if not checkpoint_version:
+            return False
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """WITH owned AS (
+                         UPDATE agent_runs
+                         SET status = %s,
+                             phase = %s,
+                             executor_version = %s,
+                             snapshot = %s,
+                             updated_at = NOW()
+                         WHERE run_id = %s AND user_id = %s
+                         RETURNING run_id
+                       )
+                       INSERT INTO agent_checkpoints (run_id, checkpoint_version, state)
+                       SELECT run_id, %s, %s FROM owned
+                       WHERE TRUE
+                       ON CONFLICT (run_id) DO UPDATE SET
+                         checkpoint_version = EXCLUDED.checkpoint_version,
+                         state = EXCLUDED.state,
+                         created_at = NOW()
+                       RETURNING run_id""",
+                    (
+                        str(snapshot.get("status") or "failed"),
+                        str(snapshot.get("phase") or "failed"),
+                        str(checkpoint.get("executor_version") or "runtime-v1"),
+                        json.dumps(snapshot, ensure_ascii=False),
+                        run_id,
+                        owner_id or "default_user",
+                        checkpoint_version,
+                        json.dumps(checkpoint, ensure_ascii=False),
+                    ),
+                )
+                return cur.fetchone() is not None
+        except Exception as e:
+            logger.warning("⚠️  Agent run 恢复终态写入失败: %s", e)
+            return False
+
     def list_run_events(
         self, run_id: str, owner_id: str, *, after_seq: int = 0, limit: int = 200,
     ) -> List[Dict[str, Any]]:

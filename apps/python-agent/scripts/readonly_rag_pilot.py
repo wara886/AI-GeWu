@@ -136,17 +136,79 @@ def run(base_url: str) -> Dict[str, Any]:
             token=foreign_token,
             timeout=10,
         )
+        events_code, events_response = _json_request(
+            base_url,
+            "GET",
+            f"/api/tasks/{task_id}/events?after_seq=0&limit=200",
+            token=token,
+        )
+        result_code, persisted_result = _json_request(
+            base_url,
+            "GET",
+            f"/api/tasks/{task_id}/result",
+            token=token,
+        )
+        foreign_result_code, _ = _json_request(
+            base_url,
+            "GET",
+            f"/api/tasks/{task_id}/result",
+            token=foreign_token,
+        )
+        repeated_code, repeated_response = _json_request(
+            base_url,
+            "POST",
+            f"/api/tasks/{task_id}/resume-readonly",
+            token=token,
+            timeout=10,
+        )
+        repeated_events_code, repeated_events_response = _json_request(
+            base_url,
+            "GET",
+            f"/api/tasks/{task_id}/events?after_seq=0&limit=200",
+            token=token,
+        )
+        persisted_checkpoint = agent.run_repository.get_checkpoint(task_id, owner_id) or {}
         nodes = {str(item.get("id")): item for item in response.get("graph", {}).get("nodes", [])}
         observations = [str(item) for item in response.get("observations") or []]
+        event_rows = list(events_response.get("events") or [])
+        event_names = [str(item.get("event") or "") for item in event_rows]
+        event_sequences = [int(item.get("seq") or 0) for item in event_rows]
+        persisted_nodes = {
+            str(item.get("id")): item
+            for item in (persisted_checkpoint.get("graph") or {}).get("nodes", [])
+        }
         checks = {
             "http_completed": code == 200 and response.get("success") is True,
             "done_node_not_replayed": nodes.get("documents", {}).get("attempt_count") == 1,
             "pending_rag_completed_once": nodes.get("rag", {}).get("status") == "done" and nodes.get("rag", {}).get("attempt_count") == 1,
             "rag_observation_returned": any("知识库" in item or "容器化" in item for item in observations),
             "foreign_owner_isolated": foreign_code == 404,
+            "foreign_result_isolated": foreign_result_code == 404,
             "no_side_effect_executor": all(
                 str(item.get("executor")) in {"list_documents", "rag_search"}
                 for item in response.get("graph", {}).get("nodes", [])
+            ),
+            "events_persisted_in_order": (
+                events_code == 200
+                and event_sequences == list(range(1, len(event_sequences) + 1))
+                and "graph_ready" in event_names
+                and "node_done" in event_names
+                and event_names[-1:] == ["complete"]
+            ),
+            "result_persisted": (
+                result_code == 200
+                and persisted_result.get("success") is True
+                and bool(persisted_result.get("answer"))
+            ),
+            "final_checkpoint_persisted": (
+                persisted_nodes.get("rag", {}).get("status") == "done"
+                and persisted_nodes.get("rag", {}).get("attempt_count") == 1
+            ),
+            "repeat_resume_idempotent": (
+                repeated_code == 200
+                and repeated_response == persisted_result
+                and repeated_events_code == 200
+                and len(repeated_events_response.get("events") or []) == len(event_rows)
             ),
         }
         if not all(checks.values()):
@@ -159,6 +221,7 @@ def run(base_url: str) -> Dict[str, Any]:
             "executor_version": version,
             "duration_ms": int((time.monotonic() - started) * 1000),
             "observations_count": len(observations),
+            "event_names": event_names,
             "checks": checks,
         }
     finally:

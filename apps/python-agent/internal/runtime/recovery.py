@@ -79,6 +79,8 @@ class ReadOnlyGraphRecovery:
         checkpoint: Dict[str, Any],
         *,
         config: Optional[GraphRuntimeConfig] = None,
+        on_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        on_snapshot: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> GraphExecutionResult:
         graph_state = checkpoint.get("graph") if isinstance(checkpoint, dict) else None
         if not isinstance(graph_state, dict):
@@ -122,5 +124,7 @@ class ReadOnlyGraphRecovery:
             execute_node,
             expected_executor_version=expected_version,
             config=config or GraphRuntimeConfig(max_attempts=1),
+            on_event=on_event,
+            on_snapshot=on_snapshot,
         )
         return runtime.execute()

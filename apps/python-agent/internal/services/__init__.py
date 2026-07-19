@@ -1,5 +1,11 @@
 """Application service boundaries for the Python agent."""
 
 from .chat_service import ChatCommand, ChatService
+from .recovery_service import ReadOnlyRecoveryService, RecoveryCheckpointNotFound
 
-__all__ = ["ChatCommand", "ChatService"]
+__all__ = [
+    "ChatCommand",
+    "ChatService",
+    "ReadOnlyRecoveryService",
+    "RecoveryCheckpointNotFound",
+]

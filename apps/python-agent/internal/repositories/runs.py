@@ -19,6 +19,18 @@ class RunRepository(Protocol):
     def get_checkpoint(self, run_id: str, owner_id: str) -> Optional[Dict[str, Any]]:
         ...
 
+    def last_event_seq(self, run_id: str, owner_id: str) -> int:
+        ...
+
+    def finalize_recovery(
+        self,
+        run_id: str,
+        owner_id: str,
+        snapshot: Dict[str, Any],
+        checkpoint: Dict[str, Any],
+    ) -> bool:
+        ...
+
     def shadow_write(self, snapshot: Dict[str, Any], owner_id: str) -> None:
         ...
 
@@ -62,6 +74,26 @@ class InfrastructureRunRepository:
     def get_checkpoint(self, run_id: str, owner_id: str):
         reader = getattr(self.infrastructure, "get_run_checkpoint", None)
         return reader(run_id, owner_id or "default_user") if callable(reader) else None
+
+    def last_event_seq(self, run_id: str, owner_id: str) -> int:
+        reader = getattr(self.infrastructure, "last_run_event_seq", None)
+        if not callable(reader):
+            return 0
+        return max(0, int(reader(run_id, owner_id or "default_user") or 0))
+
+    def finalize_recovery(
+        self,
+        run_id: str,
+        owner_id: str,
+        snapshot: Dict[str, Any],
+        checkpoint: Dict[str, Any],
+    ) -> bool:
+        if not self.enabled:
+            return False
+        writer = getattr(self.infrastructure, "finalize_run_recovery", None)
+        if not callable(writer):
+            return False
+        return bool(writer(run_id, owner_id or "default_user", snapshot, checkpoint))
 
     def list_events(self, run_id: str, owner_id: str, after_seq: int = 0, limit: int = 200):
         reader = getattr(self.infrastructure, "list_run_events", None)

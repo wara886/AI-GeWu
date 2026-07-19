@@ -694,6 +694,8 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertIn("/result`)", html)
         self.assertIn("return await recoverStreamTask(taskId, handleEvent, signal)", html)
         self.assertIn("if (!finalData && taskId) return await recoverStreamTask(taskId, handleEvent, signal);", html)
+        self.assertIn("handleEvent(item.event, data)", html)
+        self.assertIn("'node_failed', 'graph_layer_done'", html)
 
     def test_stop_button_cancels_the_active_stream_task(self):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
