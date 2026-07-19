@@ -1416,6 +1416,69 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             media_type=str(row.get("content_type") or "application/octet-stream").split(";", 1)[0],
         )
 
+    def _workspace_file_has_active_run(row: Dict[str, Any]) -> bool:
+        metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        run_id = str(metadata.get("run_id") or "")
+        run_kind = str(metadata.get("run_kind") or "")
+        if not run_id:
+            return False
+        kinds = [run_kind] if run_kind else [DOCUMENT_INGEST_KIND, RESEARCH_REPORT_KIND, SANDBOX_TASK_KIND]
+        for kind in kinds:
+            run = inf.get_background_run(run_id, str(row.get("user_id") or "default_user"), kind)
+            if run and str(run.get("status") or "") in {"queued", "running", "cancel_requested"}:
+                return True
+        return False
+
+    @app.delete("/api/workspace/files/{file_id}")
+    async def workspace_file_delete(
+        file_id: str,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if not workspace_repository.enabled:
+            raise HTTPException(status_code=404, detail="文件工作区未启用")
+        owner = _user_id_from_auth(authorization, "default_user")
+        row = await asyncio.to_thread(workspace_repository.get, file_id, owner_id=owner)
+        if not row:
+            raise HTTPException(status_code=404, detail="工作区文件不存在")
+        if await asyncio.to_thread(_workspace_file_has_active_run, row):
+            raise HTTPException(status_code=409, detail="后台任务仍在使用该文件，请先取消或等待完成")
+        document_id = str(row.get("document_id") or "")
+        if str(row.get("kind") or "") == "upload" and document_id and hasattr(inf, "delete_uploaded_document_status"):
+            rag_delete = await asyncio.to_thread(inf.delete_uploaded_document_status, document_id, owner_id=owner)
+            if str(rag_delete.get("status") or "") != "completed":
+                raise HTTPException(status_code=409, detail=rag_delete.get("error") or "知识库索引删除尚未完成")
+        deleted = await asyncio.to_thread(workspace_repository.delete, file_id, owner_id=owner)
+        if not deleted:
+            raise HTTPException(status_code=500, detail="工作区文件删除失败，原文件已保留")
+        return {"success": True, "file_id": file_id, "status": "deleted"}
+
+    @app.post("/api/workspace/files/{file_id}/retry", status_code=202)
+    async def workspace_file_retry(
+        file_id: str,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if document_ingest_service is None:
+            raise HTTPException(status_code=404, detail="大文档后台入库未启用")
+        owner = _user_id_from_auth(authorization, "default_user")
+        row = await asyncio.to_thread(workspace_repository.get, file_id, owner_id=owner)
+        if not row or str(row.get("kind") or "") != "upload":
+            raise HTTPException(status_code=404, detail="可重试的上传原文件不存在")
+        if str(row.get("status") or "") not in {"failed", "staged"}:
+            raise HTTPException(status_code=409, detail="只有失败或待处理的上传文件可以重试")
+        return await asyncio.to_thread(document_ingest_service.submit, file_id, owner)
+
+    @app.post("/api/workspace/cleanup")
+    async def workspace_cleanup(authorization: Optional[str] = Header(default=None)):
+        if not workspace_repository.enabled or not bool(getattr(cfg, "file_workspace_cleanup_enabled", False)):
+            raise HTTPException(status_code=404, detail="文件工作区自动清理未启用")
+        owner = _user_id_from_auth(authorization, "default_user")
+        result = await asyncio.to_thread(
+            workspace_repository.cleanup_expired,
+            owner_id=owner,
+            retention_days=max(1, int(getattr(cfg, "file_workspace_retention_days", 30) or 30)),
+        )
+        return {"success": True, **result}
+
     def _background_public(row: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "task_id": str(row.get("run_id") or ""),
@@ -1526,6 +1589,38 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=409, detail="该任务类型当前未启用")
         updated = await asyncio.to_thread(inf.get_background_run, task_id, owner, kind)
         return {"success": True, "task": _background_public(updated or row)}
+
+    @app.post("/api/background/tasks/{task_id}/retry", status_code=202)
+    async def background_task_retry(
+        task_id: str,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user")
+        rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
+        row = next((item for item in rows if str(item.get("run_id") or "") == task_id), None)
+        if not row:
+            raise HTTPException(status_code=404, detail="后台任务不存在")
+        if str(row.get("status") or "") not in {"failed", "cancelled", "interrupted"}:
+            raise HTTPException(status_code=409, detail="只有失败、取消或中断任务可以重试")
+        kind = str(row.get("kind") or "")
+        payload = dict(row.get("payload") or {})
+        if kind == DOCUMENT_INGEST_KIND and document_ingest_service is not None:
+            result = await asyncio.to_thread(document_ingest_service.submit, str(payload.get("file_id") or ""), owner)
+        elif kind == RESEARCH_REPORT_KIND and research_report_service is not None:
+            result = await asyncio.to_thread(research_report_service.submit, str(payload.get("query") or ""), owner)
+        elif kind == SANDBOX_TASK_KIND and sandbox_task_service is not None:
+            result = await asyncio.to_thread(
+                sandbox_task_service.submit,
+                str(payload.get("command") or ""),
+                owner,
+                confirm=bool(payload.get("confirm")),
+                timeout_s=int(payload.get("timeout_s") or 60),
+            )
+        elif kind == "paper_daily":
+            result = await asyncio.to_thread(paper_daily_runner.retry, task_id, user_id=owner)
+        else:
+            raise HTTPException(status_code=409, detail="该任务类型当前无法重试")
+        return {"success": True, **result}
 
     @app.get("/api/document-ingest/tasks/{task_id}")
     async def document_ingest_status(
@@ -2200,7 +2295,36 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             paper_tasks,
             snapshots,
             user_id=owner,
-        )[:bounded]
+        )
+        if workspace_repository.enabled:
+            if bool(getattr(cfg, "file_workspace_cleanup_enabled", False)):
+                await asyncio.to_thread(
+                    workspace_repository.cleanup_expired,
+                    owner_id=owner,
+                    retention_days=max(1, int(getattr(cfg, "file_workspace_retention_days", 30) or 30)),
+                )
+            workspace_rows = await asyncio.to_thread(workspace_repository.list, owner_id=owner, limit=bounded)
+            for row in workspace_rows:
+                kind = str(row.get("kind") or "")
+                if kind not in {"artifact", "report"}:
+                    continue
+                file_id = str(row.get("file_id") or "")
+                items.append({
+                    "id": f"workspace:{file_id}",
+                    "kind": "workspace_report" if kind == "report" else "workspace_artifact",
+                    "title": str(row.get("filename") or "后台任务产物"),
+                    "subtitle": "研究报告" if kind == "report" else "结构化执行结果",
+                    "status": str(row.get("status") or "available"),
+                    "source": str((row.get("metadata") or {}).get("run_kind") or "workspace"),
+                    "created_at": row.get("created_at"),
+                    "updated_at": row.get("updated_at") or row.get("created_at"),
+                    "action": "download",
+                    "download_path": f"/api/workspace/files/{file_id}/download",
+                    "workspace_file_id": file_id,
+                    "metadata": dict(row.get("metadata") or {}),
+                })
+        items.sort(key=lambda item: str(item.get("updated_at") or item.get("created_at") or ""), reverse=True)
+        items = items[:bounded]
         counts: Dict[str, int] = defaultdict(int)
         for item in items:
             counts[str(item.get("kind") or "unknown")] += 1

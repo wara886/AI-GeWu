@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,14 @@ class FakeInfrastructure:
 
     def list_workspace_files(self, owner_id, limit=50):
         return [dict(row) for row in self.rows.values() if row["user_id"] == owner_id][:limit]
+
+    def delete_workspace_file(self, file_id, owner_id):
+        with self.lock:
+            key = next((key for key, row in self.rows.items() if row["file_id"] == file_id and row["user_id"] == owner_id), None)
+            if key is None:
+                return False
+            del self.rows[key]
+            return True
 
 
 def repository(tmp_path: Path, *, enabled: bool = True):
@@ -157,3 +166,39 @@ def test_workspace_guarded_stage_removes_new_file_when_lease_publish_fails(tmp_p
     )
     assert row is None
     assert not list(tmp_path.rglob("*.source"))
+
+
+def test_workspace_delete_is_owner_scoped_and_removes_file(tmp_path):
+    repo, _infrastructure = repository(tmp_path)
+    row = repo.stage(b"artifact", owner_id="alice", filename="result.json", kind="artifact")
+    path = repo.path_for(row["file_id"], owner_id="alice")
+
+    assert repo.delete(row["file_id"], owner_id="bob") is False
+    assert path is not None and path.exists()
+    assert repo.delete(row["file_id"], owner_id="alice") is True
+    assert not path.exists()
+    assert repo.get(row["file_id"], owner_id="alice") is None
+
+
+def test_workspace_delete_restores_file_when_metadata_delete_fails(tmp_path):
+    repo, infrastructure = repository(tmp_path)
+    row = repo.stage(b"artifact", owner_id="alice", filename="result.json", kind="artifact")
+    path = repo.path_for(row["file_id"], owner_id="alice")
+    infrastructure.delete_workspace_file = lambda *_args: False
+
+    assert repo.delete(row["file_id"], owner_id="alice") is False
+    assert path is not None and path.read_bytes() == b"artifact"
+
+
+def test_workspace_cleanup_only_removes_expired_outputs(tmp_path):
+    repo, infrastructure = repository(tmp_path)
+    upload = repo.stage(b"source", owner_id="alice", filename="source.md", kind="upload")
+    artifact = repo.stage(b"result", owner_id="alice", filename="result.json", kind="artifact")
+    old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
+    for row in infrastructure.rows.values():
+        row["updated_at"] = old
+
+    result = repo.cleanup_expired(owner_id="alice", retention_days=30)
+
+    assert result["deleted"] == [artifact["file_id"]]
+    assert repo.get(upload["file_id"], owner_id="alice") is not None

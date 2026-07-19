@@ -1459,6 +1459,20 @@ class Infrastructure:
             logger.warning("⚠️  工作区文件列表读取失败: %s", e)
             return []
 
+    def delete_workspace_file(self, file_id: str, owner_id: str) -> bool:
+        if not self._pg:
+            return False
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM workspace_files WHERE file_id = %s AND user_id = %s",
+                    (str(file_id or ""), str(owner_id or "default_user")),
+                )
+                return cur.rowcount > 0
+        except Exception as e:
+            logger.warning("⚠️  工作区文件删除失败: %s", e)
+            return False
+
     def enqueue_background_run(self, run_id: str, kind: str, user_id: str, payload: Dict[str, Any]) -> None:
         if not self._pg:
             raise RuntimeError("PostgreSQL 未连接，无法入队")

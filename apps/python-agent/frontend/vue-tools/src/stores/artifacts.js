@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { bridge, downloadFile, fetchJson } from '../api'
+import { bridge, downloadFile, fetchJson, request } from '../api'
 
 export const useArtifactStore = defineStore('artifacts', {
   state: () => ({
@@ -41,6 +41,12 @@ export const useArtifactStore = defineStore('artifacts', {
         return 'downloaded'
       }
       return 'none'
+    },
+    async deleteWorkspaceItem(item) {
+      if (!item.workspace_file_id) return false
+      await request(`/api/workspace/files/${encodeURIComponent(item.workspace_file_id)}`, { method: 'DELETE' })
+      await this.load()
+      return true
     },
   },
 })

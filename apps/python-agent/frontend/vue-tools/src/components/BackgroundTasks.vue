@@ -56,6 +56,7 @@ onBeforeUnmount(() => store.stopPolling())
         </div>
         <button v-if="active.includes(task)" class="vue-doc-icon-button danger" type="button" title="取消任务" aria-label="取消任务" @click="store.cancel(task.task_id)"><Ban :size="15" /></button>
         <button v-else-if="task.result?.artifact_id" class="vue-doc-icon-button" type="button" title="下载产物" aria-label="下载产物" @click="download(task)"><FileDown :size="15" /></button>
+        <button v-else-if="['failed', 'cancelled', 'interrupted'].includes(task.status)" class="vue-doc-icon-button" type="button" title="重试任务" aria-label="重试任务" @click="store.retry(task.task_id)"><RotateCw :size="15" /></button>
       </article>
     </div>
   </section>

@@ -135,6 +135,16 @@ def test_background_task_status_is_owner_scoped():
         raise AssertionError("cross-owner task access must fail")
 
 
+def test_research_retry_submission_creates_new_task_id():
+    infrastructure = FakeInfrastructure("research_report")
+    queue = FakeQueue()
+    service = ResearchReportService(FakeAgent(infrastructure), infrastructure, FakeWorkspace(infrastructure), queue)
+    first = service.submit("可靠性研究", "alice")
+    second = service.submit("可靠性研究", "alice")
+    assert first["task_id"] != second["task_id"]
+    assert len(queue.items) == 2
+
+
 def test_sandbox_task_persists_structured_result_with_mock_backend():
     infrastructure = FakeInfrastructure("sandbox_exec")
     workspace = FakeWorkspace(infrastructure)

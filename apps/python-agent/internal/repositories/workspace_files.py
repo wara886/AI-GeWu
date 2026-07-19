@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
 
@@ -218,6 +220,45 @@ class InfrastructureWorkspaceFileRepository:
         if candidate == self.root or self.root not in candidate.parents or candidate.is_symlink():
             return None
         return candidate if candidate.is_file() else None
+
+    def delete(self, file_id: str, *, owner_id: str) -> bool:
+        row = self.get(file_id, owner_id=owner_id)
+        path = self.path_for(file_id, owner_id=owner_id)
+        if not row or path is None:
+            return False
+        tombstone = path.with_name(f".{path.name}.deleting-{uuid.uuid4().hex}")
+        os.replace(path, tombstone)
+        remover = getattr(self.infrastructure, "delete_workspace_file", None)
+        deleted = bool(callable(remover) and remover(str(file_id or ""), str(owner_id or "default_user")))
+        if not deleted:
+            os.replace(tombstone, path)
+            return False
+        tombstone.unlink(missing_ok=True)
+        return True
+
+    def cleanup_expired(self, *, owner_id: str, retention_days: int, limit: int = 200) -> Dict[str, Any]:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(retention_days or 30)))
+        deleted: List[str] = []
+        skipped: List[str] = []
+        for row in self.list(owner_id=owner_id, limit=limit):
+            if str(row.get("kind") or "") not in {"artifact", "report"}:
+                continue
+            raw_updated = str(row.get("updated_at") or row.get("created_at") or "")
+            try:
+                updated = datetime.fromisoformat(raw_updated.replace("Z", "+00:00"))
+                if updated.tzinfo is None:
+                    updated = updated.replace(tzinfo=timezone.utc)
+            except ValueError:
+                skipped.append(str(row.get("file_id") or ""))
+                continue
+            if updated > cutoff:
+                continue
+            file_id = str(row.get("file_id") or "")
+            if self.delete(file_id, owner_id=owner_id):
+                deleted.append(file_id)
+            else:
+                skipped.append(file_id)
+        return {"deleted": deleted, "skipped": skipped, "retention_days": max(1, int(retention_days or 30))}
 
     def _ensure_owner_dir(self, owner_dir: Path) -> None:
         self.root.mkdir(parents=True, exist_ok=True)

@@ -42,6 +42,10 @@ export const useBackgroundTaskStore = defineStore('backgroundTasks', {
       await postJson(`/api/background/tasks/${encodeURIComponent(taskId)}/cancel`, {})
       await this.load()
     },
+    async retry(taskId) {
+      await postJson(`/api/background/tasks/${encodeURIComponent(taskId)}/retry`, {})
+      await this.load()
+    },
     startPolling() {
       if (this.timer) return
       this.load()

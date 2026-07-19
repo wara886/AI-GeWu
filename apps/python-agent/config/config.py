@@ -225,6 +225,8 @@ class APIConfig:
         self.background_run_workers = 1
         self.file_workspace_enabled = False
         self.file_workspace_root = os.path.join(PROJECT_ROOT, "data", "workspace")
+        self.file_workspace_cleanup_enabled = False
+        self.file_workspace_retention_days = 30
         self.document_ingest_worker_enabled = False
         self.document_ingest_workers = 1
         self.document_ingest_lease_seconds = 30
@@ -581,6 +583,12 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.background_run_workers = _env_int("AGI_BACKGROUND_RUN_WORKERS", c.background_run_workers)
     c.file_workspace_enabled = _env_bool("AGI_FILE_WORKSPACE_ENABLED", c.file_workspace_enabled)
     c.file_workspace_root = os.environ.get("AGI_FILE_WORKSPACE_ROOT", c.file_workspace_root)
+    c.file_workspace_cleanup_enabled = _env_bool(
+        "AGI_FILE_WORKSPACE_CLEANUP_ENABLED", c.file_workspace_cleanup_enabled,
+    )
+    c.file_workspace_retention_days = _env_int(
+        "AGI_FILE_WORKSPACE_RETENTION_DAYS", c.file_workspace_retention_days,
+    )
     c.document_ingest_worker_enabled = _env_bool(
         "AGI_DOCUMENT_INGEST_WORKER_ENABLED", c.document_ingest_worker_enabled,
     )

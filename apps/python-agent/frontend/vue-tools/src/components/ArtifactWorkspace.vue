@@ -93,18 +93,21 @@
                   </div>
                   <pre v-if="item.kind === 'sandbox_run' && item.preview" class="artifact-preview">{{ item.preview }}</pre>
                 </div>
-                <button
-                  v-if="item.action && item.action !== 'none'"
-                  class="artifact-open"
-                  type="button"
-                  :title="actionLabel(item)"
-                  :aria-label="`${actionLabel(item)}：${item.title}`"
-                  @click="handleItem(item)"
-                >
-                  <Download v-if="item.action === 'download'" :size="16" aria-hidden="true" />
-                  <ExternalLink v-else :size="16" aria-hidden="true" />
-                  <span>{{ actionLabel(item) }}</span>
-                </button>
+                <div class="artifact-row-actions">
+                  <button
+                    v-if="item.action && item.action !== 'none'"
+                    class="artifact-open"
+                    type="button"
+                    :title="actionLabel(item)"
+                    :aria-label="`${actionLabel(item)}：${item.title}`"
+                    @click="handleItem(item)"
+                  >
+                    <Download v-if="item.action === 'download'" :size="16" aria-hidden="true" />
+                    <ExternalLink v-else :size="16" aria-hidden="true" />
+                    <span>{{ actionLabel(item) }}</span>
+                  </button>
+                  <button v-if="item.workspace_file_id" class="vue-doc-icon-button danger" type="button" title="删除产物" :aria-label="`删除：${item.title}`" @click="removeWorkspaceItem(item)"><Trash2 :size="15" /></button>
+                </div>
               </article>
             </div>
           </main>
@@ -132,6 +135,7 @@ import {
   RefreshCw,
   Search,
   TerminalSquare,
+  Trash2,
   X,
 } from '@lucide/vue'
 import { useArtifactStore } from '../stores/artifacts'
@@ -194,6 +198,8 @@ function kindLabel(kind) {
     paper_pdf: '论文 PDF',
     paper_task: '论文任务',
     sandbox_run: '沙箱记录',
+    workspace_report: '研究报告',
+    workspace_artifact: '任务产物',
   }[kind] || '产物'
 }
 
@@ -239,6 +245,15 @@ async function handleItem(item) {
     if (result === 'opened') close()
   } catch (error) {
     store.error = error.message || '产物操作失败'
+  }
+}
+
+async function removeWorkspaceItem(item) {
+  try {
+    await store.deleteWorkspaceItem(item)
+    taskStore.load()
+  } catch (error) {
+    store.error = error.message || '产物删除失败'
   }
 }
 

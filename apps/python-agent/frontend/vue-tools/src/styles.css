@@ -1409,6 +1409,12 @@ body.attachment-preview-open {
   border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
 }
 
+.artifact-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .artifact-state {
   min-height: 260px;
   display: flex;
@@ -1479,6 +1485,10 @@ body.attachment-preview-open {
     grid-template-columns: 36px minmax(0, 1fr);
   }
   .artifact-open {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .artifact-row-actions {
     grid-column: 2;
     justify-self: start;
   }
