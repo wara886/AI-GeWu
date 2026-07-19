@@ -27,6 +27,7 @@ from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
 from internal.sandbox import sandbox_status
+from internal.services import ChatCommand, ChatService
 from internal.skills import PaperDailyDigestRunner
 from internal.tools.tools import ToolError, ToolResult
 
@@ -300,35 +301,8 @@ def extract_text_from_file(file: UploadFile, content: bytes) -> str:
 
 
 def _response_to_dict(resp: Response) -> Dict[str, Any]:
-    return {
-        "query": resp.query,
-        "answer": resp.answer,
-        "mode": resp.mode,
-        "steps": [
-            {
-                "type": s.type,
-                "content": s.content,
-                "tool": s.tool,
-                "params": s.params,
-            }
-            for s in resp.steps
-        ],
-        "tool_call": resp.tool_call,
-        "search_results": resp.search_results,
-        "rag_diagnostics": resp.rag_diagnostics,
-        "task": resp.task,
-        "extracted_info": resp.extracted_info,
-        "short_term_count": resp.short_term_count,
-        "long_term_count": resp.long_term_count,
-        "preferences": resp.preferences,
-        "conversation_summary": resp.conversation_summary,
-        "conversation_compressed": resp.conversation_compressed,
-        "intent_result": resp.intent_result,
-        "skill_traces": resp.skill_traces,
-        "usage": resp.usage,
-        "interrupted": resp.interrupted,
-        "success": resp.success,
-    }
+    # Compatibility export kept for existing tests and local integrations.
+    return ChatService.response_to_dict(resp)
 
 
 def _sse_event(event: str, data: Dict[str, Any]) -> str:
@@ -863,6 +837,24 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 metadata={"mode": data.get("mode") or "chat"},
             )
 
+    chat_service = ChatService(agent, usage_recorder=_record_chat_usage)
+
+    def _chat_service_v2_enabled() -> bool:
+        return str(os.environ.get("AGI_CHAT_SERVICE_V2", "")).strip().lower() in {"1", "true", "yes", "on"}
+
+    def _chat_command(req: ChatRequest, user_id: str) -> ChatCommand:
+        return ChatCommand(
+            message=req.message,
+            use_rag=req.use_rag,
+            use_web=req.use_web,
+            selected_tools=req.selected_tools,
+            explicit=req.explicit,
+            user_id=user_id,
+            intent_override=req.intent_override,
+            intent_override_note=req.intent_override_note,
+            multimodal_context=req.multimodal_context,
+        )
+
     def _payload_from_auth(authorization: Optional[str]) -> Dict[str, Any]:
         if not authorization:
             raise HTTPException(status_code=401, detail={"code": "missing_token", "error": "缺少 Authorization 头"})
@@ -909,6 +901,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         try:
             user_id = _user_id_from_auth(authorization, req.user_id)
             _check_token_quota(user_id)
+            if _chat_service_v2_enabled():
+                return await asyncio.to_thread(chat_service.process, _chat_command(req, user_id))
             opts = ChatOptions(
                 use_rag=req.use_rag,
                 use_web=req.use_web,
@@ -952,21 +946,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
         user_id = _user_id_from_auth(authorization, req.user_id)
         _check_token_quota(user_id)
+        service_v2 = _chat_service_v2_enabled()
 
         async def event_generator():
             started = time.monotonic()
             yield _sse_event("start", {"message": req.message})
             yield _sse_event("stage", {"stage": "received", "message": "已收到请求"})
-            opts = ChatOptions(
-                use_rag=req.use_rag,
-                use_web=req.use_web,
-                selected_tools=req.selected_tools,
-                explicit=req.explicit,
-                user_id=user_id,
-                intent_override=req.intent_override,
-                intent_override_note=req.intent_override_note,
-                multimodal_context=req.multimodal_context,
-            )
             token_queue: asyncio.Queue[str] = asyncio.Queue()
             loop = asyncio.get_running_loop()
 
@@ -974,9 +959,24 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 if chunk:
                     loop.call_soon_threadsafe(token_queue.put_nowait, str(chunk))
 
-            task = asyncio.create_task(
-                asyncio.to_thread(agent.process_with_options_stream, req.message, opts, on_token)
-            )
+            if service_v2:
+                task = asyncio.create_task(
+                    asyncio.to_thread(chat_service.process_stream, _chat_command(req, user_id), on_token)
+                )
+            else:
+                opts = ChatOptions(
+                    use_rag=req.use_rag,
+                    use_web=req.use_web,
+                    selected_tools=req.selected_tools,
+                    explicit=req.explicit,
+                    user_id=user_id,
+                    intent_override=req.intent_override,
+                    intent_override_note=req.intent_override_note,
+                    multimodal_context=req.multimodal_context,
+                )
+                task = asyncio.create_task(
+                    asyncio.to_thread(agent.process_with_options_stream, req.message, opts, on_token)
+                )
             stages = _stream_stage_plan(req)
             stage_idx = 0
             next_stage_at = time.monotonic()
@@ -1004,15 +1004,18 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                     next_heartbeat_at = now + 2.0
 
             try:
-                resp = await task
+                result = await task
             except Exception as e:
                 logger.error("流式聊天接口错误: %s", e)
                 yield _sse_event("error", {"message": str(e)})
                 yield _sse_event("done", {"success": False})
                 return
 
-            data = _response_to_dict(resp)
-            _record_chat_usage(user_id, data)
+            if service_v2:
+                data = result
+            else:
+                data = _response_to_dict(result)
+                _record_chat_usage(user_id, data)
             if req.use_rag and data.get("rag_diagnostics"):
                 yield _sse_event("stage", {
                     "stage": "diagnostics",
