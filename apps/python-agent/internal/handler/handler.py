@@ -26,6 +26,7 @@ from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
+from internal.middleware import ContextDelegationMiddleware
 from internal.repositories import InfrastructureSnapshotRepository
 from internal.sandbox import sandbox_status
 from internal.services import ChatCommand, ChatService
@@ -842,7 +843,18 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 metadata={"mode": data.get("mode") or "chat"},
             )
 
-    chat_service = ChatService(agent, usage_recorder=_record_chat_usage)
+    chat_service = ChatService(
+        agent,
+        usage_recorder=_record_chat_usage,
+        middlewares=[
+            ContextDelegationMiddleware(
+                lambda trace: logger.debug(
+                    "chat context middleware trace: %s",
+                    json.dumps(trace, ensure_ascii=False),
+                )
+            )
+        ],
+    )
 
     def _chat_service_v2_enabled() -> bool:
         return str(os.environ.get("AGI_CHAT_SERVICE_V2", "")).strip().lower() in {"1", "true", "yes", "on"}

@@ -8,12 +8,15 @@ RAG, memory, Skill, Runtime, or response semantics.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 
 
 UsageRecorder = Callable[[str, Dict[str, Any]], None]
+
+if TYPE_CHECKING:
+    from internal.middleware.chat import ChatMiddleware
 
 
 @dataclass(frozen=True)
@@ -46,17 +49,36 @@ class ChatCommand:
 class ChatService:
     """Stable application boundary around the existing chat Agent."""
 
-    def __init__(self, agent: UnifiedAgent, usage_recorder: Optional[UsageRecorder] = None):
+    def __init__(
+        self,
+        agent: UnifiedAgent,
+        usage_recorder: Optional[UsageRecorder] = None,
+        middlewares: Optional[List["ChatMiddleware"]] = None,
+    ):
         self.agent = agent
         self.usage_recorder = usage_recorder
+        self.middlewares = list(middlewares or [])
 
     def process(self, command: ChatCommand) -> Dict[str, Any]:
-        response = self.agent.process_with_options(command.message, command.to_options())
-        return self._finish(command.user_id, response)
+        def execute(_context):
+            response = self.agent.process_with_options(command.message, command.to_options())
+            return self._finish(command.user_id, response)
+
+        return self._execute_with_middlewares(command, execute)
 
     def process_stream(self, command: ChatCommand, on_token) -> Dict[str, Any]:
-        response = self.agent.process_with_options_stream(command.message, command.to_options(), on_token)
-        return self._finish(command.user_id, response)
+        def execute(_context):
+            response = self.agent.process_with_options_stream(command.message, command.to_options(), on_token)
+            return self._finish(command.user_id, response)
+
+        return self._execute_with_middlewares(command, execute)
+
+    def _execute_with_middlewares(self, command: ChatCommand, handler) -> Dict[str, Any]:
+        if not self.middlewares:
+            return handler(None)
+        from internal.middleware.chat import MiddlewareChain
+
+        return MiddlewareChain(self.middlewares).execute(command, handler)
 
     def _finish(self, user_id: str, response: Response) -> Dict[str, Any]:
         data = self.response_to_dict(response)
