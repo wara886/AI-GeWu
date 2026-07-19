@@ -2,13 +2,19 @@ from .runtime import RuntimePhase, RuntimeState, RuntimeStatus
 from .replanner import build_replan
 from .graph import (
     GraphCallResult,
+    GraphCheckpointError,
     GraphExecutionResult,
     GraphNode,
     GraphRuntime,
     GraphRuntimeConfig,
     GraphValidationError,
+    DEFAULT_EXECUTOR_VERSION,
+    GRAPH_CHECKPOINT_VERSION,
     NodeStatus,
     TaskGraph,
+    graph_fingerprint,
+    node_input_hash,
+    result_receipt,
 )
 
 __all__ = [
@@ -17,13 +23,19 @@ __all__ = [
     "RuntimeStatus",
     "build_replan",
     "GraphCallResult",
+    "GraphCheckpointError",
     "GraphExecutionResult",
     "GraphNode",
     "GraphRuntime",
     "GraphRuntimeConfig",
     "GraphValidationError",
+    "DEFAULT_EXECUTOR_VERSION",
+    "GRAPH_CHECKPOINT_VERSION",
     "NodeStatus",
     "TaskGraph",
+    "graph_fingerprint",
+    "node_input_hash",
+    "result_receipt",
 ]
 from .queue import PostgresRunQueue
 

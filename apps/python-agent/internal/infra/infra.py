@@ -832,6 +832,8 @@ class Infrastructure:
         if not run_id:
             return
         events = snapshot.get("events") if isinstance(snapshot.get("events"), list) else []
+        checkpoint = snapshot.get("graph_checkpoint") if isinstance(snapshot.get("graph_checkpoint"), dict) else snapshot
+        checkpoint_version = str(checkpoint.get("checkpoint_version") or "runtime-v1")
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
@@ -871,7 +873,7 @@ class Infrastructure:
                          checkpoint_version = EXCLUDED.checkpoint_version,
                          state = EXCLUDED.state,
                          created_at = NOW()""",
-                    (run_id, "runtime-v1", json.dumps(snapshot, ensure_ascii=False)),
+                    (run_id, checkpoint_version, json.dumps(checkpoint, ensure_ascii=False)),
                 )
         except Exception as e:
             logger.warning("⚠️  Agent run 影子写入失败: %s", e)
@@ -895,6 +897,59 @@ class Infrastructure:
                 )
         except Exception as e:
             logger.warning("⚠️  Agent run 初始化影子写入失败: %s", e)
+
+    def write_run_checkpoint(self, run_id: str, owner_id: str, checkpoint: Dict[str, Any]) -> None:
+        if not self._pg or not run_id or not isinstance(checkpoint, dict):
+            return
+        version = str(checkpoint.get("checkpoint_version") or "")
+        if not version:
+            return
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO agent_checkpoints (run_id, checkpoint_version, state)
+                       SELECT %s, %s, %s
+                       WHERE EXISTS (
+                         SELECT 1 FROM agent_runs WHERE run_id = %s AND user_id = %s
+                       )
+                       ON CONFLICT (run_id) DO UPDATE SET
+                         checkpoint_version = EXCLUDED.checkpoint_version,
+                         state = EXCLUDED.state,
+                         created_at = NOW()""",
+                    (
+                        run_id,
+                        version,
+                        json.dumps(checkpoint, ensure_ascii=False),
+                        run_id,
+                        owner_id or "default_user",
+                    ),
+                )
+        except Exception as e:
+            logger.warning("⚠️  Agent graph checkpoint 写入失败: %s", e)
+
+    def get_run_checkpoint(self, run_id: str, owner_id: str) -> Optional[Dict[str, Any]]:
+        if not self._pg:
+            return None
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT c.checkpoint_version, c.state
+                       FROM agent_checkpoints c
+                       JOIN agent_runs r ON r.run_id = c.run_id
+                       WHERE c.run_id = %s AND r.user_id = %s""",
+                    (run_id, owner_id or "default_user"),
+                )
+                row = cur.fetchone()
+        except Exception as e:
+            logger.warning("⚠️  Agent graph checkpoint 读取失败: %s", e)
+            return None
+        if not row:
+            return None
+        state = row[1] if isinstance(row[1], dict) else json.loads(row[1] or "{}")
+        if not isinstance(state, dict):
+            return None
+        state.setdefault("checkpoint_version", str(row[0] or ""))
+        return state
 
     def append_run_event(self, run_id: str, seq: int, event: Dict[str, Any]) -> None:
         if not self._pg or not run_id or int(seq or 0) <= 0:

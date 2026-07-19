@@ -4,12 +4,16 @@ import unittest
 
 from internal.runtime.graph import (
     GraphCallResult,
+    GraphCheckpointError,
     GraphNode,
     GraphRuntime,
     GraphRuntimeConfig,
     GraphValidationError,
     NodeStatus,
     TaskGraph,
+    DEFAULT_EXECUTOR_VERSION,
+    node_input_hash,
+    result_receipt,
 )
 
 
@@ -54,6 +58,86 @@ class TaskGraphTests(unittest.TestCase):
 
 
 class GraphRuntimeTests(unittest.TestCase):
+    def test_checkpoint_resume_skips_completed_side_effect_node(self):
+        done = GraphNode(
+            "write",
+            "Write artifact",
+            "writer",
+            side_effecting=True,
+            idempotency_key="write:artifact-1",
+            status=NodeStatus.DONE,
+            result="artifact.docx",
+            attempt_count=1,
+            receipt=result_receipt("artifact.docx"),
+        )
+        pending = GraphNode("review", "Review artifact", "reviewer", depends_on=["write"])
+        done.input_hash = node_input_hash(done, {}, DEFAULT_EXECUTOR_VERSION)
+        graph = TaskGraph([done, pending])
+        checkpoint = GraphRuntime(graph, lambda *_: GraphCallResult(True, payload="unused")).checkpoint()
+        called = []
+
+        def execute(node, upstream, _cancel_event):
+            called.append(node.id)
+            return GraphCallResult(True, payload=upstream["write"])
+
+        restored = GraphRuntime.from_checkpoint(checkpoint, execute)
+        result = restored.execute()
+
+        self.assertTrue(result.completed)
+        self.assertEqual(called, ["review"])
+        self.assertEqual(restored.graph.nodes["write"].result, "artifact.docx")
+        self.assertEqual(restored.graph.nodes["write"].attempt_count, 1)
+
+    def test_checkpoint_resume_resets_running_read_only_node(self):
+        node = GraphNode("lookup", "Read source", "reader", status=NodeStatus.RUNNING, attempt_count=1)
+        node.input_hash = node_input_hash(node, {}, DEFAULT_EXECUTOR_VERSION)
+        checkpoint = GraphRuntime(TaskGraph([node]), lambda *_: GraphCallResult(True, payload="unused")).checkpoint()
+        called = []
+
+        restored = GraphRuntime.from_checkpoint(
+            checkpoint,
+            lambda current, _upstream, _cancel: called.append(current.id) or GraphCallResult(True, payload="source"),
+        )
+        restored.execute()
+
+        self.assertEqual(called, ["lookup"])
+        self.assertEqual(restored.graph.nodes["lookup"].status, NodeStatus.DONE)
+
+    def test_checkpoint_rejects_unsafe_running_side_effect(self):
+        node = GraphNode("send", "Send message", "mailer", side_effecting=True, status=NodeStatus.RUNNING)
+        node.input_hash = node_input_hash(node, {}, DEFAULT_EXECUTOR_VERSION)
+        checkpoint = GraphRuntime(TaskGraph([node]), lambda *_: GraphCallResult(True, payload="unused")).checkpoint()
+
+        with self.assertRaisesRegex(GraphCheckpointError, "not safe to resume"):
+            GraphRuntime.from_checkpoint(checkpoint, lambda *_: GraphCallResult(True, payload="sent"))
+
+    def test_checkpoint_rejects_executor_version_and_fingerprint_mismatch(self):
+        graph = TaskGraph([GraphNode("a", "A", "reader")])
+        checkpoint = GraphRuntime(graph, lambda *_: GraphCallResult(True, payload="ok")).checkpoint()
+
+        with self.assertRaisesRegex(GraphCheckpointError, "executor version mismatch"):
+            GraphRuntime.from_checkpoint(checkpoint, lambda *_: GraphCallResult(True, payload="ok"), expected_executor_version="graph-executor-v2")
+
+        tampered = dict(checkpoint)
+        tampered["graph_fingerprint"] = "tampered"
+        with self.assertRaisesRegex(GraphCheckpointError, "fingerprint mismatch"):
+            GraphRuntime.from_checkpoint(tampered, lambda *_: GraphCallResult(True, payload="ok"))
+
+    def test_side_effect_success_requires_receipt(self):
+        graph = TaskGraph([GraphNode("write", "Write", "writer", side_effecting=True, idempotency_key="write:1")])
+        runtime = GraphRuntime(
+            graph,
+            lambda *_: GraphCallResult(True, payload="written"),
+            config=GraphRuntimeConfig(max_attempts=3),
+        )
+
+        result = runtime.execute()
+
+        self.assertTrue(result.completed)
+        self.assertEqual(graph.nodes["write"].status, NodeStatus.FAILED)
+        self.assertEqual(graph.nodes["write"].attempt_count, 1)
+        self.assertIn("no receipt", graph.nodes["write"].error)
+
     def test_same_level_runs_in_parallel_with_bounded_workers(self):
         lock = threading.Lock()
         active = 0

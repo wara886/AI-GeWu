@@ -13,6 +13,12 @@ class RunRepository(Protocol):
     def append_event(self, run_id: str, seq: int, event: Dict[str, Any]) -> None:
         ...
 
+    def write_checkpoint(self, run_id: str, owner_id: str, checkpoint: Dict[str, Any]) -> None:
+        ...
+
+    def get_checkpoint(self, run_id: str, owner_id: str) -> Optional[Dict[str, Any]]:
+        ...
+
     def shadow_write(self, snapshot: Dict[str, Any], owner_id: str) -> None:
         ...
 
@@ -45,6 +51,17 @@ class InfrastructureRunRepository:
         writer = getattr(self.infrastructure, "append_run_event", None)
         if callable(writer):
             writer(run_id, seq, event)
+
+    def write_checkpoint(self, run_id: str, owner_id: str, checkpoint: Dict[str, Any]) -> None:
+        if not self.enabled:
+            return
+        writer = getattr(self.infrastructure, "write_run_checkpoint", None)
+        if callable(writer):
+            writer(run_id, owner_id or "default_user", checkpoint)
+
+    def get_checkpoint(self, run_id: str, owner_id: str):
+        reader = getattr(self.infrastructure, "get_run_checkpoint", None)
+        return reader(run_id, owner_id or "default_user") if callable(reader) else None
 
     def list_events(self, run_id: str, owner_id: str, after_seq: int = 0, limit: int = 200):
         reader = getattr(self.infrastructure, "list_run_events", None)

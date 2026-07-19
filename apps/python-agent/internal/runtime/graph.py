@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, TimeoutError, wait
@@ -10,6 +12,14 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 class GraphValidationError(ValueError):
     pass
+
+
+class GraphCheckpointError(ValueError):
+    pass
+
+
+GRAPH_CHECKPOINT_VERSION = "graph-runtime-v1"
+DEFAULT_EXECUTOR_VERSION = "graph-executor-v1"
 
 
 class NodeStatus(str, Enum):
@@ -33,6 +43,11 @@ class GraphNode:
     result: str = ""
     error: str = ""
     retry_count: int = 0
+    attempt_count: int = 0
+    input_hash: str = ""
+    receipt: Dict[str, Any] = field(default_factory=dict)
+    side_effecting: bool = False
+    idempotency_key: str = ""
 
     def snapshot(self) -> Dict[str, Any]:
         return {
@@ -46,6 +61,11 @@ class GraphNode:
             "result": self.result,
             "error": self.error,
             "retry_count": self.retry_count,
+            "attempt_count": self.attempt_count,
+            "input_hash": self.input_hash,
+            "receipt": dict(self.receipt),
+            "side_effecting": self.side_effecting,
+            "idempotency_key": self.idempotency_key,
         }
 
 
@@ -85,6 +105,11 @@ class TaskGraph:
                 result=str(item.get("result") or ""),
                 error=str(item.get("error") or ""),
                 retry_count=int(item.get("retry_count") or 0),
+                attempt_count=int(item.get("attempt_count") or 0),
+                input_hash=str(item.get("input_hash") or ""),
+                receipt=dict(item.get("receipt") or {}),
+                side_effecting=bool(item.get("side_effecting", False)),
+                idempotency_key=str(item.get("idempotency_key") or ""),
             ))
         return cls(nodes)
 
@@ -184,6 +209,7 @@ class GraphCallResult:
     payload: str = ""
     error: str = ""
     retryable: bool = False
+    receipt: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -212,6 +238,50 @@ ExecutorFn = Callable[[GraphNode, Dict[str, str], threading.Event], GraphCallRes
 EventFn = Callable[[str, Dict[str, Any]], None]
 SnapshotFn = Callable[[Dict[str, Any]], None]
 ReplanFn = Callable[[str, TaskGraph, Optional[GraphNode]], Iterable[GraphNode]]
+
+
+def _stable_hash(payload: Any) -> str:
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def graph_fingerprint(graph: TaskGraph, executor_version: str) -> str:
+    definitions = []
+    for node_id in sorted(graph.nodes):
+        node = graph.nodes[node_id]
+        definitions.append({
+            "id": node.id,
+            "name": node.name,
+            "executor": node.executor,
+            "params": node.params,
+            "depends_on": node.depends_on,
+            "race_group": node.race_group,
+            "side_effecting": node.side_effecting,
+            "idempotency_key": node.idempotency_key,
+        })
+    return _stable_hash({"executor_version": executor_version, "nodes": definitions})
+
+
+def node_input_hash(node: GraphNode, upstream: Dict[str, str], executor_version: str) -> str:
+    return _stable_hash({
+        "executor_version": executor_version,
+        "executor": node.executor,
+        "params": node.params,
+        "depends_on": node.depends_on,
+        "upstream": upstream,
+        "idempotency_key": node.idempotency_key,
+    })
+
+
+def result_receipt(payload: str) -> Dict[str, Any]:
+    text = str(payload or "")
+    return {"kind": "result_sha256", "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
 
 
 class _CancellationScope:
@@ -252,6 +322,7 @@ class GraphRuntime:
         on_event: Optional[EventFn] = None,
         on_snapshot: Optional[SnapshotFn] = None,
         replanner: Optional[ReplanFn] = None,
+        executor_version: str = DEFAULT_EXECUTOR_VERSION,
     ):
         self.graph = graph
         self.executor = executor
@@ -261,17 +332,111 @@ class GraphRuntime:
         self.on_event = on_event
         self.on_snapshot = on_snapshot
         self.replanner = replanner
+        self.executor_version = str(executor_version or DEFAULT_EXECUTOR_VERSION)
         self._semaphore = threading.BoundedSemaphore(self.config.max_parallel)
         self._state_lock = threading.RLock()
         self._forced_skips: set[str] = set()
         self._replan_used = 0
 
+    @classmethod
+    def from_checkpoint(
+        cls,
+        checkpoint: Dict[str, Any],
+        executor: ExecutorFn,
+        *,
+        expected_executor_version: str = DEFAULT_EXECUTOR_VERSION,
+        config: Optional[GraphRuntimeConfig] = None,
+        cancel_event: Optional[threading.Event] = None,
+        on_event: Optional[EventFn] = None,
+        on_snapshot: Optional[SnapshotFn] = None,
+        replanner: Optional[ReplanFn] = None,
+    ) -> "GraphRuntime":
+        if not isinstance(checkpoint, dict):
+            raise GraphCheckpointError("graph checkpoint must be an object")
+        version = str(checkpoint.get("checkpoint_version") or "")
+        if version != GRAPH_CHECKPOINT_VERSION:
+            raise GraphCheckpointError(
+                f"unsupported graph checkpoint version: {version or 'missing'}"
+            )
+        executor_version = str(checkpoint.get("executor_version") or "")
+        if executor_version != str(expected_executor_version or DEFAULT_EXECUTOR_VERSION):
+            raise GraphCheckpointError(
+                f"executor version mismatch: checkpoint={executor_version or 'missing'} "
+                f"current={expected_executor_version or DEFAULT_EXECUTOR_VERSION}"
+            )
+        graph_snapshot = checkpoint.get("graph")
+        if not isinstance(graph_snapshot, dict):
+            raise GraphCheckpointError("graph checkpoint is missing graph state")
+        allowed_statuses = {status.value for status in NodeStatus}
+        for item in graph_snapshot.get("nodes") or []:
+            if not isinstance(item, dict):
+                raise GraphCheckpointError("graph checkpoint contains an invalid node")
+            raw_status = str(item.get("status") or NodeStatus.PENDING.value)
+            if raw_status not in allowed_statuses:
+                raise GraphCheckpointError(f"unknown node status: {raw_status}")
+            if int(item.get("attempt_count") or 0) < 0:
+                raise GraphCheckpointError(f"negative attempt count: {item.get('id')}")
+        graph = TaskGraph.from_snapshot(graph_snapshot)
+        expected_fingerprint = graph_fingerprint(graph, executor_version)
+        if str(checkpoint.get("graph_fingerprint") or "") != expected_fingerprint:
+            raise GraphCheckpointError("graph checkpoint fingerprint mismatch")
+        cls._prepare_resumed_graph(graph, executor_version)
+        runtime = cls(
+            graph,
+            executor,
+            config=config,
+            cancel_event=cancel_event,
+            on_event=on_event,
+            on_snapshot=on_snapshot,
+            replanner=replanner,
+            executor_version=executor_version,
+        )
+        runtime._replan_used = max(0, int(checkpoint.get("replan_used") or 0))
+        return runtime
+
+    @staticmethod
+    def _prepare_resumed_graph(graph: TaskGraph, executor_version: str) -> None:
+        for node in graph.nodes.values():
+            upstream = graph.upstream_results(node)
+            expected_input_hash = node_input_hash(node, upstream, executor_version)
+            if node.status == NodeStatus.DONE:
+                if not node.input_hash or node.input_hash != expected_input_hash:
+                    raise GraphCheckpointError(f"completed node input hash mismatch: {node.id}")
+                if node.side_effecting and not node.receipt:
+                    raise GraphCheckpointError(f"completed side-effect node has no receipt: {node.id}")
+                if node.receipt.get("kind") == "result_sha256" and node.receipt.get("sha256") != result_receipt(node.result).get("sha256"):
+                    raise GraphCheckpointError(f"completed node receipt mismatch: {node.id}")
+                continue
+            if node.status == NodeStatus.RUNNING:
+                if node.side_effecting and not node.idempotency_key:
+                    raise GraphCheckpointError(
+                        f"running side-effect node is not safe to resume: {node.id}"
+                    )
+                node.status = NodeStatus.PENDING
+                node.error = ""
+            if node.status == NodeStatus.PENDING and node.side_effecting and node.attempt_count > 0 and not node.idempotency_key:
+                raise GraphCheckpointError(
+                    f"attempted side-effect node is not safe to resume: {node.id}"
+                )
+
+    def checkpoint(self) -> Dict[str, Any]:
+        return {
+            "type": "graph_runtime",
+            "checkpoint_version": GRAPH_CHECKPOINT_VERSION,
+            "executor_version": self.executor_version,
+            "graph_fingerprint": graph_fingerprint(self.graph, self.executor_version),
+            "replan_used": self._replan_used,
+            "graph": self.graph.snapshot(),
+        }
+
     def execute(self) -> GraphExecutionResult:
         self.graph.validate()
         self._emit("graph_ready", self.graph.snapshot())
+        self._save_snapshot()
         while True:
             if self.cancel_event.is_set():
                 self._cancel_pending()
+                self._save_snapshot()
                 return self._result(interrupted=True)
             ready = self.graph.ready_nodes()
             if not ready:
@@ -303,18 +468,37 @@ class GraphRuntime:
         if self.cancel_event.is_set():
             with self._state_lock:
                 node.status = NodeStatus.CANCELLED
+            self._save_snapshot()
             return GraphCallResult(False, error="cancelled")
         with self._semaphore:
             with self._state_lock:
                 node.status = NodeStatus.RUNNING
-            self._emit("node_start", {"id": node.id, "executor": node.executor})
+                node.input_hash = node_input_hash(
+                    node,
+                    self.graph.upstream_results(node),
+                    self.executor_version,
+                )
+            self._emit("node_start", {
+                "id": node.id,
+                "executor": node.executor,
+                "input_hash": node.input_hash,
+            })
+            self._save_snapshot()
             result = GraphCallResult(False, error="execution failed")
             attempts = max(1, int(self.config.max_attempts or 1))
             for attempt in range(attempts):
                 if self.cancel_event.is_set() or (execution_cancel and execution_cancel.is_set()):
                     result = GraphCallResult(False, error="cancelled", retryable=False)
                     break
+                node.attempt_count += 1
+                self._save_snapshot()
                 result = self._run_attempt(node, execution_cancel)
+                if result.success and node.side_effecting and not result.receipt:
+                    result = GraphCallResult(
+                        False,
+                        error=f"side-effect node {node.id} returned no receipt",
+                        retryable=False,
+                    )
                 if result.success or not result.retryable:
                     break
                 node.retry_count = attempt + 1
@@ -338,7 +522,13 @@ class GraphRuntime:
                     node.status = NodeStatus.DONE
                     node.result = str(result.payload or "")
                     node.error = ""
-                    self._emit("node_done", {"id": node.id, "executor": node.executor})
+                    node.receipt = dict(result.receipt or result_receipt(node.result))
+                    self._emit("node_done", {
+                        "id": node.id,
+                        "executor": node.executor,
+                        "attempt_count": node.attempt_count,
+                        "receipt": dict(node.receipt),
+                    })
                 else:
                     was_cancelled = self.cancel_event.is_set() or bool(execution_cancel and execution_cancel.is_set())
                     node.status = NodeStatus.CANCELLED if was_cancelled else NodeStatus.FAILED
@@ -346,6 +536,7 @@ class GraphRuntime:
                     self._emit("node_failed", {"id": node.id, "executor": node.executor, "error": node.error})
                     if not was_cancelled and self.config.replan_on_failed:
                         self._try_replan("node_failed", node)
+            self._save_snapshot()
             return result
 
     def _run_attempt(
@@ -474,13 +665,7 @@ class GraphRuntime:
 
     def _save_snapshot(self) -> None:
         if self.on_snapshot:
-            self.on_snapshot(
-                {
-                    "type": "graph_runtime",
-                    "replan_used": self._replan_used,
-                    "graph": self.graph.snapshot(),
-                }
-            )
+            self.on_snapshot(self.checkpoint())
 
     def _emit(self, event: str, payload: Dict[str, Any]) -> None:
         if self.on_event:

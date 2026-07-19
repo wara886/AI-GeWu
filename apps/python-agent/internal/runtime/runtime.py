@@ -41,6 +41,7 @@ class RuntimeState:
     error: str = ""
     events: List[Dict[str, Any]] = field(default_factory=list)
     graph_state: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    graph_checkpoint: Optional[Dict[str, Any]] = field(default=None, repr=False)
     event_sink: Optional[Callable[[int, Dict[str, Any]], None]] = field(default=None, repr=False, compare=False)
 
     def start(self, mode: Optional[str] = None):
@@ -94,6 +95,10 @@ class RuntimeState:
         self.graph_state = dict(graph or {}) if graph else None
         self.updated_at = time.time()
 
+    def set_graph_checkpoint(self, checkpoint: Optional[Dict[str, Any]]):
+        self.graph_checkpoint = dict(checkpoint or {}) if checkpoint else None
+        self.updated_at = time.time()
+
     def snapshot(self) -> Dict[str, Any]:
         end = self.completed_at or self.updated_at or time.time()
         previous = self.started_at
@@ -120,6 +125,7 @@ class RuntimeState:
             "events": timeline,
             "total_duration_ms": max(0, int((end - self.started_at) * 1000)),
             "graph": self.graph(),
+            "graph_checkpoint": dict(self.graph_checkpoint or {}),
         }
 
     def graph(self) -> Dict[str, Any]:

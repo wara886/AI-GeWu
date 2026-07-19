@@ -18,6 +18,12 @@ class FakeInfrastructure:
     def append_run_event(self, run_id, seq, event):
         self.calls.append(("event", run_id, seq, event))
 
+    def write_run_checkpoint(self, run_id, owner_id, checkpoint):
+        self.calls.append(("checkpoint", run_id, owner_id, checkpoint))
+
+    def get_run_checkpoint(self, run_id, owner_id):
+        return {"run_id": run_id, "owner_id": owner_id, "checkpoint_version": "graph-runtime-v1"}
+
     def list_run_events(self, run_id, owner_id, after_seq=0, limit=200):
         return [{"seq": after_seq + 1, "event": "step", "data": {"event": "step"}}]
 
@@ -58,6 +64,18 @@ def test_run_repository_streams_incremental_events_only_when_enabled():
         ("event", "run-live", 1, {"event": "start"}),
     ]
     assert events[0]["seq"] == 5
+
+
+def test_run_repository_persists_and_reads_graph_checkpoint_only_when_enabled():
+    infrastructure = FakeInfrastructure()
+    repository = InfrastructureRunRepository(infrastructure, enabled=True)
+    checkpoint = {"checkpoint_version": "graph-runtime-v1", "graph": {"nodes": []}}
+
+    repository.write_checkpoint("run-graph", "alice", checkpoint)
+    restored = repository.get_checkpoint("run-graph", "alice")
+
+    assert infrastructure.calls == [("checkpoint", "run-graph", "alice", checkpoint)]
+    assert restored == {"run_id": "run-graph", "owner_id": "alice", "checkpoint_version": "graph-runtime-v1"}
 
 
 def test_runtime_event_sink_receives_monotonic_sequence_numbers():

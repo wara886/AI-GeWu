@@ -21,7 +21,17 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
-from internal.runtime import GraphCallResult, GraphNode, GraphRuntime, GraphRuntimeConfig, NodeStatus, TaskGraph
+from internal.runtime import (
+    DEFAULT_EXECUTOR_VERSION,
+    GraphCallResult,
+    GraphNode,
+    GraphRuntime,
+    GraphRuntimeConfig,
+    NodeStatus,
+    TaskGraph,
+    node_input_hash,
+    result_receipt,
+)
 
 
 TASK_DURATIONS_MS = (80, 100, 120, 90)
@@ -95,24 +105,36 @@ def retry_probe() -> dict:
 
 def resume_probe() -> dict:
     graph = TaskGraph([
-        GraphNode("write", "Side effect", "fixture"),
+        GraphNode(
+            "write",
+            "Side effect",
+            "fixture",
+            side_effecting=True,
+            idempotency_key="write:artifact.docx",
+        ),
         GraphNode("review", "Review", "fixture", depends_on=["write"]),
     ])
     graph.nodes["write"].status = NodeStatus.DONE
     graph.nodes["write"].result = "artifact.docx"
-    restored = TaskGraph.from_snapshot(graph.snapshot())
+    graph.nodes["write"].attempt_count = 1
+    graph.nodes["write"].input_hash = node_input_hash(graph.nodes["write"], {}, DEFAULT_EXECUTOR_VERSION)
+    graph.nodes["write"].receipt = result_receipt("artifact.docx")
+    checkpoint = GraphRuntime(graph, lambda *_: GraphCallResult(True, payload="unused")).checkpoint()
     called = []
 
     def execute(node, upstream, _cancel_event):
         called.append(node.id)
         return GraphCallResult(True, payload=upstream.get("write", "missing"))
 
-    result = GraphRuntime(restored, execute, config=GraphRuntimeConfig(max_attempts=1)).execute()
+    restored = GraphRuntime.from_checkpoint(checkpoint, execute, config=GraphRuntimeConfig(max_attempts=1))
+    result = restored.execute()
     return {
         "completed": result.completed,
         "executed_nodes": called,
         "completed_side_effect_replayed": "write" in called,
-        "artifact_preserved": restored.nodes["write"].result == "artifact.docx",
+        "artifact_preserved": restored.graph.nodes["write"].result == "artifact.docx",
+        "checkpoint_version": checkpoint.get("checkpoint_version"),
+        "receipt_verified": restored.graph.nodes["write"].receipt.get("kind") == "result_sha256",
     }
 
 
@@ -156,6 +178,7 @@ def run(repeats: int) -> dict:
         and resume["completed"]
         and not resume["completed_side_effect_replayed"]
         and resume["artifact_preserved"]
+        and resume["receipt_verified"]
     )
     return result
 

@@ -2586,6 +2586,22 @@ class UnifiedAgent:
             interrupted_at=runtime.interrupted_at,
         )
 
+    def _store_graph_checkpoint(self, runtime: Optional[RuntimeState], checkpoint: Dict[str, Any]) -> None:
+        if not runtime or not isinstance(checkpoint, dict):
+            return
+        runtime.set_graph(checkpoint.get("graph"))
+        runtime.set_graph_checkpoint(checkpoint)
+        repository = getattr(self, "run_repository", None)
+        writer = getattr(repository, "write_checkpoint", None)
+        if not callable(writer):
+            return
+        local = getattr(self, "_request_local", None)
+        owner = str(getattr(local, "user_id", "default_user") or "default_user") if local is not None else "default_user"
+        try:
+            writer(runtime.task_id, owner, checkpoint)
+        except Exception as exc:
+            logger.warning("图 checkpoint 写入被忽略: %s", exc)
+
     def _build_history_messages(self, query: str) -> List[Message]:
         raw = list(self.stm.get())
         if not raw or raw[-1].get("content") != query:
@@ -3626,7 +3642,7 @@ class UnifiedAgent:
 
         def on_snapshot(snapshot: Dict[str, Any]):
             if runtime:
-                runtime.set_graph(snapshot.get("graph"))
+                self._store_graph_checkpoint(runtime, snapshot)
 
         if runtime:
             runtime.total_steps = len(nodes)
@@ -3794,7 +3810,7 @@ class UnifiedAgent:
         def on_snapshot(snapshot: Dict[str, Any]):
             task["graph"] = snapshot.get("graph") or graph.snapshot()
             if runtime:
-                runtime.set_graph(task["graph"])
+                self._store_graph_checkpoint(runtime, snapshot)
 
         def replanner(reason: str, current_graph: TaskGraph, failed: Optional[GraphNode]):
             return self._replan_tool_graph(reason, current_graph, failed, query, tools_map, mem_prefix)
