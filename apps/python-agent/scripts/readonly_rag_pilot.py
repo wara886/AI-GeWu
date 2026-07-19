@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Run an isolated, real-tool read-only graph recovery pilot.
+
+The script seeds a temporary checkpoint directly into the additive run tables,
+calls the opt-in HTTP endpoint, verifies that only the pending RAG node ran,
+and removes the temporary run afterward. It never writes a document or runs a
+shell tool.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, Tuple
+from urllib import error, request
+
+from dotenv import load_dotenv
+
+APP_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(APP_ROOT / ".env", override=False)
+os.environ.setdefault("AGI_RUN_SHADOW_WRITE", "true")
+if str(APP_ROOT) not in sys.path:
+    sys.path.insert(0, str(APP_ROOT))
+
+from config.config import default_config
+from internal.agent.agent import UnifiedAgent
+from internal.infra.infra import Infrastructure
+from internal.runtime import (
+    GraphCallResult,
+    GraphNode,
+    GraphRuntime,
+    NodeStatus,
+    TaskGraph,
+    node_input_hash,
+    result_receipt,
+    tool_executor_version,
+)
+
+
+def _url(base_url: str, path: str) -> str:
+    return base_url.rstrip("/") + path
+
+
+def _json_request(
+    base_url: str,
+    method: str,
+    path: str,
+    *,
+    payload: Dict[str, Any] | None = None,
+    token: str = "",
+    timeout: float = 30.0,
+) -> Tuple[int, Dict[str, Any]]:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = request.Request(_url(base_url, path), data=body, headers=headers, method=method)
+    try:
+        with request.urlopen(req, timeout=timeout) as response:
+            return response.status, json.loads(response.read().decode("utf-8") or "{}")
+    except error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        return exc.code, json.loads(raw or "{}")
+
+
+def _authenticate(base_url: str) -> Tuple[str, str, str]:
+    username = f"readonly_pilot_{uuid.uuid4().hex[:8]}"
+    credentials = {"username": username, "password": "ReadOnlyPilot!2026"}
+    code, response = _json_request(base_url, "POST", "/api/auth/register", payload=credentials)
+    if code != 200 or not response.get("token"):
+        raise RuntimeError(f"pilot user registration failed: {code} {response}")
+    return str(response["token"]), str(response["user_id"]), username
+
+
+def run(base_url: str) -> Dict[str, Any]:
+    token, owner_id, username = _authenticate(base_url)
+    foreign_token, _foreign_id, _foreign_username = _authenticate(base_url)
+    cfg = default_config()
+    if not bool(getattr(cfg, "run_shadow_write_enabled", False)):
+        raise RuntimeError("AGI_RUN_SHADOW_WRITE must be enabled for the pilot")
+    infrastructure = Infrastructure(cfg)
+    agent = UnifiedAgent(cfg, infrastructure)
+    task_id = f"readonly_pilot_{uuid.uuid4().hex}"
+    started = time.monotonic()
+    try:
+        tools = agent.tool_executor._tool_map
+        executor_names = ["list_documents", "rag_search"]
+        version = tool_executor_version(tools, executor_names)
+        done = GraphNode(
+            "documents",
+            "已完成文档列表",
+            "list_documents",
+            status=NodeStatus.DONE,
+            result="seeded-document-list",
+            attempt_count=1,
+            receipt=result_receipt("seeded-document-list"),
+        )
+        pending = GraphNode(
+            "rag",
+            "检索知识库",
+            "rag_search",
+            params={"query": "容器化部署入门"},
+            depends_on=["documents"],
+        )
+        done.input_hash = node_input_hash(done, {}, version)
+        graph = TaskGraph([done, pending])
+        checkpoint = GraphRuntime(
+            graph,
+            lambda *_: GraphCallResult(True, payload="unused"),
+            executor_version=version,
+        ).checkpoint()
+        agent.run_repository.begin(
+            {"task_id": task_id, "status": "running", "phase": "executing"},
+            owner_id,
+        )
+        agent.run_repository.write_checkpoint(task_id, owner_id, checkpoint)
+
+        code, response = _json_request(
+            base_url,
+            "POST",
+            f"/api/tasks/{task_id}/resume-readonly",
+            token=token,
+            timeout=60,
+        )
+        foreign_code, _ = _json_request(
+            base_url,
+            "POST",
+            f"/api/tasks/{task_id}/resume-readonly",
+            token=foreign_token,
+            timeout=10,
+        )
+        nodes = {str(item.get("id")): item for item in response.get("graph", {}).get("nodes", [])}
+        observations = [str(item) for item in response.get("observations") or []]
+        checks = {
+            "http_completed": code == 200 and response.get("success") is True,
+            "done_node_not_replayed": nodes.get("documents", {}).get("attempt_count") == 1,
+            "pending_rag_completed_once": nodes.get("rag", {}).get("status") == "done" and nodes.get("rag", {}).get("attempt_count") == 1,
+            "rag_observation_returned": any("知识库" in item or "容器化" in item for item in observations),
+            "foreign_owner_isolated": foreign_code == 404,
+            "no_side_effect_executor": all(
+                str(item.get("executor")) in {"list_documents", "rag_search"}
+                for item in response.get("graph", {}).get("nodes", [])
+            ),
+        }
+        if not all(checks.values()):
+            raise AssertionError(f"read-only RAG pilot failed: {checks}; response={response}")
+        return {
+            "status": "passed",
+            "username": username,
+            "task_id": task_id,
+            "checkpoint_version": checkpoint.get("checkpoint_version"),
+            "executor_version": version,
+            "duration_ms": int((time.monotonic() - started) * 1000),
+            "observations_count": len(observations),
+            "checks": checks,
+        }
+    finally:
+        try:
+            if infrastructure._pg:
+                with infrastructure._pg.cursor() as cur:
+                    cur.execute("DELETE FROM agent_runs WHERE run_id = %s", (task_id,))
+        finally:
+            infrastructure.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base-url", default="http://127.0.0.1:8081")
+    args = parser.parse_args()
+    try:
+        result = run(args.base_url)
+    except (AssertionError, OSError, RuntimeError, TimeoutError, ValueError, error.URLError) as exc:
+        print(f"READONLY_RAG_PILOT_FAIL {exc}", file=sys.stderr)
+        return 1
+    print("READONLY_RAG_PILOT_OK " + json.dumps(result, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

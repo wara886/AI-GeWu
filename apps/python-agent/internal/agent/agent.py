@@ -571,6 +571,7 @@ class UnifiedAgent:
                 recovery = ReadOnlyGraphRecovery(
                     self.tool_executor,
                     prepare_context=lambda: self._activate_light_request_context(target_user),
+                    executor_overrides={"rag_search": self._rag_tool_retrieve_only},
                 )
                 return recovery.execute(checkpoint)
             finally:
@@ -1103,6 +1104,23 @@ class UnifiedAgent:
         if status == "insufficient_evidence":
             return "知识库中没有找到足够直接的依据。"
         return "知识库中未找到相关内容。"
+
+    def _rag_tool_retrieve_only(self, args: Dict[str, Any]) -> GraphCallResult:
+        """Resume a RAG node without entering answer generation."""
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return GraphCallResult(False, error="请提供知识库检索问题", retryable=False)
+        try:
+            rows, context, diagnostics = self.rag_retrieve_with_diagnostics(
+                query,
+                disable_rerank=True,
+            )
+        except Exception as exc:
+            return GraphCallResult(False, error=str(exc), retryable=False)
+        if rows and context:
+            return GraphCallResult(True, payload=f"【知识库只读检索结果】\n{context}")
+        reason = str((diagnostics or {}).get("reason") or "no_relevant_content")
+        return GraphCallResult(True, payload=f"知识库中未找到相关内容。检索状态：{reason}")
 
     def rag_ingest(self, document: str, *, title: str = "Uploaded Document", source_path: str = "upload", owner_id: str = "shared") -> int:
         return self.rag.ingest(document, title=title, source_path=source_path, owner_id=owner_id)

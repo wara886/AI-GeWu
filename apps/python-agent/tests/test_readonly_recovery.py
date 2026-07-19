@@ -106,3 +106,47 @@ def test_read_only_recovery_rejects_tool_schema_drift():
 
     with pytest.raises(GraphCheckpointError, match="executor version mismatch"):
         ReadOnlyGraphRecovery(ToolExecutor([changed])).execute(checkpoint)
+
+
+def test_read_only_recovery_can_override_execution_without_mutating_tool_contract():
+    calls = []
+
+    def full_rag(_args):
+        calls.append("full")
+        return "generated answer"
+
+    def retrieval_only(args):
+        calls.append("retrieve")
+        return GraphCallResult(True, payload=f"retrieved: {args['query']}")
+
+    tool = Tool(
+        "rag_search",
+        "Search",
+        [{"name": "query", "type": "string"}],
+        full_rag,
+    )
+    node = GraphNode(
+        "search",
+        "Search",
+        "rag_search",
+        params={"query": "Docker"},
+        depends_on=["ready"],
+    )
+    checkpoint = _checkpoint([tool], GraphNode(
+        "ready",
+        "Ready",
+        "rag_search",
+        params={"query": "seed"},
+        status=NodeStatus.DONE,
+        result="seed",
+        attempt_count=1,
+        receipt=result_receipt("seed"),
+    ), node)
+    result = ReadOnlyGraphRecovery(
+        ToolExecutor([tool]),
+        executor_overrides={"rag_search": retrieval_only},
+    ).execute(checkpoint)
+
+    assert result.completed is True
+    assert calls == ["retrieve"]
+    assert "retrieved: Docker" in result.observations

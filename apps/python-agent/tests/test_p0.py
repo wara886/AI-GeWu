@@ -3661,8 +3661,25 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('@app.post("/api/tasks/{task_id}/resume-readonly")', source)
         self.assertIn("graph_readonly_resume_enabled", source)
         self.assertIn("只读图恢复试点未启用", source)
+        self.assertIn("execution.completed and not execution.interrupted and not failed", source)
+        self.assertIn('elif failed or not execution.completed:', source)
         self.assertIn('@app.post("/api/snapshots/{task_id}/resume")', source)
         self.assertFalse(APIConfig().graph_readonly_resume_enabled)
+
+    def test_readonly_rag_recovery_uses_retrieval_without_generation_or_rerank(self):
+        calls = []
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.rag_retrieve_with_diagnostics = lambda query, **kwargs: (
+            [{"content": "Docker evidence"}],
+            "Docker evidence",
+            calls.append((query, kwargs)) or {"status": "ok"},
+        )
+
+        result = agent._rag_tool_retrieve_only({"query": "Docker"})
+
+        self.assertTrue(result.success)
+        self.assertIn("Docker evidence", result.payload)
+        self.assertEqual(calls, [("Docker", {"disable_rerank": True})])
 
     def test_cancel_is_scoped_to_current_user(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)

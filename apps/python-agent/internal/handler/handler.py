@@ -1952,10 +1952,17 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             execution = await asyncio.to_thread(agent.resume_read_only_checkpoint, checkpoint, owner)
         except GraphCheckpointError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
+        failed = bool(execution.errors)
+        if execution.interrupted:
+            status = "cancelled"
+        elif failed or not execution.completed:
+            status = "failed"
+        else:
+            status = "completed"
         return {
-            "success": bool(execution.completed),
+            "success": bool(execution.completed and not execution.interrupted and not failed),
             "task_id": task_id,
-            "status": "completed" if execution.completed else ("cancelled" if execution.interrupted else "failed"),
+            "status": status,
             "observations": execution.observations,
             "errors": execution.errors,
             "graph": execution.graph,

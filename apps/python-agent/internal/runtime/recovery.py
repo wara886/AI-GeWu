@@ -67,10 +67,12 @@ class ReadOnlyGraphRecovery:
         *,
         allowed_executors: Iterable[str] = READ_ONLY_EXECUTORS,
         prepare_context: Optional[Callable[[], None]] = None,
+        executor_overrides: Optional[Dict[str, Callable[[Dict[str, Any]], GraphCallResult]]] = None,
     ):
         self.tool_executor = tool_executor
         self.allowed_executors = frozenset(str(item) for item in allowed_executors)
         self.prepare_context = prepare_context
+        self.executor_overrides = dict(executor_overrides or {})
 
     def execute(
         self,
@@ -101,6 +103,12 @@ class ReadOnlyGraphRecovery:
             if self.prepare_context is not None:
                 self.prepare_context()
             params = _resolve_params(node.params, upstream)
+            override = self.executor_overrides.get(node.executor)
+            if override is not None:
+                result = override(params)
+                if not isinstance(result, GraphCallResult):
+                    raise TypeError(f"recovery override must return GraphCallResult: {node.executor}")
+                return result
             result = self.tool_executor.call_structured(node.executor, params).to_call_result()
             return GraphCallResult(
                 success=result.success,
