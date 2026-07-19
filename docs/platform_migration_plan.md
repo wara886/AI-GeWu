@@ -446,3 +446,5 @@ P0 完成后设置第一个人工停止点，确认客户端无回归再进入 P
 | 2026-07-19 | P1.5 后台 Worker 租约丢失传播 | `603174f` | 通过 | `525 passed`；真实 PostgreSQL 试验确认旧 handler 停止、新 Worker 不继承旧信号、接管后仅完成一次 | 保留论文 Worker 试点；其他长任务暂不扩展 |
 | 2026-07-19 | P1.5 大文档后台入库前置审计 | 不适用 | 暂缓 | 现有上传原文件未持久化；RAG 跨 PostgreSQL、Milvus、Elasticsearch、Neo4j 分步写入，缺少取消后的不可见 staging 与恢复源文件 | 直接后台化存在半入库和无法续跑风险；先实施 P2.1 文件工作区，再重新评审 |
 | 2026-07-19 | P2.1 持久化原文件 staging | `3dbcbee` | 通过 | `532 passed`、5 Vue、build、Smoke；真实上传验证同用户去重、跨用户隔离、固定 `.source`、状态映射和内部路径隐藏 | 默认关闭；仅建立可恢复源文件与元数据边界，尚未启用大文档后台入库 |
+| 2026-07-19 | P1.5 大文档不可见 staging 门禁 | `4097148` | 通过 | `532 passed`；真实 PostgreSQL 验证 staging 不进入 allowed/list/recent，publish 后一次可见，失败 staging 可清理 | 同步入库默认 `visible=TRUE`；后台 chunk 在完整发布前保持不可见 |
+| 2026-07-19 | P1.5 可恢复大文档入库 Worker | `481beee` | 通过 | `538 passed`、5 Vue、build、Smoke；真实 202 成功、运行中取消、SIGKILL 后同 task 接管；恢复任务 attempts=2，175 chunks 无重复 | 文件工作区与 Worker 均默认关闭；客户端 UI 暂不启用后台上传路径 |
