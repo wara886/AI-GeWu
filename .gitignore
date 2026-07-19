@@ -35,6 +35,8 @@ node_modules/
 # Local Python-agent evaluation output.
 apps/python-agent/results/
 apps/python-agent/data/skillhub/
+# User-uploaded image/audio analysis artifacts contain private runtime data.
+apps/python-agent/data/multimodal/
 # Downloaded papers, generated reports, task state and schedules are per-user
 # runtime artifacts.  Keep the trusted Skill implementation under
 # internal/skills/catalog tracked, but never commit research PDFs or reports.
@@ -42,6 +44,7 @@ apps/python-agent/papers/
 
 # Local implementation comparison notes.
 docs/go_alignment_status.md
+docs/go_python_runtime_alignment.md
 PROJECT_HANDOFF.md
 
 最终简历杀器.md

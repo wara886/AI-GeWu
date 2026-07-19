@@ -55,6 +55,22 @@ def paper(track: str, index: int, path: Path) -> dict:
 
 
 class PaperDailyDedupTests(unittest.TestCase):
+    def test_request_honors_session_deadline_and_uses_bounded_retry(self):
+        module = load_fetch_module()
+        session = MagicMock()
+        session._agi_deadline = module.time.monotonic() - 1
+
+        with self.assertRaisesRegex(TimeoutError, "deadline"):
+            module.request(session, "https://example.org", timeout=(6, 25))
+
+        session._agi_deadline = None
+        response = MagicMock(status_code=503)
+        session.get.side_effect = [response, response]
+        with patch.object(module.time, "sleep", return_value=None):
+            with self.assertRaises(RuntimeError):
+                module.request(session, "https://example.org", timeout=(1, 1))
+        self.assertEqual(session.get.call_count, 2)
+
     def test_analysis_json_retries_after_non_json_model_output(self):
         class FlakyLLM:
             def __init__(self):
@@ -72,6 +88,31 @@ class PaperDailyDedupTests(unittest.TestCase):
         self.assertEqual(result["one_liner"], "ok")
         self.assertEqual(runner.llm.calls, 2)
 
+    def test_analysis_json_parser_accepts_fence_and_surrounding_text(self):
+        raw = '分析完成：```json\n{"one_liner":"ok", "results": []}\n```\n以上。'
+
+        result = PaperDailyDigestRunner._parse_json_object(raw)
+
+        self.assertEqual(result["one_liner"], "ok")
+
+    def test_analysis_json_failure_contains_attempt_diagnostics(self):
+        class InvalidLLM:
+            def chat_json(self, messages, system_prompt="", max_completion_tokens=4096):
+                return "模型输出被截断"
+
+        runner = object.__new__(PaperDailyDigestRunner)
+        runner.llm = InvalidLLM()
+
+        with self.assertRaisesRegex(RuntimeError, "已尝试 2 次；错误类型：AnalysisJSONError, AnalysisJSONError"):
+            runner._request_analysis_json("paper", "strict json")
+
+    def test_failed_chunk_fallback_is_explicit_and_not_reported_as_verified(self):
+        fallback = PaperDailyDigestRunner._fallback_chunk_analysis("第 2/2 个证据块未生成合法 JSON")
+
+        self.assertEqual(fallback["results"], [])
+        self.assertIn("analysis_warning", fallback)
+        self.assertEqual(fallback["one_liner"], "未报告")
+
     def test_chunk_merge_falls_back_to_bounded_deterministic_merge(self):
         class InvalidLLM:
             def chat_json(self, messages, system_prompt="", max_completion_tokens=4096):
@@ -82,12 +123,14 @@ class PaperDailyDedupTests(unittest.TestCase):
         analyses = [
             {
                 "one_liner": "结论 A", "overview_zh": "概述 A", "abstract_zh": "摘要 A",
+                "why_read": "值得看图 2 的方法对比，适合做复现实验的读者。",
                 "innovations": ["创新 A"], "method": "方法 A", "data_setup": "设置 A",
                 "baselines": ["基线 A"], "limitations": ["局限 A"], "reproducibility": "代码 A",
                 "results": [{"metric": "Accuracy", "value": "91%", "evidence_location": "p. 3", "evidence_quote": "x" * 300}],
             },
             {
                 "one_liner": "结论 B", "overview_zh": "概述 B", "abstract_zh": "摘要 B",
+                "why_read": "值得看表 3 的消融结果，适合评估 Agent 的读者。",
                 "innovations": ["创新 B"], "method": "方法 B", "data_setup": "设置 B",
                 "baselines": ["基线 B"], "limitations": ["局限 B"], "reproducibility": "代码 B",
                 "results": [{"metric": "Latency", "value": "12ms", "evidence_location": "p. 9", "evidence_quote": "evidence"}],
@@ -100,6 +143,7 @@ class PaperDailyDedupTests(unittest.TestCase):
         self.assertEqual(len(merged["results"]), 2)
         self.assertLessEqual(len(merged["results"][0]["evidence_quote"]), 160)
         self.assertIn("创新 A", merged["innovations"])
+        self.assertIn("图 2", merged["why_read"])
 
     def test_retry_reuses_the_failed_tasks_downloaded_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -288,7 +332,7 @@ class PaperDailyDedupTests(unittest.TestCase):
             cache_root.mkdir()
             cached = {
                 "title": "Cached paper", "overview_zh": "cached", "results": [],
-                "pdf_path": "/old/path.pdf", "sha256": sha,
+                "pdf_path": "/old/path.pdf", "sha256": sha, "analysis_schema_version": 3,
             }
             (cache_root / f"{sha}.json").write_text(json.dumps(cached), encoding="utf-8")
 
@@ -400,6 +444,7 @@ class PaperDailyDedupTests(unittest.TestCase):
                     "report": str(report),
                 },
             }
+            runner._completed_task_is_reusable = MagicMock(return_value=True)
             runner._executor.submit = MagicMock()
 
             result = runner.start(user_id="alice", run_date="2026-07-14", per_track=2)
@@ -408,6 +453,47 @@ class PaperDailyDedupTests(unittest.TestCase):
             self.assertTrue(result["reused_existing"])
             self.assertFalse(stale.exists())
             runner._executor.submit.assert_not_called()
+            runner.shutdown()
+
+    def test_stale_completed_report_is_rebuilt_from_existing_pdfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            skillhub.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(), skillhub=skillhub, app_root=str(APP_ROOT),
+                output_root=str(root / "papers"), enable_scheduler=False,
+            )
+            run_dir = runner._task_run_dir("alice", "2026-07-14", "legacy")
+            papers = []
+            for index, track in enumerate(("non-imaging-optics", "ai-agent"), start=1):
+                path = run_dir / track / f"{index:02d}.pdf"
+                write_pdf(path, f"-{track}".encode())
+                papers.append(paper(track, index, path))
+            manifest = run_dir / "manifest.json"
+            manifest.write_text(json.dumps({"complete": True, "papers": papers}), encoding="utf-8")
+            analysis = run_dir / "analysis.json"
+            digest = run_dir / "digest.json"
+            report = run_dir / "legacy.docx"
+            analysis.write_text(json.dumps({"papers": []}), encoding="utf-8")
+            digest.write_text(json.dumps({"papers": []}), encoding="utf-8")
+            report.write_bytes(b"legacy")
+            runner._tasks["legacy"] = {
+                "task_id": "legacy", "user_id": "alice", "owner_hash": runner._owner_hash("alice"),
+                "date": "2026-07-14", "status": "completed", "created_at": "2026-07-14T08:00:00+08:00",
+                "papers_per_track": 1, "paper_count": 2, "run_dir": str(run_dir),
+                "artifacts": {
+                    "pdfs": [item["pdf_path"] for item in papers], "manifest": str(manifest),
+                    "analysis": str(analysis), "digest": str(digest), "report": str(report),
+                },
+            }
+            runner._executor.submit = MagicMock()
+
+            replacement = runner.start(user_id="alice", run_date="2026-07-14", per_track=1)
+
+            self.assertEqual(replacement["retry_of"], "legacy")
+            self.assertEqual(runner._tasks["legacy"]["status"], "superseded")
+            runner._executor.submit.assert_called_once()
             runner.shutdown()
 
     def test_force_new_creates_incremental_two_paper_task_after_completed_daily_digest(self):
@@ -477,6 +563,7 @@ class PaperDailyDedupTests(unittest.TestCase):
                 "title": f"Paper {track} {index}",
                 "overview_zh": "概述",
                 "abstract_zh": "摘要",
+                "why_read": "值得看关键结果图，适合该方向研究者。",
                 "innovations": ["创新"],
                 "results": [{"metric": "accuracy", "value": "90%"}],
                 "landing_url": "https://example.org/paper",
@@ -489,6 +576,64 @@ class PaperDailyDedupTests(unittest.TestCase):
         self.assertEqual(len(module.validate({"papers": four})), 4)
         with self.assertRaises(ValueError):
             module.validate({"papers": two[:1]})
+
+    def test_word_digest_uses_requested_chinese_and_latin_fonts(self):
+        module = load_build_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "digest.docx"
+            papers = []
+            for track in ("非成像光学", "Agent"):
+                papers.append({
+                    "track": track,
+                    "title": f"{track} CPC Agent 2026",
+                    "authors": ["A. Author"],
+                    "venue": "Test Venue",
+                    "published": "2026-07-18",
+                    "one_liner": "结论 92%",
+                    "overview_zh": "中文概述 with Agent 92%.",
+                    "abstract_zh": "中文摘要。",
+                    "why_read": "值得看 Figure 2 的 92% 结果，适合该方向研究者。",
+                    "innovations": ["创新一"],
+                    "results": [{"metric": "Accuracy", "value": "92%", "evidence_location": "p. 2"}],
+                    "landing_url": "https://example.org/paper",
+                })
+            module.build({
+                "date": "2026-07-18", "retrieved_at": "2026-07-18T08:00:00+08:00", "papers": papers,
+            }, output)
+
+            from docx import Document
+            from docx.oxml.ns import qn
+
+            doc = Document(output)
+            normal = doc.styles["Normal"]
+            heading = doc.styles["Heading 3"]
+            title_run = next(run for paragraph in doc.paragraphs for run in paragraph.runs if "论文前沿日报" in run.text)
+            self.assertEqual(normal.font.size.pt, 12.0)
+            self.assertEqual(normal._element.rPr.rFonts.get(qn("w:eastAsia")), "宋体")
+            self.assertEqual(normal._element.rPr.rFonts.get(qn("w:ascii")), "Times New Roman")
+            self.assertEqual(heading.font.size.pt, 14.0)
+            self.assertEqual(heading._element.rPr.rFonts.get(qn("w:eastAsia")), "黑体")
+            self.assertEqual(title_run.font.size.pt, 26.0)
+            self.assertEqual(title_run._element.rPr.rFonts.get(qn("w:eastAsia")), "黑体")
+            self.assertTrue(any("这篇论文值得看的地方" in p.text for p in doc.paragraphs))
+            self.assertEqual(PaperDailyDigestRunner._audit_word_report(output), {"ok": True, "errors": []})
+
+            legacy = Path(tmp) / "legacy.docx"
+            Document().save(legacy)
+            self.assertFalse(PaperDailyDigestRunner._audit_word_report(legacy)["ok"])
+
+    def test_original_figure_requires_explicit_reuse_license(self):
+        runner = object.__new__(PaperDailyDigestRunner)
+        result = [{"evidence_verified": True, "evidence_page": 2}]
+
+        path, caption, source, reason = runner._extract_permitted_key_figure(
+            Path("paper.pdf"), result, license_text="all rights reserved",
+        )
+
+        self.assertEqual((path, caption, source), ("", "", ""))
+        self.assertIn("未明确允许", reason)
+        self.assertTrue(runner._license_allows_figure_reuse("CC BY 4.0"))
+        self.assertFalse(runner._license_allows_figure_reuse("arXiv"))
 
     def test_history_state_matches_doi_arxiv_title_url_and_sha(self):
         module = load_fetch_module()

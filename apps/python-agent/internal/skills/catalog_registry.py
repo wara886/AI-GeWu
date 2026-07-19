@@ -45,7 +45,7 @@ def build_marketplace(manifest_type: Type) -> Dict[str, object]:
             ],
             "https://github.com/wara886/AGI-saber",
             ["network:academic-search", "filesystem:papers", "document:write"],
-            version="1.3.0",
+            version="1.4.0",
             network_required=True,
             input_schema={"mode": "dry-run|execute", "date": "YYYY-MM-DD", "papers_per_track": 2, "tracks": ["non-imaging-optics", "ai-agent"]},
             output_schema={"pdfs": 4, "manifest": "json", "analysis": "json", "report": "docx"},

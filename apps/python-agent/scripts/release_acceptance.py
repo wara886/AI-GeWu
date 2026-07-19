@@ -58,6 +58,20 @@ def _require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def _authenticate(base_url: str, username: str, password: str) -> Tuple[str, str]:
+    credentials = {"username": username, "password": password}
+    try:
+        code, response = _request_json(base_url, "POST", "/api/auth/login", payload=credentials)
+    except error.HTTPError as exc:
+        code, response = exc.code, {}
+    if code != 200:
+        code, response = _request_json(base_url, "POST", "/api/auth/register", payload=credentials)
+    token = str(response.get("token") or "")
+    user_id = str(response.get("user_id") or "")
+    _require(code == 200 and token and user_id, f"authentication failed for {username}")
+    return token, user_id
+
+
 def _contains(text: str, *terms: str) -> bool:
     lowered = str(text or "").lower()
     return all(term.lower() in lowered for term in terms)
@@ -139,11 +153,15 @@ class AcceptanceRun:
         return f"mode=chat; answer_chars={len(data.get('answer') or '')}"
 
     def intent_and_learning_context(self) -> str:
-        user_id = f"release_intent_{self.run_id}"
+        token, user_id = _authenticate(
+            self.base_url,
+            f"releaseintent{self.run_id}",
+            "ReleaseGate!2026",
+        )
         _code, clarified = _request_json(self.base_url, "POST", "/api/chat", payload={
             "message": "Docker 和 K8s 怎么学？",
             "user_id": user_id,
-        })
+        }, headers={"Authorization": f"Bearer {token}"})
         candidates = (clarified.get("intent_result") or {}).get("candidates") or []
         _require(clarified.get("mode") == "clarify" and len(candidates) == 3, "intent clarification did not expose three choices")
         _code, plan = _request_json(self.base_url, "POST", "/api/chat", payload={
@@ -152,7 +170,7 @@ class AcceptanceRun:
             "intent_override": "learning_plan",
             "intent_override_note": "制定学习计划",
             "user_id": user_id,
-        })
+        }, headers={"Authorization": f"Bearer {token}"})
         answer = plan.get("answer") or ""
         _require(plan.get("mode") == "learning_plan", f"learning plan routed to {plan.get('mode')}")
         _require(not _model_unavailable(answer), "learning-plan model provider unavailable")
@@ -214,23 +232,33 @@ class AcceptanceRun:
         return f"doc_id={self.uploaded_doc_id}; chunks={uploaded.get('chunk_count')}; sources={len(sources)}"
 
     def memory_isolation(self) -> str:
-        user_a = "release_acceptance_memory_a"
-        user_b = "release_acceptance_memory_b"
+        token_a, user_a = _authenticate(self.base_url, f"release memory a {self.run_id}".replace(" ", ""), "ReleaseGate!2026")
+        token_b, user_b = _authenticate(self.base_url, f"release memory b {self.run_id}".replace(" ", ""), "ReleaseGate!2026")
         marker = "SABER-MEMORY-A1"
         _code, stored = _request_json(self.base_url, "POST", "/api/chat", payload={
             "message": f"请记住我的验收代号是 {marker}，只回复已记住。",
             "explicit": True,
             "user_id": user_a,
-        })
+        }, headers={"Authorization": f"Bearer {token_a}"})
         _require(stored.get("success") is True and stored.get("mode") == "chat", "memory write request failed")
         deadline = time.monotonic() + 15
         memory_a: Dict[str, Any] = {}
         while time.monotonic() < deadline:
-            _code, memory_a = _request_json(self.base_url, "GET", f"/api/memory?user_id={user_a}")
+            _code, memory_a = _request_json(
+                self.base_url,
+                "GET",
+                f"/api/memory?user_id={user_a}",
+                headers={"Authorization": f"Bearer {token_a}"},
+            )
             if int(memory_a.get("long_term_count") or 0) > 0 or marker in json.dumps(memory_a, ensure_ascii=False):
                 break
             time.sleep(0.2)
-        _code, memory_b = _request_json(self.base_url, "GET", f"/api/memory?user_id={user_b}")
+        _code, memory_b = _request_json(
+            self.base_url,
+            "GET",
+            f"/api/memory?user_id={user_b}",
+            headers={"Authorization": f"Bearer {token_b}"},
+        )
         _require(int(memory_a.get("long_term_count") or 0) > 0, "user A memory was not stored")
         _require(marker not in json.dumps(memory_b, ensure_ascii=False), "user A memory leaked into user B")
         return f"user_a_ltm={memory_a.get('long_term_count')}; user_b_ltm={memory_b.get('long_term_count')}"

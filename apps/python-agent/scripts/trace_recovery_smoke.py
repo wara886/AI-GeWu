@@ -22,10 +22,13 @@ def _request_json(
     path: str,
     *,
     payload: Dict[str, Any] | None = None,
+    token: str = "",
     timeout: float = 30.0,
 ) -> Tuple[int, Dict[str, Any]]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if body is not None:
         headers["Content-Type"] = "application/json"
     req = request.Request(_url(base_url, path), data=body, headers=headers, method=method)
@@ -42,9 +45,20 @@ def _require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def _authenticate(base_url: str, username: str, password: str) -> Tuple[str, str]:
+    credentials = {"username": username, "password": password}
+    code, response = _request_json(base_url, "POST", "/api/auth/login", payload=credentials)
+    if code != 200:
+        code, response = _request_json(base_url, "POST", "/api/auth/register", payload=credentials)
+    token = str(response.get("token") or "")
+    user_id = str(response.get("user_id") or "")
+    _require(code == 200 and token and user_id, f"authentication failed for {username}")
+    return token, user_id
+
+
 def run(base_url: str) -> Dict[str, Any]:
-    user_a = "trace_smoke_user_a"
-    user_b = "trace_smoke_user_b"
+    token_a, user_a = _authenticate(base_url, "trace_smoke_user_a", "TraceSmoke!2026")
+    token_b, user_b = _authenticate(base_url, "trace_smoke_user_b", "TraceSmoke!2026")
     started = time.monotonic()
 
     _code, success = _request_json(base_url, "POST", "/api/chat", payload={
@@ -52,23 +66,24 @@ def run(base_url: str) -> Dict[str, Any]:
         "selected_tools": ["exec_command"],
         "explicit": True,
         "user_id": user_a,
-    })
+    }, token=token_a)
     success_task = str((success.get("task") or {}).get("task_id") or "")
     _require(success.get("success") is True and success_task, "successful task did not return a task id")
 
-    code, trace = _request_json(base_url, "GET", f"/api/tasks/{success_task}/trace?user_id={user_a}")
+    code, trace = _request_json(base_url, "GET", f"/api/tasks/{success_task}/trace?user_id={user_a}", token=token_a)
     _require(code == 200 and trace.get("status") == "completed", "completed task trace is invalid")
     _require(trace.get("user_id") == user_a, "trace owner is missing or incorrect")
     _require((trace.get("tool_call") or {}).get("success") is True, "successful tool result missing from trace")
     _require(len(trace.get("timeline") or []) >= 3, "completed task timeline is incomplete")
 
-    foreign_code, _foreign = _request_json(base_url, "GET", f"/api/tasks/{success_task}/trace?user_id={user_b}")
+    foreign_code, _foreign = _request_json(base_url, "GET", f"/api/tasks/{success_task}/trace?user_id={user_b}", token=token_b)
     _require(foreign_code == 404, "another user can read the task trace")
 
     replay_code, replay = _request_json(
         base_url,
         "POST",
         f"/api/snapshots/{success_task}/replay?user_id={user_a}",
+        token=token_a,
     )
     _require(replay_code == 200 and len(replay.get("timeline") or []) >= 3, "task replay failed")
 
@@ -82,6 +97,7 @@ def run(base_url: str) -> Dict[str, Any]:
             "explicit": True,
             "user_id": user_a,
         },
+        token=token_a,
     )
     resume_answer = resumed.get("answer") or ""
     _require(resume_code == 200 and "未重新调用" in resume_answer, "status-only resume failed")
@@ -93,20 +109,20 @@ def run(base_url: str) -> Dict[str, Any]:
         "selected_tools": ["exec_command"],
         "explicit": True,
         "user_id": user_a,
-    })
+    }, token=token_a)
     failed_task = str((failed.get("task") or {}).get("task_id") or "")
     _require(failed.get("success") is False and failed_task, "blocked command did not produce a failed task")
-    _code, failed_trace = _request_json(base_url, "GET", f"/api/tasks/{failed_task}/trace?user_id={user_a}")
+    _code, failed_trace = _request_json(base_url, "GET", f"/api/tasks/{failed_task}/trace?user_id={user_a}", token=token_a)
     _require(failed_trace.get("status") == "failed", "failed task trace lost its status")
     _require((failed_trace.get("tool_call") or {}).get("success") is False, "failed tool result missing from trace")
     _require(bool(failed_trace.get("error")), "failed task trace lost its error")
 
-    _code, listed = _request_json(base_url, "GET", f"/api/snapshots?limit=10&user_id={user_a}")
+    _code, listed = _request_json(base_url, "GET", f"/api/snapshots?limit=10&user_id={user_a}", token=token_a)
     listed_ids = {item.get("task_id") for item in listed.get("snapshots") or []}
     _require({success_task, failed_task}.issubset(listed_ids), "owned tasks missing from snapshot list")
     _require(all((item.get("state") or {}).get("user_id") == user_a for item in listed.get("snapshots") or []), "snapshot list contains another user")
 
-    _code, foreign_list = _request_json(base_url, "GET", f"/api/snapshots?limit=10&user_id={user_b}")
+    _code, foreign_list = _request_json(base_url, "GET", f"/api/snapshots?limit=10&user_id={user_b}", token=token_b)
     foreign_ids = {item.get("task_id") for item in foreign_list.get("snapshots") or []}
     _require(success_task not in foreign_ids and failed_task not in foreign_ids, "tasks leaked through snapshot list")
 

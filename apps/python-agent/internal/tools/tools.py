@@ -272,8 +272,9 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
         return "Tavily 搜索未配置：请设置 AGI_SEARCH_API_KEY 或 TAVILY_API_KEY。"
 
     requested_results = max(1, min(int(args.get("max_results", 3) or 3), 8))
+    expanded_query = _expand_web_search_query(query)
     payload = {
-        "query": _expand_web_search_query(query),
+        "query": expanded_query,
         "search_depth": "basic",
         # Tavily's generated answer can merge unrelated claims. The product
         # model must synthesize only from inspectable source snippets.
@@ -292,7 +293,7 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
         logger.warning("Tavily 搜索失败: %s", e)
         return f"Tavily 搜索失败：{e}"
 
-    results = _filter_web_results(data.get("results") or [], limit=requested_results, query=query)
+    results = _filter_web_results(data.get("results") or [], limit=requested_results, query=expanded_query)
     lines = [f"Tavily 搜索结果：{query}"]
     if not results:
         lines.append("没有找到可核验的非社交媒体来源。")
@@ -330,6 +331,9 @@ def _official_search_domains(query: str) -> List[str]:
         (r"\bneo4j\b|\bcypher\b", ["neo4j.com"]),
         (r"周杰伦|jay\s*chou", ["jvrmusic.com", "youtube.com", "music.apple.com", "open.spotify.com"]),
         (r"梅西|lionel\s*messi|世界杯|world\s*cup", ["fifa.com", "afa.com.ar", "intermiamicf.com", "reuters.com", "espn.com"]),
+        (r"亚马尔|lamine\s*yamal", ["fifa.com", "fcbarcelona.com", "espn.com"]),
+        (r"爱琴海.*(?:专辑|歌曲|歌手|唱)|(?:专辑|歌曲|歌手|唱).{0,12}爱琴海", ["jvrmusic.com", "music.apple.com", "youtube.com"]),
+        (r"\bagent\b|智能体", ["arxiv.org", "openreview.net", "openai.com", "anthropic.com", "modelcontextprotocol.io"]),
     ]
     domains: List[str] = []
     for pattern, candidates in rules:
@@ -345,11 +349,24 @@ def _expand_web_search_query(query: str) -> str:
     aliases = (
         (("周杰伦", "jay chou"), "Jay Chou JVR Music"),
         (("梅西", "lionel messi"), "Lionel Messi"),
+        (("亚马尔", "拉明·亚马尔", "lamine yamal"), "Lamine Yamal"),
         (("世界杯", "world cup"), "FIFA World Cup"),
     )
     for markers, alias in aliases:
         if any(marker in lowered for marker in markers) and alias.lower() not in lowered:
             additions.append(alias)
+    if "爱琴海" in lowered and any(marker in lowered for marker in ("专辑", "歌曲", "歌手", "唱")):
+        additions.extend(["Jay Chou", "JVR Music", "太阳之子", "official song"])
+    if "亚马尔" in lowered or "lamine yamal" in lowered:
+        additions.append("Spain")
+        if any(marker in lowered for marker in ("决赛", "final")):
+            additions.append("FIFA World Cup final")
+        if any(marker in lowered for marker in ("年龄", "多大", "age")):
+            additions.append("date of birth FC Barcelona official")
+    if re.search(r"\bagent\b|智能体", lowered) and any(
+        marker in lowered for marker in ("架构", "范式", "loop", "react", "最先进", "latest")
+    ):
+        additions.extend(["agent loop ReAct planning tool use state research paper", "arXiv"])
     if (
         re.search(r"(?<![a-z0-9])cpc(?![a-z0-9])", lowered)
         and any(marker in lowered for marker in ("非成像", "光学", "聚光", "non-imaging", "nonimaging", "optics", "concentrator"))
@@ -391,7 +408,7 @@ def _filter_web_results(results: List[Dict[str, Any]], *, limit: int, query: str
         "最新", "新歌", "新专辑", "首发", "发行", "主打", "latest", "new song", "new single",
         "new album", time.strftime("%Y"),
     )
-    filtered: List[Dict[str, Any]] = []
+    candidates: List[tuple[int, Dict[str, Any]]] = []
     seen_urls = set()
     for item in results:
         if not isinstance(item, dict):
@@ -405,17 +422,53 @@ def _filter_web_results(results: List[Dict[str, Any]], *, limit: int, query: str
             continue
         title = str(item.get("title") or "").lower()
         content = str(item.get("content") or "").lower()
+        searchable = f"{title} {content} {host}"
         if strict_latest_music and not any(marker in title for marker in latest_title_markers):
             continue
         if optical_cpc and not any(marker in f"{title} {content}" for marker in optical_cpc_markers):
             continue
+        if ("亚马尔" in query_text or "lamine yamal" in query_text) and not any(
+            marker in searchable for marker in ("亚马尔", "yamal", "spain", "fifa world cup")
+        ):
+            continue
+        if "爱琴海" in query_text and any(marker in query_text for marker in ("jay chou", "jvr music", "太阳之子")) and not any(
+            marker in searchable for marker in ("爱琴海", "egean", "jay chou", "周杰伦", "太阳之子", "jvr")
+        ):
+            continue
+        if re.search(r"\bagent\b|智能体", query_text) and not any(
+            marker in searchable for marker in ("agent", "agentic", "react", "loop", "mcp", "智能体", "multi-agent")
+        ):
+            continue
         if url in seen_urls:
             continue
         seen_urls.add(url)
-        filtered.append(item)
-        if len(filtered) >= max(1, int(limit or 1)):
-            break
-    return filtered
+        score = 0
+        authoritative_hosts = (
+            "fifa.com", "fcbarcelona.com", "jvrmusic.com", "music.apple.com",
+            "arxiv.org", "openreview.net", "openai.com", "anthropic.com", "modelcontextprotocol.io",
+            "reuters.com", "espn.com", "docs.", ".gov", ".edu",
+        )
+        if any(host == value or host.endswith("." + value) or value in host for value in authoritative_hosts):
+            score += 100
+        if "爱琴海" in query_text and host == "youtube.com":
+            score += 100
+        if any(marker in title for marker in ("official", "官方", "fifa", "jvr", "arxiv")):
+            score += 30
+        if any(marker in host for marker in ("medium.com", "substack.com", "blog", "bixuebihui", "datasciencedojo")):
+            score -= 25
+        if any(marker in searchable for marker in ("2026", "latest", "最新", "final", "决赛")):
+            score += 8
+        if "爱琴海" in query_text:
+            if any(marker in title for marker in ("爱琴海", "egean sea")):
+                score += 90
+            if any(marker in title for marker in ("太阳之子", "children of the sun")):
+                score += 35
+        if any(marker in query_text for marker in ("决赛", "final")):
+            score += 60 if any(marker in searchable for marker in ("决赛", "final", "championship match")) else -20
+        candidates.append((score, item))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [item for _score, item in candidates[:max(1, int(limit or 1))]]
 
 
 def _sanitize_web_snippet(value: Any) -> str:

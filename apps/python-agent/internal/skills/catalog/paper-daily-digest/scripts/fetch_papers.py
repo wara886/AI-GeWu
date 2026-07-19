@@ -7,6 +7,7 @@ import argparse
 from difflib import SequenceMatcher
 import hashlib
 import json
+import os
 import re
 import sys
 import time
@@ -96,12 +97,22 @@ def invert_abstract(index: dict[str, list[int]] | None) -> str:
     return " ".join(token for _, token in sorted(pairs))
 
 
-def request(session: requests.Session, url: str, *, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None, timeout=(6, 35)) -> requests.Response:
+def request(session: requests.Session, url: str, *, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None, timeout=(6, 25)) -> requests.Response:
     merged = {"User-Agent": USER_AGENT, **(headers or {})}
     last_error: Exception | None = None
-    for attempt in range(3):
+    for attempt in range(2):
+        bounded_timeout = timeout
+        deadline = getattr(session, "_agi_deadline", None)
+        if isinstance(deadline, (int, float)):
+            remaining = float(deadline) - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("paper discovery deadline exceeded")
+            bounded_timeout = (
+                max(0.5, min(float(timeout[0]), remaining)),
+                max(0.5, min(float(timeout[1]), remaining)),
+            )
         try:
-            response = session.get(url, params=params, headers=merged, timeout=timeout, allow_redirects=True)
+            response = session.get(url, params=params, headers=merged, timeout=bounded_timeout, allow_redirects=True)
             if response.status_code in {429, 500, 502, 503, 504}:
                 raise requests.HTTPError(f"HTTP {response.status_code}", response=response)
             response.raise_for_status()
@@ -213,7 +224,7 @@ def search_arxiv(session: requests.Session, query: str, from_date: date) -> list
         "max_results": "100",
         "sortBy": "submittedDate",
         "sortOrder": "descending",
-    }, timeout=(8, 60))
+    }, timeout=(6, 20))
     root = ET.fromstring(response.content)
     atom = {"a": "http://www.w3.org/2005/Atom", "x": "http://arxiv.org/schemas/atom"}
     candidates = []
@@ -354,7 +365,7 @@ def download_pdf(session: requests.Session, url: str, target: Path, max_bytes: i
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("PDF URL must be public HTTPS")
-    response = request(session, url, timeout=(10, 100))
+    response = request(session, url, timeout=(8, 60))
     content_type = str(response.headers.get("content-type") or "").lower()
     content = response.content
     if len(content) > max_bytes:
@@ -555,7 +566,12 @@ def fetch_track(
     hashes = known_hashes if known_hashes is not None else set()
     today = date.today()
     spec = TRACKS[track]
-    for days in (30, 120, 365, 730):
+    deadline = getattr(session, "_agi_deadline", None)
+    timed_out = False
+    for days in (30, 365, 730):
+        if isinstance(deadline, (int, float)) and time.monotonic() >= deadline:
+            errors.append(f"Discovery {track}: paper discovery deadline exceeded")
+            break
         from_date = today - timedelta(days=days)
         providers = (
             ("OpenAlex", lambda: search_openalex(session, spec["queries"], from_date, mailto, openalex_api_key)),
@@ -563,6 +579,10 @@ def fetch_track(
             ("arXiv", lambda: search_arxiv(session, spec["arxiv"], from_date)),
         )
         for provider, loader in providers:
+            if isinstance(deadline, (int, float)) and time.monotonic() >= deadline:
+                errors.append(f"Discovery {track}: paper discovery deadline exceeded")
+                timed_out = True
+                break
             if provider in open_circuits:
                 continue
             try:
@@ -592,6 +612,12 @@ def fetch_track(
                 time.sleep(1.0)
             if provider == "arXiv":
                 time.sleep(3.0)
+            if isinstance(deadline, (int, float)) and time.monotonic() >= deadline:
+                errors.append(f"Discovery {track}: paper discovery deadline exceeded")
+                timed_out = True
+                break
+        if timed_out:
+            break
         eligible = [item for item in candidates.values() if candidate_score(track, item, today)[0] >= 0]
         if len(eligible) >= count * 4:
             break
@@ -714,6 +740,8 @@ def main() -> int:
         "network_downloads": 0,
     }
     for track in TRACKS:
+        track_timeout = max(60, int(os.environ.get("AGI_PAPER_DISCOVERY_TRACK_TIMEOUT") or 180))
+        session._agi_deadline = time.monotonic() + track_timeout
         items, track_errors, counts, track_dedup = fetch_track(
             session, track, run_dir, per_track, args.mailto,
             args.openalex_api_key, args.semantic_scholar_api_key,
@@ -729,6 +757,7 @@ def main() -> int:
         deduplication["reused_current_run"] += int(track_dedup.get("reused_existing") or 0)
         deduplication["history_skipped"] += int(track_dedup.get("history_skipped") or 0)
         deduplication["content_duplicate_skipped"] += int(track_dedup.get("content_duplicate_skipped") or 0)
+    session._agi_deadline = None
     deduplication["network_downloads"] = sum(1 for item in papers if not bool(item.get("reused_existing")))
     deduplication["stale_files_removed"] = cleanup_unreferenced_pdfs(run_dir, papers)
     manifest = {

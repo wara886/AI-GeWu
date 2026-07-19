@@ -1,6 +1,8 @@
 # llm — LLM 客户端（OpenAI 兼容 Chat Completions + Embedding，与 main 分支 Go 版协议对齐）
 import json
+import base64
 import logging
+import os
 import re
 import threading
 import time
@@ -112,6 +114,96 @@ class Client:
         if getattr(ctx, "cancelled", False):
             return "[已中断]"
         return self.chat(messages, system_prompt=system_prompt)
+
+    def analyze_image(self, image: bytes, mime_type: str, prompt: str) -> str:
+        """Analyze a local image with MiMo's OpenAI-compatible content parts."""
+        provider = str(getattr(self.cfg, "llm_provider", "") or "").lower()
+        chat_model = str(self.cfg.llm_model or "")
+        model = str(os.environ.get("MIMO_VISION_MODEL") or "").strip()
+        if not model:
+            model = chat_model if chat_model in {"mimo-v2.5", "mimo-v2-omni"} else "mimo-v2.5"
+        if model not in {"mimo-v2.5", "mimo-v2-omni"}:
+            raise RuntimeError("MIMO_VISION_MODEL 仅支持 mimo-v2.5 或 mimo-v2-omni")
+        if not self.cfg.is_real_llm() or "mimo" not in provider:
+            raise RuntimeError("图片理解需要配置有效的 MIMO_API_KEY")
+        encoded = base64.b64encode(bytes(image)).decode("ascii")
+        content = [
+            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{encoded}"}},
+            {"type": "text", "text": str(prompt or "请准确描述并分析这张图片。")},
+        ]
+        return self._call_content_parts(
+            model=model,
+            content=content,
+            system_prompt="你是严谨的多模态助手。区分图片中可见事实与推断；无法辨认时明确说明。",
+            usage_text=str(prompt or "图片分析"),
+            max_completion_tokens=4096,
+        )
+
+    def transcribe_audio(self, audio: bytes, mime_type: str, *, language: str = "auto") -> str:
+        """Transcribe one local MP3/WAV with the dedicated MiMo ASR model."""
+        if not self.cfg.is_real_llm() or "mimo" not in str(getattr(self.cfg, "llm_provider", "") or "").lower():
+            raise RuntimeError("语音转写需要配置有效的 MIMO_API_KEY")
+        normalized_language = str(language or "auto").lower()
+        if normalized_language not in {"auto", "zh", "en"}:
+            raise ValueError("language 仅支持 auto、zh 或 en")
+        encoded = base64.b64encode(bytes(audio)).decode("ascii")
+        payload = {
+            "model": str(os.environ.get("MIMO_ASR_MODEL") or "mimo-v2.5-asr"),
+            "messages": [{
+                "role": "user",
+                "content": [{
+                    "type": "input_audio",
+                    "input_audio": {"data": f"data:{mime_type};base64,{encoded}"},
+                }],
+            }],
+            "asr_options": {"language": normalized_language},
+        }
+        return self._post_content_payload(payload, usage_text="语音转写")
+
+    def _call_content_parts(
+        self,
+        *,
+        model: str,
+        content: List[Dict[str, Any]],
+        system_prompt: str,
+        usage_text: str,
+        max_completion_tokens: int,
+    ) -> str:
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": content},
+            ],
+            "temperature": self.cfg.temperature,
+            "max_completion_tokens": int(max_completion_tokens),
+        }
+        return self._post_content_payload(payload, usage_text=usage_text, system_prompt=system_prompt)
+
+    def _post_content_payload(self, payload: Dict[str, Any], *, usage_text: str, system_prompt: str = "") -> str:
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.cfg.llm_api_key}",
+        }
+        resp = requests.post(self.cfg.llm_api_url, headers=headers, json=payload, timeout=self._timeout)
+        if resp.status_code != 200:
+            raise RuntimeError(f"多模态 API 返回错误状态 {resp.status_code}, body: {resp.text[:1000]}")
+        data = resp.json()
+        if data.get("error"):
+            raise RuntimeError(f"多模态 API 错误: {(data['error'] or {}).get('message')}")
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError("多模态 API 返回空结果")
+        answer = str((choices[0].get("message") or {}).get("content") or "").strip()
+        if not answer:
+            raise RuntimeError("多模态 API 未返回可读文本")
+        self._record_api_usage(
+            data.get("usage"),
+            [Message(role="user", content=usage_text)],
+            system_prompt,
+            answer,
+        )
+        return answer
 
     def _call_chat(
         self,

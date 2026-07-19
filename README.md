@@ -15,6 +15,8 @@ AI 时代的个人学习与科研智能助手。
   用户隔离对话、长期记忆、偏好、取消信号和任务快照。
 - **流式对话**：`/api/chat/stream` 使用 SSE 推送阶段、路由、任务图、工具、检索、
   token 和最终结果等结构化事件。
+- **图片与语音**：输入框可附加 JPEG/PNG/GIF/WebP/BMP 图片或 MP3/WAV 音频；MiMo
+  负责图片理解与语音转写，转写结果按用户隔离保存为可下载 Markdown。
 - **意图路由**：支持通用对话、知识库、联网搜索、直接工具、ReAct、学习计划和多
   Agent；只有意图确实不明确时才显示三个候选操作和自定义输入。
 - **RAG 知识库**：支持 PDF、Markdown、文本上传；并行执行 Milvus 向量检索、
@@ -35,7 +37,8 @@ AI 时代的个人学习与科研智能助手。
   项目专属 Skill，以及经过固定版本审计的 Superpowers 系统化调试 Skill；只在命中
   任务时渐进式加载对应 `SKILL.md`，GitHub 精选条目默认只提供来源链接。
 - **可恢复运行时**：任务保存状态、步骤、图、工具结果和时间线；支持用户隔离的 trace、
-  replay、状态恢复、取消、重试和失败后 replan。
+  replay、状态恢复、取消、重试和失败后 replan；多工具 ReAct 与子 Agent 共用 TaskGraph，
+  同层任务受限并行，等价来源可 First-success-wins 竞速。
 - **沙箱执行**：Docker / local / mock 三种后端；Docker 模式启用网络隔离、只读根文件
   系统、能力移除、no-new-privileges 和 CPU/内存/PID/超时限制。
 - **基础设施降级**：PostgreSQL、Milvus、Elasticsearch、Kafka、Neo4j 按连接状态
@@ -103,6 +106,8 @@ cp .env.example .env
 MIMO_API_KEY=your-key
 MIMO_BASE_URL=https://api.xiaomimimo.com/v1
 MIMO_MODEL=mimo-v2.5
+MIMO_VISION_MODEL=mimo-v2.5
+MIMO_ASR_MODEL=mimo-v2.5-asr
 
 # 或使用 DeepSeek
 DEEPSEEK_API_KEY=
@@ -177,6 +182,14 @@ docker compose up -d --build
 5. 上传 PDF / Markdown / 文本后，可询问“总结刚上传的文档”并查看来源。
 6. Skill 安装并启用后，只有命中触发词时才渐进式加载，不需要用户每次手动选择。
 7. 工具、沙箱、检索和多 Agent 的过程统一收进可折叠面板，最终答案单独展示。
+8. 点击输入框左侧附件按钮可上传图片进行解析，或上传 MP3/WAV 生成 Markdown 转写；
+   音频提示词包含“总结、行动项、回答”等词时，会严格基于转写继续整理。
+
+多模态当前限制为单文件 20 MB。图片使用独立的 `MIMO_VISION_MODEL`（默认 `mimo-v2.5`，
+也可设为 `mimo-v2-omni`），不会要求主聊天模型从 `mimo-v2.5-pro` 切换；音频使用
+`MIMO_ASR_MODEL`（默认 `mimo-v2.5-asr`），当前只接受 MP3/WAV。服务端会校验 MIME 与文件
+签名，并把 Markdown 存入 `apps/python-agent/data/multimodal/user-<hash>/`。处理器注册表已为
+后续视频和其他媒体保留扩展点，但未开放的格式不会被静默当作图片或音频处理。
 
 ## Skill 机制
 

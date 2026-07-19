@@ -21,15 +21,35 @@ from docx.shared import Cm, Pt, RGBColor
 
 
 TRACKS = ("非成像光学", "Agent")
-BODY_FONT = "Arial Unicode MS"
+BODY_EAST_ASIA_FONT = "宋体"
+HEADING_EAST_ASIA_FONT = "黑体"
+LATIN_FONT = "Times New Roman"
+BODY_SIZE_PT = 12.0  # 小四
+HEADING_SIZE_PT = 14.0  # 四号
+TITLE_SIZE_PT = 26.0  # 一号
 CONTENT_WIDTH_CM = 16.6
 
 
-def set_run_font(run, *, size: float | None = None, bold: bool | None = None, color: str | None = None) -> None:
-    run.font.name = BODY_FONT
-    run._element.get_or_add_rPr().rFonts.set(qn("w:ascii"), BODY_FONT)
-    run._element.get_or_add_rPr().rFonts.set(qn("w:hAnsi"), BODY_FONT)
-    run._element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), BODY_FONT)
+def set_run_font(
+    run,
+    *,
+    size: float | None = None,
+    bold: bool | None = None,
+    color: str | None = None,
+    east_asia: str = BODY_EAST_ASIA_FONT,
+) -> None:
+    """Apply separate CJK and Latin fonts to a run.
+
+    Word selects glyph fonts per Unicode range.  Setting only ``font.name``
+    makes Chinese text silently fall back to a platform-dependent font, so all
+    four OOXML font slots are written explicitly.
+    """
+    run.font.name = LATIN_FONT
+    fonts = run._element.get_or_add_rPr().rFonts
+    fonts.set(qn("w:ascii"), LATIN_FONT)
+    fonts.set(qn("w:hAnsi"), LATIN_FONT)
+    fonts.set(qn("w:cs"), LATIN_FONT)
+    fonts.set(qn("w:eastAsia"), east_asia)
     if size is not None:
         run.font.size = Pt(size)
     if bold is not None:
@@ -161,11 +181,20 @@ def add_hyperlink(paragraph, text: str, url: str) -> None:
     hyperlink.set(qn("r:id"), relation_id)
     run = OxmlElement("w:r")
     props = OxmlElement("w:rPr")
+    fonts = OxmlElement("w:rFonts")
+    fonts.set(qn("w:ascii"), LATIN_FONT)
+    fonts.set(qn("w:hAnsi"), LATIN_FONT)
+    fonts.set(qn("w:cs"), LATIN_FONT)
+    fonts.set(qn("w:eastAsia"), BODY_EAST_ASIA_FONT)
+    size = OxmlElement("w:sz")
+    size.set(qn("w:val"), str(round(BODY_SIZE_PT * 2)))
+    size_cs = OxmlElement("w:szCs")
+    size_cs.set(qn("w:val"), str(round(BODY_SIZE_PT * 2)))
     color = OxmlElement("w:color")
     color.set(qn("w:val"), "2563EB")
     underline = OxmlElement("w:u")
     underline.set(qn("w:val"), "single")
-    props.extend((color, underline))
+    props.extend((fonts, size, size_cs, color, underline))
     run.append(props)
     text_node = OxmlElement("w:t")
     text_node.text = text
@@ -184,22 +213,36 @@ def configure_document(doc: Document) -> None:
     section.right_margin = Cm(2.2)
     styles = doc.styles
     normal = styles["Normal"]
-    normal.font.name = BODY_FONT
-    normal.font.size = Pt(10.5)
-    normal._element.rPr.rFonts.set(qn("w:ascii"), BODY_FONT)
-    normal._element.rPr.rFonts.set(qn("w:hAnsi"), BODY_FONT)
-    normal._element.rPr.rFonts.set(qn("w:eastAsia"), BODY_FONT)
+    normal.font.name = LATIN_FONT
+    normal.font.size = Pt(BODY_SIZE_PT)
+    normal._element.rPr.rFonts.set(qn("w:ascii"), LATIN_FONT)
+    normal._element.rPr.rFonts.set(qn("w:hAnsi"), LATIN_FONT)
+    normal._element.rPr.rFonts.set(qn("w:cs"), LATIN_FONT)
+    normal._element.rPr.rFonts.set(qn("w:eastAsia"), BODY_EAST_ASIA_FONT)
     normal.paragraph_format.space_after = Pt(6)
     normal.paragraph_format.line_spacing = 1.15
-    for name, size, color in (("Title", 24, "0F172A"), ("Heading 1", 18, "0F3D5E"), ("Heading 2", 14, "155E75"), ("Heading 3", 11, "334155")):
+    for name, size, color in (
+        ("Title", TITLE_SIZE_PT, "0F172A"),
+        ("Heading 1", HEADING_SIZE_PT, "0F3D5E"),
+        ("Heading 2", HEADING_SIZE_PT, "155E75"),
+        ("Heading 3", HEADING_SIZE_PT, "334155"),
+    ):
         style = styles[name]
-        style.font.name = BODY_FONT
+        style.font.name = LATIN_FONT
         style.font.size = Pt(size)
+        style.font.bold = True
         style.font.color.rgb = RGBColor.from_string(color)
-        style._element.rPr.rFonts.set(qn("w:ascii"), BODY_FONT)
-        style._element.rPr.rFonts.set(qn("w:hAnsi"), BODY_FONT)
-        style._element.rPr.rFonts.set(qn("w:eastAsia"), BODY_FONT)
+        style._element.rPr.rFonts.set(qn("w:ascii"), LATIN_FONT)
+        style._element.rPr.rFonts.set(qn("w:hAnsi"), LATIN_FONT)
+        style._element.rPr.rFonts.set(qn("w:cs"), LATIN_FONT)
+        style._element.rPr.rFonts.set(qn("w:eastAsia"), HEADING_EAST_ASIA_FONT)
         style.paragraph_format.keep_with_next = True
+    caption = styles["Caption"]
+    caption.font.name = LATIN_FONT
+    caption.font.size = Pt(10.5)
+    caption._element.rPr.rFonts.set(qn("w:ascii"), LATIN_FONT)
+    caption._element.rPr.rFonts.set(qn("w:hAnsi"), LATIN_FONT)
+    caption._element.rPr.rFonts.set(qn("w:eastAsia"), BODY_EAST_ASIA_FONT)
     styles["Heading 1"].paragraph_format.space_before = Pt(16)
     styles["Heading 1"].paragraph_format.space_after = Pt(8)
     styles["Heading 2"].paragraph_format.space_before = Pt(12)
@@ -224,7 +267,7 @@ def validate(data: dict[str, Any]) -> list[dict[str, Any]]:
         if sum(1 for paper in papers if paper.get("track") == track) != per_track:
             raise ValueError(f"digest.json must contain exactly {per_track} {track} papers")
     for index, paper in enumerate(papers, start=1):
-        for field in ("title", "overview_zh", "abstract_zh", "innovations", "results", "landing_url"):
+        for field in ("title", "overview_zh", "abstract_zh", "why_read", "innovations", "results", "landing_url"):
             if not paper.get(field):
                 raise ValueError(f"paper {index} is missing {field}")
     return papers
@@ -241,11 +284,11 @@ def add_title_page(doc: Document, data: dict[str, Any]) -> None:
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
     paragraph.paragraph_format.space_after = Pt(10)
     run = paragraph.add_run(data.get("title") or "非成像光学与 Agent 论文前沿日报")
-    set_run_font(run, size=26, bold=True, color="0F3D5E")
+    set_run_font(run, size=TITLE_SIZE_PT, bold=True, color="0F3D5E", east_asia=HEADING_EAST_ASIA_FONT)
     subtitle = doc.add_paragraph(f"本期 {paper_count} 篇 · {data.get('date', '')}")
     subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
     subtitle.paragraph_format.space_after = Pt(34)
-    set_run_font(subtitle.runs[0], size=14, color="334155")
+    set_run_font(subtitle.runs[0], size=HEADING_SIZE_PT, color="334155", east_asia=HEADING_EAST_ASIA_FONT)
     note = doc.add_paragraph(data.get("selection_note") or "两篇非成像光学 + 两篇 AI Agent 前沿论文")
     note.alignment = WD_ALIGN_PARAGRAPH.CENTER
     set_run_font(note.runs[0], size=11, bold=True, color="0F766E")
@@ -286,7 +329,7 @@ def add_dashboard(doc: Document, papers: list[dict[str, Any]]) -> None:
             cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
         add_hyperlink(row[5].paragraphs[0], "原文", str(paper.get("landing_url") or ""))
     set_table_geometry(table, dashboard_widths)
-    compact_table_text(table, 9.0)
+    compact_table_text(table, BODY_SIZE_PT)
 
 
 def add_paper(doc: Document, paper: dict[str, Any], number: int) -> None:
@@ -311,6 +354,8 @@ def add_paper(doc: Document, paper: dict[str, Any], number: int) -> None:
     doc.add_paragraph(str(paper.get("overview_zh") or "未报告"))
     doc.add_heading("摘要", level=3)
     doc.add_paragraph(str(paper.get("abstract_zh") or "未报告"))
+    doc.add_heading("这篇论文值得看的地方", level=3)
+    doc.add_paragraph(str(paper.get("why_read") or "未报告"))
     doc.add_heading("创新点", level=3)
     for innovation in paper.get("innovations") or ["未报告"]:
         doc.add_paragraph(str(innovation), style="List Bullet")
@@ -332,8 +377,10 @@ def add_paper(doc: Document, paper: dict[str, Any], number: int) -> None:
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         paragraph.paragraph_format.keep_with_next = True
         image = DocxImage.from_file(figure_path)
+        # Inline images stay anchored to this paragraph: users can resize them
+        # in Word without floating objects drifting across pages.
         max_width = int(Cm(14.0))
-        max_height = int(Cm(14.0))
+        max_height = int(Cm(13.0))
         scale = min(max_width / image.width, max_height / image.height, 1.0)
         inline_shape = paragraph.add_run().add_picture(
             figure_path,
@@ -382,7 +429,7 @@ def add_paper(doc: Document, paper: dict[str, Any], number: int) -> None:
         for cell, value in zip(row, values):
             cell.text = str(value)
     set_table_geometry(table, result_widths)
-    compact_table_text(table, 9.0)
+    compact_table_text(table, BODY_SIZE_PT)
 
     doc.add_heading("局限性", level=3)
     for limitation in paper.get("limitations") or ["未报告"]:
@@ -417,7 +464,7 @@ def add_cross_results_table(doc: Document, papers: list[dict[str, Any]]) -> None
             for cell, value in zip(row, values):
                 cell.text = str(value)
     set_table_geometry(table, widths)
-    compact_table_text(table, 8.8)
+    compact_table_text(table, BODY_SIZE_PT)
 
 
 def build(data: dict[str, Any], output: Path) -> None:

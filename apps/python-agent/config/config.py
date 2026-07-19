@@ -210,8 +210,13 @@ class APIConfig:
         self.step_timeout_ms = 30000
         self.max_iterations = 10
         self.graph_replan_enabled = True
+        self.graph_planner_enabled = True
+        self.graph_replan_after_layer = False
         self.graph_max_replan = 2
         self.graph_replan_on_failed = True
+        self.graph_max_parallel = 2
+        self.graph_race_timeout_ms = 30000
+        self.graph_enable_racing = True
 
         # Sandbox
         self.sandbox_backend = "local"
@@ -431,9 +436,14 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.max_iterations = harness.get("max_iterations", 10)
 
     if graph_runtime := data.get("graph_runtime"):
+        c.graph_planner_enabled = bool(graph_runtime.get("planner_enabled", c.graph_planner_enabled))
+        c.graph_replan_after_layer = bool(graph_runtime.get("replan_after_layer", c.graph_replan_after_layer))
         c.graph_replan_enabled = bool(graph_runtime.get("replan_enabled", c.graph_replan_enabled))
         c.graph_max_replan = graph_runtime.get("max_replan", c.graph_max_replan)
         c.graph_replan_on_failed = bool(graph_runtime.get("replan_on_failed", c.graph_replan_on_failed))
+        c.graph_max_parallel = graph_runtime.get("max_parallel", c.graph_max_parallel)
+        c.graph_race_timeout_ms = graph_runtime.get("race_timeout_ms", c.graph_race_timeout_ms)
+        c.graph_enable_racing = bool(graph_runtime.get("enable_racing", c.graph_enable_racing))
 
     if sandbox := data.get("sandbox"):
         c.sandbox_backend = sandbox.get("backend", c.sandbox_backend)
@@ -527,8 +537,13 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.sandbox_network_disabled = _env_bool("AGI_SANDBOX_NETWORK_DISABLED", c.sandbox_network_disabled)
     c.sandbox_read_only_rootfs = _env_bool("AGI_SANDBOX_READ_ONLY_ROOTFS", c.sandbox_read_only_rootfs)
     c.graph_replan_enabled = _env_bool("AGI_GRAPH_REPLAN_ENABLED", c.graph_replan_enabled)
+    c.graph_planner_enabled = _env_bool("AGI_GRAPH_PLANNER_ENABLED", c.graph_planner_enabled)
+    c.graph_replan_after_layer = _env_bool("AGI_GRAPH_REPLAN_AFTER_LAYER", c.graph_replan_after_layer)
     c.graph_max_replan = _env_int("AGI_GRAPH_MAX_REPLAN", c.graph_max_replan)
     c.graph_replan_on_failed = _env_bool("AGI_GRAPH_REPLAN_ON_FAILED", c.graph_replan_on_failed)
+    c.graph_max_parallel = _env_int("AGI_GRAPH_MAX_PARALLEL", c.graph_max_parallel)
+    c.graph_race_timeout_ms = _env_int("AGI_GRAPH_RACE_TIMEOUT_MS", c.graph_race_timeout_ms)
+    c.graph_enable_racing = _env_bool("AGI_GRAPH_ENABLE_RACING", c.graph_enable_racing)
     c.rag_rewrite_enabled = _env_bool("AGI_RAG_REWRITE_ENABLED", c.rag_rewrite_enabled)
     c.rag_rewrite_num_queries = _env_int("AGI_RAG_REWRITE_NUM_QUERIES", c.rag_rewrite_num_queries)
     c.rag_rewrite_timeout_ms = _env_int("AGI_RAG_REWRITE_TIMEOUT_MS", c.rag_rewrite_timeout_ms)

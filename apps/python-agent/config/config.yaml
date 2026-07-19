@@ -135,7 +135,13 @@ harness:
   max_iterations: 5
 
 graph_runtime:
+  planner_enabled: true
+  max_parallel: 2
+  race_timeout_ms: 30000
+  enable_racing: true
   replan_enabled: true
+  # Layer-level replanning costs another planner call; failure replanning stays on.
+  replan_after_layer: false
   max_replan: 2
   replan_on_failed: true
 

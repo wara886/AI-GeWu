@@ -10,3 +10,4 @@ pdfplumber==0.11.9
 PyMuPDF==1.27.2.3
 pytesseract==0.3.13
 Pillow>=10.0,<12.0
+matplotlib>=3.8,<4.0

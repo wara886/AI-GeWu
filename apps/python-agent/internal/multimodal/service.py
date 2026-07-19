@@ -1,0 +1,335 @@
+"""Safe image-understanding and audio-transcription workflows.
+
+The public API accepts files, while provider-specific payload construction stays
+inside the LLM adapter.  New media processors can be registered later without
+changing the upload endpoint contract.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import mimetypes
+import os
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional
+
+from internal.llm.llm import Message
+
+
+IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp"}
+AUDIO_MIMES = {"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav"}
+
+
+@dataclass(frozen=True)
+class MultimodalArtifact:
+    artifact_id: str
+    owner_hash: str
+    path: Path
+    title: str
+    media_kind: str
+
+    def to_dict(self) -> Dict[str, str]:
+        return {
+            "artifact_id": self.artifact_id,
+            "title": self.title,
+            "media_kind": self.media_kind,
+            "download_path": f"/api/multimodal/artifacts/{self.artifact_id}",
+        }
+
+
+class MultimodalService:
+    """Dispatch bounded attachments to registered media processors."""
+
+    def __init__(
+        self,
+        llm: Any,
+        *,
+        output_root: Path,
+        max_bytes: int = 20 * 1024 * 1024,
+        web_enhancer: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+    ):
+        self.llm = llm
+        self.output_root = Path(output_root).expanduser().resolve()
+        self.max_bytes = max(1, int(max_bytes))
+        self.web_enhancer = web_enhancer
+        self._processors: Dict[str, Callable[..., Dict[str, Any]]] = {
+            "image": self._process_image,
+            "audio": self._process_audio,
+        }
+
+    def register_processor(self, kind: str, processor: Callable[..., Dict[str, Any]]) -> None:
+        """Extension point for future video/document media processors."""
+        normalized = str(kind or "").strip().lower()
+        if not normalized or not callable(processor):
+            raise ValueError("processor kind and callable are required")
+        self._processors[normalized] = processor
+
+    def process(
+        self,
+        *,
+        user_id: str,
+        filename: str,
+        content: bytes,
+        content_type: str,
+        prompt: str = "",
+        language: str = "auto",
+        use_web: bool = False,
+    ) -> Dict[str, Any]:
+        data = bytes(content or b"")
+        if not data:
+            raise ValueError("附件内容为空")
+        if len(data) > self.max_bytes:
+            raise ValueError(f"附件不能超过 {self.max_bytes // (1024 * 1024)} MB")
+        mime = self._normalized_mime(filename, content_type)
+        kind = self._media_kind(mime)
+        self._validate_signature(data, mime)
+        processor = self._processors.get(kind)
+        if processor is None:
+            raise ValueError(f"暂不支持 {kind} 类型")
+        return processor(
+            user_id=str(user_id or "default_user"),
+            filename=Path(str(filename or "attachment")).name,
+            content=data,
+            mime=mime,
+            prompt=str(prompt or "").strip(),
+            language=str(language or "auto").strip().lower(),
+            use_web=bool(use_web),
+        )
+
+    def artifact_for_user(self, user_id: str, artifact_id: str) -> Optional[Path]:
+        normalized = str(artifact_id or "")
+        if not re.fullmatch(r"[a-f0-9]{32}", normalized):
+            return None
+        path = self._owner_root(user_id) / f"{normalized}.md"
+        return path if path.is_file() else None
+
+    def _process_image(self, **kwargs: Any) -> Dict[str, Any]:
+        prompt = kwargs["prompt"] or "请描述图片中的关键内容；若包含文字、公式、图表或界面，请提取并解释。"
+        base_answer = self.llm.analyze_image(kwargs["content"], kwargs["mime"], prompt)
+        enhancement: Dict[str, Any] = {
+            "web_requested": bool(kwargs.get("use_web")),
+            "web_enhanced": False,
+            "web_reason": "not_requested",
+            "search_results": [],
+            "tool_call": None,
+        }
+        if kwargs.get("use_web") and callable(self.web_enhancer):
+            try:
+                enhancement.update(self.web_enhancer(prompt, base_answer) or {})
+            except Exception as exc:
+                enhancement.update({"web_reason": "enhancer_failed", "web_error": str(exc)})
+        elif kwargs.get("use_web"):
+            enhancement["web_reason"] = "enhancer_unavailable"
+        answer = str(enhancement.get("answer") or base_answer).strip()
+        web_note = "- 联网增强：已使用公开网页证据\n" if enhancement.get("web_enhanced") else (
+            "- 联网增强：已请求但未找到适合公开检索的实体或来源\n" if kwargs.get("use_web") else ""
+        )
+        markdown = self._markdown_document(
+            title="图片解析",
+            filename=kwargs["filename"],
+            body=answer,
+            prompt=prompt,
+            extra=web_note,
+        )
+        artifact = self._write_artifact(kwargs["user_id"], "图片解析", "image", markdown)
+        steps = [
+            {
+                "type": "Thought",
+                "title": "识别附件任务",
+                "content": "已识别为图片理解任务，并按用户问题确定解析重点。",
+            },
+            {
+                "type": "Action",
+                "title": "视觉模型解析",
+                "content": f"已解析 {kwargs['mime']} 图片中的可见文字、结构和场景信息。",
+            },
+        ]
+        if kwargs.get("use_web"):
+            source_count = len(enhancement.get("search_results") or [])
+            web_query = str(enhancement.get("web_query") or "").strip()
+            if enhancement.get("web_enhanced"):
+                steps.extend([
+                    {
+                        "type": "Retrieval",
+                        "title": "检索公开资料",
+                        "content": f"使用公开搜索词核验图片实体：{web_query}" if web_query else "已检索图片中的公开实体。",
+                    },
+                    {
+                        "type": "Observation",
+                        "title": "校验联网证据",
+                        "content": f"获得 {source_count} 条可展示来源，并与视觉解析结果合并。",
+                    },
+                ])
+            else:
+                reason_labels = {
+                    "no_public_query": "图片中没有适合发送到公开搜索服务的实体。",
+                    "web_unavailable": "联网服务不可用或没有返回可核验来源。",
+                    "enhancer_failed": "联网核验失败，已保留视觉模型的原始解析结果。",
+                    "enhancer_unavailable": "当前没有可用的联网增强器。",
+                }
+                steps.append({
+                    "type": "Retrieval",
+                    "title": "检查联网证据",
+                    "content": reason_labels.get(str(enhancement.get("web_reason") or ""), "没有形成可用的公开网页证据。"),
+                })
+        steps.append({
+            "type": "Observation",
+            "title": "整理解析结果",
+            "content": "已生成最终回答和可下载的 Markdown 解析产物。",
+        })
+        return {
+            "success": True,
+            "mode": "multimodal",
+            "kind": "image",
+            "filename": kwargs["filename"],
+            "mime_type": kwargs["mime"],
+            "answer": answer,
+            "artifact": artifact.to_dict(),
+            "web_requested": bool(enhancement.get("web_requested")),
+            "web_enhanced": bool(enhancement.get("web_enhanced")),
+            "web_reason": str(enhancement.get("web_reason") or ""),
+            "web_query": str(enhancement.get("web_query") or ""),
+            "search_results": list(enhancement.get("search_results") or []),
+            "tool_call": enhancement.get("tool_call"),
+            "steps": steps,
+        }
+
+    def _process_audio(self, **kwargs: Any) -> Dict[str, Any]:
+        transcript = self.llm.transcribe_audio(
+            kwargs["content"], kwargs["mime"], language=kwargs["language"],
+        )
+        answer = transcript
+        analysis = ""
+        if kwargs["prompt"] and any(
+            marker in kwargs["prompt"] for marker in ("总结", "提炼", "分析", "回答", "问题", "行动项", "待办", "翻译")
+        ):
+            analysis = self.llm.chat(
+                [Message(
+                    role="user",
+                    content=(
+                        f"用户要求：{kwargs['prompt']}\n\n"
+                        f"语音转写：\n{transcript}\n\n"
+                        "只根据转写回答；听不清或转写没有的信息要明确说明。"
+                    ),
+                )],
+                system_prompt="你是严谨的语音记录整理助手。不得补充转写中不存在的事实。",
+            )
+            answer = f"## 语音转写\n\n{transcript}\n\n## 基于转写的回答\n\n{analysis}"
+        extra_sections = f"\n## 基于转写的回答\n\n{analysis}\n" if analysis else ""
+        markdown = self._markdown_document(
+            title="语音转写",
+            filename=kwargs["filename"],
+            body=transcript,
+            prompt=kwargs["prompt"],
+            body_heading="转写正文",
+            extra=f"- 语言：{kwargs['language']}\n",
+        )
+        if extra_sections:
+            markdown += extra_sections
+        artifact = self._write_artifact(kwargs["user_id"], "语音转写", "audio", markdown)
+        if kwargs["prompt"] and not analysis:
+            answer = f"## 语音转写\n\n{transcript}\n\n> 已按要求生成 Markdown 转写文档；附加问题可基于上面的转写继续提问。"
+        steps = [
+            {
+                "type": "Thought",
+                "title": "识别附件任务",
+                "content": "已识别为音频转写任务，并确定语言和整理要求。",
+            },
+            {
+                "type": "Action",
+                "title": "语音模型转写",
+                "content": f"已使用语音模型完成 {kwargs['mime']} 音频转写。",
+            },
+        ]
+        if analysis:
+            steps.append({
+                "type": "Action",
+                "title": "整理转写内容",
+                "content": "已严格依据转写正文处理用户的总结或分析要求。",
+            })
+        steps.append({
+            "type": "Observation",
+            "title": "输出转写结果",
+            "content": "已生成最终回答和可下载的 Markdown 转写产物。",
+        })
+        return {
+            "success": True,
+            "mode": "multimodal",
+            "kind": "audio",
+            "filename": kwargs["filename"],
+            "mime_type": kwargs["mime"],
+            "answer": answer,
+            "transcript": transcript,
+            "artifact": artifact.to_dict(),
+            "steps": steps,
+        }
+
+    def _write_artifact(self, user_id: str, title: str, kind: str, markdown: str) -> MultimodalArtifact:
+        artifact_id = uuid.uuid4().hex
+        owner_hash = self._owner_hash(user_id)
+        root = self._owner_root(user_id)
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / f"{artifact_id}.md"
+        temp = root / f".{artifact_id}.tmp"
+        temp.write_text(markdown, encoding="utf-8")
+        os.replace(temp, path)
+        return MultimodalArtifact(artifact_id, owner_hash, path, f"{title}_{artifact_id[:8]}.md", kind)
+
+    def _owner_root(self, user_id: str) -> Path:
+        return self.output_root / f"user-{self._owner_hash(user_id)}"
+
+    @staticmethod
+    def _owner_hash(user_id: str) -> str:
+        return hashlib.sha256(str(user_id or "default_user").encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _markdown_document(
+        *,
+        title: str,
+        filename: str,
+        body: str,
+        prompt: str,
+        body_heading: str = "分析结果",
+        extra: str = "",
+    ) -> str:
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        metadata = f"- 原文件：{filename}\n- 处理时间：{timestamp}\n{extra}"
+        request = f"\n## 用户要求\n\n{prompt}\n" if prompt else ""
+        return f"# {title}\n\n{metadata}{request}\n## {body_heading}\n\n{str(body or '').strip()}\n"
+
+    @staticmethod
+    def _normalized_mime(filename: str, content_type: str) -> str:
+        mime = str(content_type or "").split(";", 1)[0].strip().lower()
+        aliases = {"image/jpg": "image/jpeg", "audio/x-wav": "audio/wav"}
+        mime = aliases.get(mime, mime)
+        allowed = IMAGE_MIMES | AUDIO_MIMES
+        if mime not in allowed:
+            guessed = str(mimetypes.guess_type(str(filename or ""))[0] or "").lower()
+            mime = aliases.get(guessed, guessed)
+        if mime not in allowed:
+            raise ValueError("仅支持 JPEG/PNG/GIF/WebP/BMP 图片和 MP3/WAV 音频")
+        return mime
+
+    @staticmethod
+    def _media_kind(mime: str) -> str:
+        return "image" if mime.startswith("image/") else "audio"
+
+    @staticmethod
+    def _validate_signature(content: bytes, mime: str) -> None:
+        signatures = {
+            "image/jpeg": lambda b: b.startswith(b"\xff\xd8\xff"),
+            "image/png": lambda b: b.startswith(b"\x89PNG\r\n\x1a\n"),
+            "image/gif": lambda b: b.startswith((b"GIF87a", b"GIF89a")),
+            "image/webp": lambda b: len(b) >= 12 and b[:4] == b"RIFF" and b[8:12] == b"WEBP",
+            "image/bmp": lambda b: b.startswith(b"BM"),
+            "audio/wav": lambda b: len(b) >= 12 and b[:4] == b"RIFF" and b[8:12] == b"WAVE",
+            "audio/mpeg": lambda b: b.startswith(b"ID3") or (len(b) >= 2 and b[0] == 0xFF and (b[1] & 0xE0) == 0xE0),
+            "audio/mp3": lambda b: b.startswith(b"ID3") or (len(b) >= 2 and b[0] == 0xFF and (b[1] & 0xE0) == 0xE0),
+        }
+        validator = signatures.get(mime)
+        if validator is None or not validator(content):
+            raise ValueError("附件内容与声明的文件类型不一致")

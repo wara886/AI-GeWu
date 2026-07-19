@@ -59,8 +59,11 @@ export const useAuthStore = defineStore('auth', {
     logout() {
       this.token = ''
       this.username = ''
+      this.userId = 'default_user'
       localStorage.removeItem(TOKEN_KEY)
       localStorage.removeItem(USERNAME_KEY)
+      localStorage.setItem(USER_KEY, this.userId)
+      window.dispatchEvent(new CustomEvent('agi:user-changed', { detail: { userId: this.userId } }))
     },
   },
 })

@@ -7,7 +7,7 @@ import time
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 from zoneinfo import ZoneInfo
 
 import requests
@@ -1749,7 +1749,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("class=\"line-number\"", html)
         self.assertIn("renderAnswerHtml(cleanAnswer)", html)
         self.assertIn("md-heading", html)
-        self.assertIn("source.replace(/^#{1,4}\\s+/", html)
+        self.assertIn("source.replace(/^#{1,6}\\s+/", html)
         self.assertIn("String.fromCharCode(0xe000 + placeholders.length)", html)
         self.assertNotIn("@@CODE_TOKEN_", html)
         self.assertIn("target=\"_blank\" rel=\"noopener noreferrer\"", html)
@@ -1841,6 +1841,10 @@ class P0BaselineTests(unittest.TestCase):
         agent._async_update_memory = lambda query, resp: None
         agent._assemble_runtime_context_prefix = lambda query, mode, task_id="": ""
         agent._chat_response = lambda mem_prefix, hist_msgs: "chat"
+        agent._learning_plan_response = lambda query, hist_msgs, use_rag=False: query
+        agent._profiles = {
+            "default_user": {"stm": agent.stm, "ltm": agent.ltm, "preference": agent.preference}
+        }
 
         resp = agent.process_with_options("Docker 和 K8s 怎么学？", ChatOptions(explicit=False))
 
@@ -1850,6 +1854,15 @@ class P0BaselineTests(unittest.TestCase):
             [candidate["intent"] for candidate in resp.intent_result["candidates"]],
             ["chat", "rag_query", "learning_plan"],
         )
+
+        followup = agent.process_with_options(
+            "帮我制定一个学习计划",
+            ChatOptions(explicit=True, intent_override="learning_plan"),
+        )
+        self.assertEqual(followup.mode, "learning_plan")
+        self.assertIn("Docker", followup.answer)
+        self.assertIn("K8s", followup.answer)
+        self.assertNotIn("pending_learning_topic", agent._profiles["default_user"])
 
     def test_agent_uses_rag_directly_when_rag_toggle_is_on(self):
         from internal.memory.memory import ShortTerm
@@ -2206,6 +2219,178 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("Tavily 搜索结果", answer)
         self.assertTrue(tool_call["success"])
 
+    def test_contextual_web_query_resolves_image_reference(self):
+        class FakeLLM:
+            def chat(self, messages, system_prompt=""):
+                self.system_prompt = system_prompt
+                return "洛克王国 大启之塔 奥拉星 游戏场景 UI 对比"
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = FakeLLM()
+        history = [
+            Message(role="user", content="[此前上传的图片：game.jpg]"),
+            Message(role="assistant", content="这是《洛克王国》的游戏截图，画面是大启之塔。"),
+            Message(role="user", content="我怎么感觉这个图更像奥拉星的场景呢？"),
+        ]
+
+        query = agent._contextual_web_search_query("我怎么感觉这个图更像奥拉星的场景呢？", history)
+
+        self.assertIn("洛克王国", query)
+        self.assertIn("奥拉星", query)
+        self.assertNotIn("我怎么感觉", query)
+        self.assertIn("联网搜索词改写器", agent.llm.system_prompt)
+
+    def test_contextual_web_query_uses_resume_skills_and_removes_private_values(self):
+        class FakeLLM:
+            def __init__(self):
+                self.calls = 0
+
+            def chat(self, messages, system_prompt=""):
+                self.calls += 1
+                return (
+                    "张三 13800138000 zhangsan@example.com sk-1234567890abcdef "
+                    "2026 硕士 Agent RAG 光学 大模型应用开发 校招岗位 牛客 BOSS"
+                )
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = FakeLLM()
+        history = [
+            Message(
+                role="assistant",
+                content=(
+                    "简历解析：姓名：张三\n手机号：13800138000\n邮箱：zhangsan@example.com\n"
+                    "浙江工业大学电子信息类光学硕士，项目覆盖 Agent、RAG 和 Qwen SFT 大模型训练。"
+                ),
+            ),
+            Message(role="user", content="根据牛客或者boss等网站，适合投什么岗位？"),
+        ]
+
+        query = agent._contextual_web_search_query("根据牛客或者boss等网站，适合投什么岗位？", history)
+
+        self.assertIn("Agent", query)
+        self.assertIn("RAG", query)
+        self.assertIn("大模型", query)
+        self.assertIn("site:nowcoder.com", query)
+        self.assertIn("site:zhipin.com", query)
+        self.assertEqual(len(UnifiedAgent._split_web_queries(query)), 2)
+        self.assertLessEqual(len(query), 180)
+        self.assertNotIn("张三", query)
+        self.assertNotIn("13800138000", query)
+        self.assertNotIn("example.com", query)
+        self.assertNotIn("sk-", query)
+        self.assertEqual(agent.llm.calls, 0)
+
+    def test_complete_web_query_does_not_call_context_rewriter(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = MagicMock()
+
+        query = agent._contextual_web_search_query(
+            "FastAPI 2026 最新版本有哪些变化？",
+            [Message(role="user", content="FastAPI 2026 最新版本有哪些变化？")],
+        )
+
+        self.assertEqual(query, "FastAPI 2026 最新版本有哪些变化？")
+        agent.llm.chat.assert_not_called()
+
+    def test_contextual_web_query_rewrite_failure_falls_back_to_original(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = MagicMock()
+        agent.llm.chat.side_effect = RuntimeError("provider unavailable")
+        original = "结合这份简历来看呢？"
+
+        query = agent._contextual_web_search_query(
+            original,
+            [Message(role="assistant", content="这份简历包含 Agent 项目。"), Message(role="user", content=original)],
+        )
+
+        self.assertEqual(query, original)
+
+    def test_public_web_query_never_restores_a_removed_secret(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = MagicMock()
+
+        query = agent._contextual_web_search_query(
+            "sk-1234567890abcdef",
+            [Message(role="user", content="sk-1234567890abcdef")],
+        )
+
+        self.assertEqual(query, "")
+        agent.llm.chat.assert_not_called()
+
+    def test_web_and_hybrid_paths_search_with_contextualized_query(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._contextual_web_search_query = MagicMock(return_value="Agent RAG 光学硕士 2026 校招岗位")
+        agent._collect_web_evidence = MagicMock(return_value=("", {"success": False}))
+        agent._chat_response = lambda prefix, messages: "通用回答"
+        agent.rag_retrieve_with_diagnostics = lambda query: ([], "", {"status": "insufficient_evidence"})
+        history = [Message(role="assistant", content="简历包含 Agent 和 RAG 项目。")]
+
+        agent._chat_with_web_search("适合投什么岗位？", history)
+        agent._chat_with_hybrid_search("适合投什么岗位？", history)
+
+        self.assertEqual(
+            agent._collect_web_evidence.call_args_list,
+            [
+                call("Agent RAG 光学硕士 2026 校招岗位"),
+                call("Agent RAG 光学硕士 2026 校招岗位"),
+            ],
+        )
+
+    def test_contextual_web_prompt_forbids_claiming_unrelated_sources(self):
+        class FakeExecutor:
+            def call_structured(self, tool_name, args):
+                return ToolResult(
+                    success=True,
+                    payload=(
+                        "Tavily 搜索结果：游戏场景\n\n"
+                        "1. 无关词典页面\nhttps://example.com/dictionary\n无关释义"
+                    ),
+                )
+
+        class FakeLLM:
+            def __init__(self):
+                self.prompts = []
+
+            def chat(self, messages, system_prompt=""):
+                self.prompts.append(system_prompt)
+                if "联网搜索词改写器" in system_prompt:
+                    return "洛克王国 大启之塔 奥拉星 游戏场景 UI 对比"
+                return "网页与图片主题不匹配，不能据此确认。"
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = FakeExecutor()
+        agent.llm = FakeLLM()
+        agent._record_tool_trace = lambda tool_name, result: None
+        agent._current_runtime = lambda: None
+        agent._compact_chat_answer = lambda answer, messages: answer
+        history = [
+            Message(role="assistant", content="图片解析为洛克王国大启之塔。"),
+            Message(role="user", content="这个图更像奥拉星吗？"),
+        ]
+
+        answer, tool_call = agent._chat_with_web_search("这个图更像奥拉星吗？", history)
+
+        self.assertIn("不能据此确认", answer)
+        self.assertEqual(tool_call["params"]["query"], "洛克王国 大启之塔 奥拉星 游戏场景 UI 对比")
+        self.assertTrue(any("不得声称它验证了用户的图片" in prompt for prompt in agent.llm.prompts))
+
+    def test_career_web_evidence_filters_model_pages_but_keeps_job_sources(self):
+        evidence = (
+            "## 子问题：Agent RAG 校招\n"
+            "1. Qwen3 14B model card\nhttps://models.example.com/qwen3\n模型参数与推理能力\n\n"
+            "2. 大模型应用开发工程师招聘\nhttps://www.zhipin.com/job/123\n岗位职责包括 Agent 与 RAG\n\n"
+            "3. AI 培训课程\nhttps://training.example.com/ai\n学员可胜任大模型岗位，课程覆盖大模型基础"
+        )
+
+        filtered = UnifiedAgent._filter_web_evidence_for_query(
+            evidence,
+            "2026 Agent RAG 校招岗位 牛客 BOSS直聘",
+        )
+
+        self.assertIn("zhipin.com/job/123", filtered)
+        self.assertNotIn("models.example.com", filtered)
+        self.assertNotIn("training.example.com", filtered)
+
     def test_web_enhanced_chat_splits_compound_query(self):
         calls = []
 
@@ -2387,6 +2572,109 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn(time.strftime("%Y"), expanded)
         self.assertIn("official latest", expanded)
 
+    def test_web_search_query_adds_domain_context_for_ambiguous_entities(self):
+        song_query = _expand_web_search_query("爱琴海是哪首专辑的歌，谁唱的？")
+        sports_query = _expand_web_search_query("亚马尔进世界杯决赛了吗？今年多大年龄？")
+        agent_query = _expand_web_search_query("Agent 现在最先进的架构或范式是什么？")
+
+        self.assertIn("JVR Music", song_query)
+        self.assertIn("太阳之子", song_query)
+        self.assertIn("Lamine Yamal", sports_query)
+        self.assertIn("FIFA World Cup final", sports_query)
+        self.assertIn("date of birth FC Barcelona official", sports_query)
+        self.assertIn("agent loop ReAct", agent_query)
+
+    def test_web_search_result_filter_removes_unrelated_entity_pages(self):
+        rows = _filter_web_results(
+            [
+                {"title": "亚洲 - 维基百科", "url": "https://zh.wikipedia.org/wiki/亚洲", "content": "亚洲国家与地理信息"},
+                {"title": "Lamine Yamal | FIFA World Cup", "url": "https://www.fifa.com/yamal", "content": "Spain international Lamine Yamal at the 2026 FIFA World Cup"},
+            ],
+            limit=4,
+            query="亚马尔 世界杯 他是哪个国家？ Lamine Yamal FIFA World Cup",
+        )
+
+        self.assertEqual([item["url"] for item in rows], ["https://www.fifa.com/yamal"])
+
+    def test_web_fact_guardrails_correct_only_explicit_song_sports_and_agent_facts(self):
+        answer = (
+            "### 2. 进决赛了吗？\n目前无法确认。\n\n"
+            "### 5. 爱琴海是哪首专辑的歌？\n目前无法确认具体专辑。\n\n"
+            "### 6. Agent 最先进的架构是什么？\n可以选择 LangChain。\n\n来源："
+        )
+        evidence = (
+            "## 子问题：亚马尔在世界杯踢球吗？\n"
+            "1. FIFA\nhttps://www.fifa.com/playing\nYamal plays for Spain.\n\n"
+            "## 子问题：亚马尔 世界杯 进决赛了吗？\n"
+            "1. Spain reach final\nhttps://www.espn.com/final\nSpain reach the World Cup final.\n\n"
+            "## 子问题：他是哪个国家？\n"
+            "1. FIFA\nhttps://www.fifa.com/nationality\nSpain.\n\n"
+            "## 子问题：今年多大年龄？\n"
+            "1. FIFA\nhttps://www.fifa.com/age\nBorn 2007-07-13.\n\n"
+            "## 子问题：爱琴海是哪首专辑的歌？\n"
+            "1. JVR Music\nhttps://www.jvrmusic.com/song\n周杰伦演唱，收录于专辑《太阳之子》。\n\n"
+            "## 子问题：Agent 最先进的架构是什么？\n"
+            "1. Agent loop research\nhttps://arxiv.org/agent\nAgent loop remains the core paradigm."
+        )
+
+        grounded = UnifiedAgent._apply_web_fact_guardrails("复合问题", answer, evidence)
+
+        self.assertIn("已经进入 2026 年世界杯决赛", grounded)
+        self.assertIn("收录于专辑《太阳之子》", grounded)
+        self.assertIn("核心范式仍是 Agent Loop", grounded)
+        self.assertNotIn("目前无法确认具体专辑", grounded)
+
+        plain_answer = (
+            "### 亚马尔进决赛了吗？\n目前无法确认。\n\n"
+            "### 爱琴海是哪首专辑的歌？\n目前无法确认具体专辑。\n\n"
+            "### Agent 最先进的架构是什么？\n可以选择 LangChain。"
+        )
+        plain_grounded = UnifiedAgent._apply_web_fact_guardrails("复合问题", plain_answer, evidence)
+        self.assertIn("已经进入 2026 年世界杯决赛", plain_grounded)
+        self.assertIn("收录于专辑《太阳之子》", plain_grounded)
+        self.assertIn("核心范式仍是 Agent Loop", plain_grounded)
+
+    def test_web_fact_guardrails_replace_bold_numbered_heading_with_spacing(self):
+        answer = (
+            "1.  **爱琴海是哪首专辑的歌，谁唱的？**\n"
+            "    目前无法从提供的证据中确认。\n\n"
+            "2.  **其他问题**\n"
+            "    保留原回答。"
+        )
+        evidence = (
+            "## 子问题：爱琴海是哪首专辑的歌，谁唱的？\n"
+            "1. JVR Music\nhttps://www.jvrmusic.com/song\n"
+            "周杰伦演唱《爱琴海》，收录于专辑《太阳之子》。\n"
+        )
+
+        grounded = UnifiedAgent._apply_web_fact_guardrails("复合问题", answer, evidence)
+
+        self.assertIn("《爱琴海》（Aegean Sea）由周杰伦（Jay Chou）演唱", grounded)
+        self.assertIn("收录于专辑《太阳之子》", grounded)
+        self.assertNotIn("目前无法从提供的证据中确认", grounded)
+
+    def test_web_fact_guardrails_match_reordered_answers_by_title(self):
+        answer = (
+            "1. **亚马尔进世界杯决赛了吗？**\n目前无法确认。\n\n"
+            "2. **爱琴海是哪首专辑的歌，谁唱的？**\n目前无法确认。\n\n"
+            "3. **Agent现在最先进的架构是什么？**\n可以选择某个框架。"
+        )
+        evidence = (
+            "## 子问题：爱琴海是哪首专辑的歌，谁唱的？\n"
+            "1. JVR Music\nhttps://www.jvrmusic.com/song\n"
+            "Jay Chou official song《爱琴海》，收录于新专辑《太阳之子》。\n\n"
+            "## 子问题：亚马尔进世界杯决赛了吗？\n"
+            "1. FIFA\nhttps://www.fifa.com/final\nSpain reach the World Cup final.\n\n"
+            "## 子问题：Agent现在最先进的架构是什么？\n"
+            "1. Research\nhttps://arxiv.org/agent\nAgent loop remains the core paradigm."
+        )
+
+        grounded = UnifiedAgent._apply_web_fact_guardrails("复合问题", answer, evidence)
+
+        self.assertIn("《爱琴海》（Aegean Sea）由周杰伦（Jay Chou）演唱", grounded)
+        self.assertIn("已经进入 2026 年世界杯决赛", grounded)
+        self.assertIn("核心范式仍是 Agent Loop", grounded)
+
     def test_web_search_disambiguates_optical_cpc_and_filters_other_acronyms(self):
         expanded = _expand_web_search_query("CPC 在非成像光学中是什么意思？")
         self.assertIn("Compound Parabolic Concentrator", expanded)
@@ -2403,6 +2691,19 @@ class P0BaselineTests(unittest.TestCase):
     def test_hybrid_web_evidence_requires_at_least_one_numbered_url(self):
         self.assertFalse(UnifiedAgent._web_evidence_has_sources("Tavily 搜索结果：CPC\n\n没有找到可核验的非社交媒体来源。"))
         self.assertTrue(UnifiedAgent._web_evidence_has_sources("Tavily 搜索结果：CPC\n\n1. Optics paper\nhttps://example.com/paper\nEvidence"))
+
+    def test_compound_web_queries_keep_all_questions_and_restore_followup_subject(self):
+        query = "亚马尔在世界杯踢球吗？进决赛了没有？他是哪个国家？今年多大年龄？爱琴海是哪首专辑的歌，谁唱的？Agent现在最先进的架构是什么？"
+
+        parts = UnifiedAgent._split_web_queries(query)
+
+        self.assertEqual(len(parts), 6)
+        self.assertIn("Lamine", _expand_web_search_query(parts[0]))
+        self.assertIn("亚马尔 世界杯 进决赛了没有", parts[1])
+        self.assertIn("亚马尔 世界杯 他是哪个国家", parts[2])
+        self.assertIn("亚马尔 世界杯 今年多大年龄", parts[3])
+        self.assertIn("爱琴海是哪首专辑的歌", parts[4])
+        self.assertIn("Agent现在最先进的架构", parts[5])
 
     def test_hybrid_retrieval_ignores_mode_instruction_as_a_second_query(self):
         query = "CPC 在非成像光学中是什么意思？请以知识库定义为主，并用联网资料补充公开背景。"
@@ -2789,8 +3090,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("currentUserId", html)
         self.assertIn("localStorage.getItem('agi_user_id')", html)
         self.assertIn("user_id: currentUserId", html)
-        self.assertIn("当前用户", html)
-        self.assertIn("不注册也能直接使用", html)
+        self.assertIn("当前身份", html)
+        self.assertIn("免登录数据仅保存在本地匿名空间", html)
         self.assertIn("accountPanel", html)
         self.assertIn("toggleAccountPanel", html)
         self.assertIn("免登录：${currentUserId}", html)
@@ -7834,10 +8135,12 @@ class P0BaselineTests(unittest.TestCase):
                 track = "非成像光学" if paper["track"] == "non-imaging-optics" else "Agent"
                 return {
                     **paper,
+                    "analysis_schema_version": 3,
                     "track": track,
                     "one_liner": "结论",
                     "overview_zh": "概括",
                     "abstract_zh": "摘要",
+                    "why_read": "值得看关键结果图与实验对比，适合该方向研究者。",
                     "innovations": ["创新"],
                     "method": "方法",
                     "data_setup": "设置",
@@ -7879,7 +8182,10 @@ class P0BaselineTests(unittest.TestCase):
                     handle.write(b"docx")
                 return SimpleNamespace(returncode=0, stdout=output, stderr="")
 
-            with patch.object(runner, "_execute_command", side_effect=fake_run):
+            with (
+                patch.object(runner, "_execute_command", side_effect=fake_run),
+                patch.object(runner, "_audit_word_report", return_value={"ok": True, "errors": []}),
+            ):
                 accepted = runner.start(user_id="alice", run_date="2026-07-13", per_track=2)
                 deadline = time.time() + 3
                 status = accepted

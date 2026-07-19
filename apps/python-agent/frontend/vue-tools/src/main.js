@@ -42,7 +42,10 @@ if (mountPoint) {
   const documentStore = useDocumentStore(pinia)
   const skillStore = useSkillStore(pinia)
 
-  window.addEventListener('agi:user-changed', event => authStore.syncFromLegacy(event))
+  window.addEventListener('agi:user-changed', event => {
+    authStore.syncFromLegacy(event)
+    sessionStore.syncFromLegacy()
+  })
   window.addEventListener('agi:sessions-changed', () => sessionStore.syncFromLegacy())
   window.addEventListener('agi:artifacts-changed', () => snapshotStore.load())
   window.addEventListener('agi:user-changed', () => snapshotStore.load())

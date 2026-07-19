@@ -485,6 +485,292 @@ body.vue-skill-hub-ready .legacy-skill-hub-ui.legacy-skill-hub-ui {
   position: relative;
 }
 
+.attachment-file-input {
+  display: none;
+}
+
+.attachment-button {
+  position: absolute;
+  z-index: 2;
+  left: 10px;
+  bottom: 6px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text2);
+  cursor: pointer;
+}
+
+.attachment-button svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+}
+
+.attachment-button:hover {
+  border-color: color-mix(in srgb, var(--primary) 36%, var(--border));
+  color: var(--primary);
+}
+
+.attachment-button:disabled {
+  cursor: default;
+  opacity: .45;
+}
+
+.vue-input-row .input-box {
+  padding-left: 52px;
+}
+
+.attachment-preview-row {
+  width: fit-content;
+  max-width: min(520px, 90%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 9px 2px;
+}
+
+.attachment-image-card {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  flex: 0 0 72px;
+}
+
+.attachment-thumbnail {
+  width: 72px;
+  height: 72px;
+  padding: 0;
+  display: block;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--primary) 34%, var(--border));
+  border-radius: 8px;
+  background: var(--surface2);
+  cursor: zoom-in;
+  box-shadow: 0 4px 12px var(--shadow);
+}
+
+.attachment-thumbnail:hover {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent), 0 5px 14px var(--shadow);
+}
+
+.attachment-thumbnail img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.attachment-image-remove {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--card);
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--card);
+  cursor: pointer;
+  box-shadow: 0 3px 9px var(--shadow);
+}
+
+.attachment-image-remove:hover {
+  background: var(--red);
+}
+
+.attachment-preview-name {
+  max-width: 320px;
+  overflow: hidden;
+  color: var(--text2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip {
+  width: fit-content;
+  max-width: min(520px, 90%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 7px 2px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--primary-l) 58%, var(--surface));
+  color: var(--text2);
+  font-size: 11px;
+}
+
+.attachment-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  padding: 1px;
+  border: 0;
+  background: transparent;
+  color: var(--text3);
+  cursor: pointer;
+}
+
+.attachment-error {
+  margin: 0 0 6px 3px;
+  color: var(--red, #dc2626);
+  font-size: 11px;
+}
+
+body.attachment-preview-open {
+  overflow: hidden;
+}
+
+.attachment-lightbox {
+  position: fixed;
+  z-index: 3000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, .72);
+  backdrop-filter: blur(4px);
+}
+
+.attachment-lightbox-dialog {
+  width: min(960px, 100%);
+  max-height: calc(100dvh - 48px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 24px 70px rgba(15, 23, 42, .34);
+}
+
+.attachment-lightbox-header {
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--border2);
+}
+
+.attachment-lightbox-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.attachment-lightbox-name {
+  max-width: min(70vw, 760px);
+  overflow: hidden;
+  margin-top: 2px;
+  color: var(--text3);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-lightbox-header button {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text2);
+  cursor: pointer;
+}
+
+.attachment-lightbox-header button:hover {
+  border-color: var(--border);
+  background: var(--surface2);
+  color: var(--text);
+}
+
+.attachment-lightbox-stage {
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: color-mix(in srgb, var(--bg) 78%, var(--surface));
+}
+
+.attachment-lightbox-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 140px);
+  object-fit: contain;
+}
+
+@media (max-width: 640px) {
+  .attachment-lightbox {
+    padding: 10px;
+  }
+
+  .attachment-lightbox-dialog {
+    max-height: calc(100dvh - 20px);
+  }
+
+  .attachment-lightbox-name {
+    max-width: 62vw;
+  }
+
+  .attachment-lightbox-stage {
+    padding: 10px;
+  }
+}
+
+.multimodal-user-file {
+  margin-bottom: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  opacity: .9;
+}
+
+.multimodal-download {
+  min-height: 32px;
+  margin-top: 10px;
+  padding: 6px 11px;
+  border: 1px solid color-mix(in srgb, var(--primary) 36%, var(--border));
+  border-radius: 8px;
+  background: var(--primary-l);
+  color: var(--primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.multimodal-download:hover {
+  filter: brightness(.98);
+}
+
 .vue-send-button svg {
   display: block;
 }

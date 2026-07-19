@@ -2186,7 +2186,7 @@ body {
       <button class="account-btn" id="accountBtn" onclick="toggleAccountPanel()">免登录</button>
       <div class="account-panel" id="accountPanel" aria-hidden="true" inert>
         <div class="account-label">可选登录</div>
-        <div class="account-note">不注册也能直接使用；注册/登录仅用于多用户记忆隔离。</div>
+        <div class="account-note">免登录数据仅保存在本地匿名空间；登录后只读取当前账号的数据。</div>
         <div class="auth-row">
           <input class="user-input" id="authUsername" placeholder="用户名" maxlength="32">
           <input class="user-input" id="authPassword" placeholder="密码" type="password" maxlength="64">
@@ -2197,8 +2197,8 @@ body {
           <button class="auth-btn" onclick="logoutUser()">退出</button>
         </div>
         <div class="auth-status" id="authStatus">免登录：default_user</div>
-        <div class="account-label">当前用户</div>
-        <input class="user-input" id="userIdInput" value="default_user" maxlength="64" oninput="setUserId(this.value)">
+        <div class="account-label">当前身份</div>
+        <input class="user-input" id="userIdInput" value="default_user" maxlength="64" readonly aria-readonly="true">
       </div>
     </div>
   </div>
@@ -2259,16 +2259,40 @@ let ragOn = false;
 let webOn = false;
 let selectedTools = [];   // names of checked tools
 let availableTools = [];  // [{name, desc}]
-let sessions = JSON.parse(localStorage.getItem('ai_sessions') || '[]');
+const ANONYMOUS_USER_ID = 'default_user';
+let authToken = localStorage.getItem('agi_auth_token') || '';
+let authUsername = localStorage.getItem('agi_auth_username') || '';
+let currentUserId = authToken ? (localStorage.getItem('agi_user_id') || ANONYMOUS_USER_ID) : ANONYMOUS_USER_ID;
+
+function sessionStorageKey(userId = currentUserId) {
+  return `ai_sessions:${normalizeUserId(userId)}`;
+}
+
+function readSessionsForUser(userId = currentUserId) {
+  const key = sessionStorageKey(userId);
+  let raw = localStorage.getItem(key);
+  if (raw === null && normalizeUserId(userId) === ANONYMOUS_USER_ID) {
+    raw = localStorage.getItem('ai_sessions');
+    if (raw !== null) {
+      localStorage.setItem(key, raw);
+      localStorage.removeItem('ai_sessions');
+    }
+  }
+  try {
+    const value = JSON.parse(raw || '[]');
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+let sessions = readSessionsForUser(currentUserId);
 let currentId = null;
 let uploadedDocs = [];
 let libraryDocs = [];
 let snapshots = [];
 let isLoading = false;
 let chatAbortCtrl = null;
-let currentUserId = localStorage.getItem('agi_user_id') || 'default_user';
-let authToken = localStorage.getItem('agi_auth_token') || '';
-let authUsername = localStorage.getItem('agi_auth_username') || '';
 let themeMode = localStorage.getItem('agi_theme_mode') || 'auto';
 const themeMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 const intentChoiceStore = {};
@@ -2392,8 +2416,20 @@ function normalizeUserId(value) {
 }
 
 function setUserId(value) {
-  currentUserId = normalizeUserId(value);
+  const nextUserId = authToken ? normalizeUserId(value) : ANONYMOUS_USER_ID;
+  if (nextUserId !== currentUserId) {
+    localStorage.setItem(sessionStorageKey(currentUserId), JSON.stringify(sessions));
+    currentUserId = nextUserId;
+    sessions = readSessionsForUser(currentUserId);
+    currentId = null;
+    clearMessages();
+    renderSessions();
+  } else {
+    currentUserId = nextUserId;
+  }
   localStorage.setItem('agi_user_id', currentUserId);
+  const input = document.getElementById('userIdInput');
+  if (input) input.value = currentUserId;
   renderAuthStatus();
   window.dispatchEvent(new CustomEvent('agi:user-changed', { detail: { userId: currentUserId } }));
 }
@@ -2415,6 +2451,7 @@ function clearAuthState(message = '') {
   authUsername = '';
   localStorage.removeItem('agi_auth_token');
   localStorage.removeItem('agi_auth_username');
+  setUserId(ANONYMOUS_USER_ID);
   renderAuthStatus(message);
 }
 
@@ -2541,7 +2578,7 @@ async function verifyAuthSession() {
 // ══════════════════════════════════════════
 function newSession() {
   const id = Date.now().toString();
-  sessions.unshift({ id, title: '新对话', messages: [], ts: Date.now() });
+  sessions.unshift({ id, title: '新对话', messages: [], multimodalContexts: [], ts: Date.now() });
   if (sessions.length > 5) sessions = sessions.slice(0, 5);
   currentId = id;
   saveSessions();
@@ -2560,7 +2597,7 @@ function switchSession(id) {
 }
 
 function saveSessions() {
-  localStorage.setItem('ai_sessions', JSON.stringify(sessions));
+  localStorage.setItem(sessionStorageKey(currentUserId), JSON.stringify(sessions));
   window.dispatchEvent(new CustomEvent('agi:sessions-changed'));
 }
 
@@ -2577,6 +2614,55 @@ function pushMessage(role, html) {
   }
   saveSessions();
   renderSessions();
+}
+
+function deriveMultimodalContextsFromMessages(session) {
+  const messages = Array.isArray(session?.messages) ? session.messages : [];
+  const contexts = [];
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message?.role !== 'user' || !String(message.html || '').includes('multimodal-user-file')) continue;
+    const holder = document.createElement('div');
+    holder.innerHTML = String(message.html || '');
+    const label = String(holder.querySelector('.multimodal-user-file')?.textContent || '').replace(/^\s*📎\s*/, '').trim();
+    const filename = label.replace(/\s*·\s*联网增强\s*$/, '').trim() || '历史图片';
+    holder.querySelector('.multimodal-user-file')?.remove();
+    const prompt = String(holder.textContent || '').replace(/\s+/g, ' ').trim();
+    const assistant = messages.slice(index + 1).find(item => item?.role === 'ai');
+    if (!assistant) continue;
+    const answerHolder = document.createElement('div');
+    answerHolder.innerHTML = String(assistant.html || '');
+    const answer = String(answerHolder.querySelector('.answer-text')?.textContent || answerHolder.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!answer) continue;
+    contexts.push({
+      kind: /\.(mp3|wav)$/i.test(filename) ? 'audio' : 'image',
+      filename: filename.slice(0, 160),
+      prompt: prompt.slice(0, 600),
+      answer: answer.slice(0, 3500),
+    });
+  }
+  return contexts.slice(-2);
+}
+
+function currentMultimodalContexts() {
+  const session = curSession();
+  if (!session) return [];
+  const stored = Array.isArray(session.multimodalContexts) ? session.multimodalContexts : [];
+  return (stored.length ? stored : deriveMultimodalContextsFromMessages(session)).slice(-2);
+}
+
+function rememberMultimodalContext(context) {
+  const session = curSession();
+  if (!session || !context?.answer) return;
+  const existing = Array.isArray(session.multimodalContexts) ? session.multimodalContexts : [];
+  session.multimodalContexts = [...existing, {
+    kind: context.kind === 'audio' ? 'audio' : 'image',
+    filename: String(context.filename || '附件').slice(0, 160),
+    prompt: String(context.prompt || '').slice(0, 600),
+    answer: String(context.answer || '').slice(0, 3500),
+    artifact_id: String(context.artifact_id || '').slice(0, 64),
+  }].slice(-2);
+  saveSessions();
 }
 
 function deleteSession(e, id) {
@@ -3853,8 +3939,8 @@ function renderMarkdownBlock(block) {
   if (isMarkdownDivider(source)) {
     return '<hr class="md-divider">';
   }
-  if (/^#{1,4}\s+/.test(source)) {
-    return `<p class="md-heading">${renderInlineMarkdown(source.replace(/^#{1,4}\s+/, ''))}</p>`;
+  if (/^#{1,6}\s+/.test(source)) {
+    return `<p class="md-heading">${renderInlineMarkdown(source.replace(/^#{1,6}\s+/, ''))}</p>`;
   }
   const lines = source.split('\n');
   if (lines.length >= 2 && isMarkdownTableDelimiter(lines[1])) {
@@ -4090,18 +4176,20 @@ function processRowsFromData(data) {
       react: '多步任务',
       subagents: '多智能体',
       memory: '记忆增强',
+      multimodal: '多模态解析',
     }[mode] || mode;
     rows.push(processStepHtml('thought', modeText, routeDetailText(diagnostics) || '已判断本次任务的处理路径'));
   }
 
   for (const s of steps) {
     const rawType = String(s.type || '').toLowerCase();
-    const rowType = rawType.includes('action') ? 'action'
+    const rowType = rawType.includes('retrieval') ? 'retrieval'
+      : rawType.includes('action') ? 'action'
       : rawType.includes('observation') ? 'observation'
       : rawType.includes('final') ? 'final'
       : 'thought';
     const params = s.params && Object.keys(s.params).length > 0 ? JSON.stringify(s.params, null, 2) : '';
-    rows.push(processStepHtml(rowType, stepTitleText(s.type), s.content || '', params));
+    rows.push(processStepHtml(rowType, s.title || stepTitleText(s.type), s.content || '', params));
   }
 
   if (toolCall && toolCall.tool_name && !steps.length) {
@@ -4219,6 +4307,11 @@ function processPanelMeta(data) {
   if (mode === 'react') return { label: 'AI-Saber 助手', badgeText: 'ReAct', badgeClass: 'badge-react' };
   if (mode === 'subagents') return { label: 'AI-Saber 助手', badgeText: '多智能体', badgeClass: 'badge-react' };
   if (mode === 'memory') return { label: 'AI-Saber 助手', badgeText: '记忆', badgeClass: 'badge-memory' };
+  if (mode === 'multimodal') return {
+    label: 'AI-Saber 助手',
+    badgeText: data?.kind === 'audio' ? '语音转写' : '图片解析',
+    badgeClass: 'badge-react'
+  };
   return { label: 'AI-Saber 助手', badgeText: '处理过程', badgeClass: 'badge-react' };
 }
 
@@ -4910,7 +5003,8 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
       explicit: Boolean(overrides.explicit),
       user_id: currentUserId,
       intent_override: overrides.intent_override || '',
-      intent_override_note: overrides.intent_override_note || ''
+      intent_override_note: overrides.intent_override_note || '',
+      multimodal_context: currentMultimodalContexts()
     };
     let data;
     try {
@@ -4954,6 +5048,71 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
   }
 }
 
+async function sendMultimodalAttachment(file, prompt = '') {
+  if (!file || isLoading) return;
+  if (!currentId) newSession();
+  const requestText = String(prompt || '').trim() || (String(file.type || '').startsWith('audio/') ? '请转写为 Markdown 文档。' : '请解析这张图片。');
+  const webRequested = Boolean(webOn && String(file.type || '').startsWith('image/'));
+  const userHtml = `<div class="multimodal-user-file">📎 ${escHtml(file.name)}${webRequested ? ' · 联网增强' : ''}</div><div>${escHtml(requestText)}</div>`;
+  appendBubble('user', userHtml, true);
+  pushMessage('user', userHtml);
+  setLoadingState(true);
+  const stageText = webRequested ? '正在识别图片并检索公开资料…' : '正在处理多模态附件…';
+  const typingRow = appendBubble('ai', `<div class="typing-wrap"><div class="typing"><span></span><span></span><span></span></div><div class="typing-stage">${stageText}</div></div>`, true);
+  try {
+    const body = new FormData();
+    body.append('file', file);
+    body.append('prompt', requestText);
+    body.append('language', 'auto');
+    body.append('use_web', webRequested ? 'true' : 'false');
+    const response = await fetch(apiUrl('/api/multimodal/analyze'), {
+      method: 'POST',
+      headers: authHeaders(),
+      body,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || data.message || `HTTP ${response.status}`);
+    rememberMultimodalContext({
+      kind: data.kind,
+      filename: file.name,
+      prompt: requestText,
+      answer: data.answer || '',
+      artifact_id: data.artifact?.artifact_id || '',
+    });
+    typingRow.remove();
+    const artifact = data.artifact || {};
+    const artifactButton = artifact.artifact_id
+      ? `<button class="multimodal-download" type="button" onclick="downloadMultimodalArtifact('${escJs(artifact.artifact_id)}')">下载 Markdown</button>`
+      : '';
+    const replyHtml = `${buildReply({ ...data, mode: data.mode || 'multimodal' })}${artifactButton}`;
+    appendBubble('ai', replyHtml, true);
+    pushMessage('ai', replyHtml);
+  } catch (error) {
+    typingRow.remove();
+    const message = `❌ 多模态处理失败：${escHtml(error.message || '请检查模型配置')}`;
+    appendBubble('ai', message, true);
+    pushMessage('ai', message);
+  } finally {
+    setLoadingState(false);
+  }
+}
+
+async function downloadMultimodalArtifact(artifactId) {
+  try {
+    const response = await fetch(apiUrl(`/api/multimodal/artifacts/${encodeURIComponent(artifactId)}`), { headers: authHeaders() });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `multimodal_${String(artifactId).slice(0, 8)}.md`;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    console.error('下载多模态产物失败', error);
+  }
+}
+
 function qs(msg) {
   document.getElementById('input').value = msg;
   send();
@@ -4982,6 +5141,7 @@ window.AGISaberBridge = {
     selected_tools: [...selectedTools],
     explicit: webOn || selectedTools.length > 0
   }, true),
+  submitAttachment: (file, prompt) => sendMultimodalAttachment(file, prompt),
   stopMessage: () => stopChat(),
   runPaperSkill: mode => runPaperDigest(mode, null),
   schedulePaperSkill: enabled => setPaperDigestSchedule(Boolean(enabled), null),
@@ -5024,6 +5184,6 @@ if (sessions.length > 0) {
   // don't auto-switch, just show sessions in sidebar
 }
 </script>
-<script type="module" src="/assets/vue-tools/app.js?v=20260718-paper-retry"></script>
+<script type="module" src="/assets/vue-tools/app.js?v=20260718-multimodal-v1"></script>
 </body>
 </html>

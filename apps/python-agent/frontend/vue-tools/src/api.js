@@ -16,6 +16,8 @@ export function bridge() {
 }
 
 export function currentUserId() {
+  const token = localStorage.getItem(TOKEN_KEY) || ''
+  if (!token) return 'default_user'
   const value = bridge().getCurrentUserId?.() || localStorage.getItem(USER_KEY) || 'default_user'
   return String(value || 'default_user')
 }

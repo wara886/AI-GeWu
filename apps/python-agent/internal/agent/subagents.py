@@ -29,7 +29,10 @@ class ResearchAgent(SubAgent):
 
     def run(self, task: SubAgentTask) -> str:
         if getattr(self.agent.rag, "loaded", False):
-            answer, results = self.agent.rag.query(task.query)
+            if hasattr(self.agent, "rag_query_with_diagnostics"):
+                answer, results, _diagnostics = self.agent.rag_query_with_diagnostics(task.query)
+            else:
+                answer, results = self.agent.rag.query(task.query)
             snippets = []
             for item in (results or [])[:3]:
                 content = (item.get("content") or item.get("parent_content") or "").strip()

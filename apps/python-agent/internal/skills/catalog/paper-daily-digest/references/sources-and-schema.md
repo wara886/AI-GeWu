@@ -38,6 +38,7 @@ Before selection, load every earlier `manifest.json` under the current user's pa
       "overview_zh": "",
       "abstract_original": "",
       "abstract_zh": "",
+      "why_read": "最值得关注的图、方法或结论，以及适合哪类读者",
       "innovations": [""],
       "method": "",
       "data_setup": "",
@@ -59,13 +60,17 @@ Before selection, load every earlier `manifest.json` under the current user's pa
         }
       ],
       "figure_path": "",
-      "figure_caption": ""
+      "figure_caption": "",
+      "figure_source": "原论文页码与许可证，或已核验数值重绘说明",
+      "figure_unavailable_reason": ""
     }
   ]
 }
 ```
 
-Require exactly four papers, two per track. Use `未报告` rather than guessing missing experimental fields.
+Require exactly four papers, two per track. `why_read` must be evidence-based and
+identify the figure, method, or result that repays close reading; it must not be
+generic praise. Use `未报告` rather than guessing missing experimental fields.
 
 The application also writes `run.json` beside the digest. It records task ID,
 stage, progress, timestamps, failure text, trace messages, and final artifact

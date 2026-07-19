@@ -38,6 +38,7 @@ class RuntimeState:
     interrupted_at: int = 0
     error: str = ""
     events: List[Dict[str, Any]] = field(default_factory=list)
+    graph_state: Optional[Dict[str, Any]] = field(default=None, repr=False)
 
     def start(self, mode: Optional[str] = None):
         if mode:
@@ -74,6 +75,13 @@ class RuntimeState:
         self.completed_at = time.time()
         self._touch("interrupt", step=self.current_step)
 
+    def record_event(self, event: str, **payload: Any):
+        self._touch(event, **payload)
+
+    def set_graph(self, graph: Optional[Dict[str, Any]]):
+        self.graph_state = dict(graph or {}) if graph else None
+        self.updated_at = time.time()
+
     def snapshot(self) -> Dict[str, Any]:
         end = self.completed_at or self.updated_at or time.time()
         previous = self.started_at
@@ -103,6 +111,29 @@ class RuntimeState:
         }
 
     def graph(self) -> Dict[str, Any]:
+        if self.graph_state:
+            raw_nodes = [dict(item) for item in self.graph_state.get("nodes") or []]
+            raw_edges = [dict(item) for item in self.graph_state.get("edges") or []]
+            ids = {str(item.get("id") or "") for item in raw_nodes}
+            nodes = [{
+                "id": "start",
+                "label": "开始",
+                "type": "start",
+                "status": "completed" if self.status != RuntimeStatus.CREATED else "pending",
+            }]
+            nodes.extend({
+                **item,
+                "label": item.get("label") or item.get("name") or item.get("executor") or item.get("id"),
+                "type": item.get("type") or "node",
+                "tool": item.get("tool") or item.get("executor") or "",
+            } for item in raw_nodes)
+            roots = sorted(ids - {str(edge.get("to") or "") for edge in raw_edges})
+            leaves = sorted(ids - {str(edge.get("from") or "") for edge in raw_edges})
+            edges = [{"from": "start", "to": node_id} for node_id in roots]
+            edges.extend(raw_edges)
+            nodes.append({"id": "end", "label": self.phase.value, "type": "end", "status": self.status.value})
+            edges.extend({"from": node_id, "to": "end"} for node_id in leaves)
+            return {"nodes": nodes, "edges": edges}
         nodes = [
             {
                 "id": "start",

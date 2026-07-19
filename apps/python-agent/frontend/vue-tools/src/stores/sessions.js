@@ -1,12 +1,16 @@
 import { defineStore } from 'pinia'
-import { bridge } from '../api'
+import { bridge, currentUserId } from '../api'
 
-const STORAGE_KEY = 'ai_sessions'
+const STORAGE_PREFIX = 'ai_sessions:'
 const MAX_SESSIONS = 5
+
+function storageKey() {
+  return `${STORAGE_PREFIX}${currentUserId()}`
+}
 
 function readSessions() {
   try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
+    const value = JSON.parse(localStorage.getItem(storageKey()) || '[]')
     return Array.isArray(value) ? value : []
   } catch {
     return []
@@ -20,7 +24,7 @@ export const useSessionStore = defineStore('sessions', {
   },
   actions: {
     persist() {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.sessions))
+      localStorage.setItem(storageKey(), JSON.stringify(this.sessions))
       window.dispatchEvent(new CustomEvent('agi:sessions-changed'))
     },
     create() {

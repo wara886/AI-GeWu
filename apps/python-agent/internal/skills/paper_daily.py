@@ -17,10 +17,12 @@ import sys
 import threading
 import time
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Optional
+from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 from pypdf import PdfReader
@@ -29,8 +31,20 @@ from internal.llm.llm import Message
 
 
 SKILL_ID = "paper-daily-digest"
+ANALYSIS_SCHEMA_VERSION = 3
+REPORT_RENDERER_VERSION = 2
 TRACK_LABELS = {"non-imaging-optics": "非成像光学", "ai-agent": "Agent"}
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+class AnalysisJSONError(RuntimeError):
+    """A safe-to-log JSON failure without retaining the model response body."""
+
+    def __init__(self, message: str, *, raw_chars: int = 0, raw_sha256: str = ""):
+        super().__init__(message)
+        self.raw_chars = int(raw_chars or 0)
+        self.raw_sha256 = str(raw_sha256 or "")
 
 
 class PaperDailyDigestRunner:
@@ -154,8 +168,18 @@ class PaperDailyDigestRunner:
                         "message": f"今日论文日报已经完成，直接复用现有 {paper_count} 篇论文和 Word，不再重复下载。",
                     })
                     return reused
-                if not reusable:
+                if not reusable and not force_new:
                     invalid_completed.append(task)
+            if not force_new and not retry_of:
+                migration_source = next(
+                    (
+                        task for task in invalid_completed
+                        if self._retry_manifest_from_task(task, int(plan["paper_count"])) is not None
+                    ),
+                    None,
+                )
+                if migration_source is not None:
+                    retry_of = str(migration_source.get("task_id") or "")
             task_id = f"skill_{uuid.uuid4().hex}"
             now = self._now()
             run_dir = self._task_run_dir(owner, plan["date"], task_id)
@@ -194,7 +218,7 @@ class PaperDailyDigestRunner:
                     "superseded_by": task_id,
                     "updated_at": now,
                     "finished_at": str(previous.get("finished_at") or now),
-                    "error": "completed 状态对应的产物缺失或校验失败",
+                    "error": "completed 状态对应的产物缺失、schema 过期或渲染器校验失败",
                 })
                 previous.setdefault("trace", []).append({
                     "stage": "superseded",
@@ -386,13 +410,14 @@ class PaperDailyDigestRunner:
             cancel_event = self._cancel_events.setdefault(task_id, threading.Event())
             self._raise_if_cancelled(cancel_event)
             retry_of = str(task.get("retry_of") or "")
-            discovery_message = "正在复用失败任务已下载的论文" if retry_of else "正在检索并下载开放获取论文"
+            discovery_message = "正在复用已有任务已下载的论文" if retry_of else "正在检索并下载开放获取论文"
             self._update(task_id, status="running", stage="discovery", progress=5, started_at=self._now(), message=discovery_message)
             run_dir = Path(task["run_dir"])
             run_dir.parent.mkdir(parents=True, exist_ok=True)
             catalog = self._catalog_dir()
             fetch_script = catalog / "scripts" / "fetch_papers.py"
             build_script = catalog / "scripts" / "build_digest_docx.py"
+            renderer_sha256 = self._sha256_file(build_script)
             manifest_path = run_dir / "manifest.json"
             manifest = self._load_retry_manifest(task, expected_count)
             if manifest is not None:
@@ -422,7 +447,7 @@ class PaperDailyDigestRunner:
                 fetch = self._execute_command(
                     fetch_command,
                     cwd=str(self.app_root),
-                    timeout=900,
+                    timeout=420,
                     cancel_event=cancel_event,
                 )
                 self._raise_if_cancelled(cancel_event)
@@ -437,31 +462,47 @@ class PaperDailyDigestRunner:
 
             self._update(task_id, stage="analysis", progress=45, message=f"{expected_count} 篇 PDF 已下载，正在阅读全文并提取创新点与实验结果")
             analyzed = []
+            task_warnings: list[str] = []
             for index, paper in enumerate(papers, start=1):
                 self._raise_if_cancelled(cancel_event)
                 try:
-                    analyzed.append(self._analyze_paper(
+                    paper_analysis = self._analyze_paper(
                         paper,
                         cache_root=self._user_root(str(task.get("user_id") or "default_user")) / "cache" / "analysis",
-                    ))
+                    )
                 except Exception as exc:
                     title = str(paper.get("title") or "未命名论文")
                     raise RuntimeError(f"论文《{title}》分析失败：{exc}") from exc
+                analyzed.append(paper_analysis)
+                task_warnings.extend(
+                    f"《{paper_analysis.get('title') or '未命名论文'}》：{warning}"
+                    for warning in (paper_analysis.get("analysis_warnings") or [])
+                )
                 analysis_progress = 45 + int(index / expected_count * 40)
-                self._update(task_id, stage="analysis", progress=analysis_progress, message=f"已完成 {index}/{expected_count} 篇论文分析")
+                progress_message = f"已完成 {index}/{expected_count} 篇论文分析"
+                if paper_analysis.get("analysis_warnings"):
+                    progress_message += f"（{len(paper_analysis['analysis_warnings'])} 个证据块待人工核验）"
+                self._update(task_id, stage="analysis", progress=analysis_progress, message=progress_message)
 
             retrieved_at = self._now()
             digest = {
                 "date": task["date"],
                 "title": "非成像光学与 Agent 论文前沿日报",
                 "retrieved_at": retrieved_at,
+                "analysis_schema_version": ANALYSIS_SCHEMA_VERSION,
+                "report_renderer_version": REPORT_RENDERER_VERSION,
+                "report_renderer_sha256": renderer_sha256,
                 "selection_note": f"每个领域 {per_track} 篇，共 {expected_count} 篇；仅使用合法开放获取全文。",
                 "cross_domain_observations": "两个领域共同关注可验证性能、系统边界与复现实验；不同指标定义不可直接横向换算。",
                 "papers": analyzed,
             }
             analysis_path = run_dir / "analysis.json"
             digest_path = run_dir / "digest.json"
-            self._write_json(analysis_path, {"date": task["date"], "papers": analyzed})
+            self._write_json(analysis_path, {
+                "date": task["date"],
+                "analysis_schema_version": ANALYSIS_SCHEMA_VERSION,
+                "papers": analyzed,
+            })
             self._write_json(digest_path, digest)
 
             self._update(task_id, stage="report", progress=90, message="正在生成带结果表与图片位的 Word 日报")
@@ -475,6 +516,9 @@ class PaperDailyDigestRunner:
             self._raise_if_cancelled(cancel_event)
             if built.returncode != 0 or not report_path.exists() or report_path.stat().st_size <= 0:
                 raise RuntimeError(f"Word 日报生成失败：{self._command_error(built)}")
+            report_audit = self._audit_word_report(report_path)
+            if not report_audit["ok"]:
+                raise RuntimeError(f"Word 日报格式验收失败：{'；'.join(report_audit['errors'])}")
             artifacts = {
                 "pdfs": [str(Path(item["pdf_path"]).resolve()) for item in papers],
                 "manifest": str(manifest_path),
@@ -490,6 +534,12 @@ class PaperDailyDigestRunner:
                 progress=100,
                 finished_at=self._now(),
                 artifacts=artifacts,
+                analysis_schema_version=ANALYSIS_SCHEMA_VERSION,
+                report_renderer_version=REPORT_RENDERER_VERSION,
+                report_renderer_sha256=renderer_sha256,
+                report_sha256=self._sha256_file(report_path),
+                report_audit=report_audit,
+                warnings=task_warnings,
                 duration_ms=int((time.monotonic() - started) * 1000),
                 message=f"{expected_count} 篇论文和 Word 日报已生成",
             )
@@ -571,7 +621,11 @@ class PaperDailyDigestRunner:
         if cache_path is not None and cache_path.is_file():
             try:
                 cached = json.loads(cache_path.read_text(encoding="utf-8"))
-                if isinstance(cached, dict) and str(cached.get("sha256") or "").lower() == sha256:
+                if (
+                    isinstance(cached, dict)
+                    and str(cached.get("sha256") or "").lower() == sha256
+                    and str(cached.get("analysis_schema_version") or "") == str(ANALYSIS_SCHEMA_VERSION)
+                ):
                     cached["pdf_path"] = str(pdf_path)
                     cached["analysis_cache_hit"] = True
                     return cached
@@ -589,9 +643,10 @@ class PaperDailyDigestRunner:
             raise RuntimeError(f"PDF 无法提取正文：{pdf_path.name}")
         chunks = self._page_chunks(page_texts)
         chunk_analyses = []
+        analysis_warnings: list[str] = []
         for chunk_index, evidence_text in enumerate(chunks, start=1):
             chunk_cache = (
-                cache_root / "chunks-v2" / f"{sha256}.chunk-{chunk_index}-of-{len(chunks)}.json"
+                cache_root / "chunks-v3" / f"{sha256}.chunk-{chunk_index}-of-{len(chunks)}.json"
                 if cache_root is not None and sha256 else None
             )
             cached_chunk = self._load_cached_json(chunk_cache)
@@ -610,6 +665,7 @@ JSON 字段：
   "one_liner":"一句话结论",
   "overview_zh":"中文概括",
   "abstract_zh":"摘要中文转述",
+  "why_read":"为什么值得读：最值得关注的图、方法或结论，以及适合哪类读者，120-240字",
   "innovations":["3-5项创新"],
   "method":"方法",
   "data_setup":"数据与实验设置",
@@ -626,13 +682,21 @@ JSON 字段：
                 chunk_analysis = self._request_analysis_json(
                     prompt,
                     "你是严谨的科研论文审阅助手。只根据提供的论文全文证据输出合法 JSON。",
+                    max_completion_tokens=8192,
                 )
             except Exception as exc:
-                raise RuntimeError(f"第 {chunk_index}/{len(chunks)} 个证据块未生成合法 JSON（已自动重试）") from exc
+                warning = (
+                    f"第 {chunk_index}/{len(chunks)} 个证据块未生成合法 JSON，"
+                    f"已使用未报告降级结果；{self._analysis_error_summary(exc)}"
+                )
+                chunk_analysis = self._fallback_chunk_analysis(warning)
+                analysis_warnings.append(warning)
             chunk_analyses.append(chunk_analysis)
-            if chunk_cache is not None:
+            if chunk_cache is not None and not chunk_analysis.get("analysis_warning"):
                 self._write_json(chunk_cache, chunk_analysis)
         analysis = self._merge_chunk_analyses(paper, chunk_analyses)
+        if analysis_warnings:
+            analysis["analysis_warnings"] = analysis_warnings
         results = analysis.get("results") if isinstance(analysis.get("results"), list) else []
         if not results:
             results = [{
@@ -645,8 +709,13 @@ JSON 字段：
                 "evidence_quote": "",
             }]
         results = self._verify_results(results, page_texts)
-        figure_path, figure_caption, figure_unavailable_reason = self._build_result_figure(pdf_path, results)
+        figure_path, figure_caption, figure_source, figure_unavailable_reason = self._select_paper_figure(
+            pdf_path,
+            results,
+            license_text=str(paper.get("license") or ""),
+        )
         result = {
+            "analysis_schema_version": ANALYSIS_SCHEMA_VERSION,
             "track": TRACK_LABELS.get(str(paper.get("track") or ""), str(paper.get("track") or "未报告")),
             "title": str(paper.get("title") or "未报告"),
             "authors": list(paper.get("authors") or []),
@@ -666,6 +735,7 @@ JSON 字段：
             "overview_zh": self._text_or_missing(analysis.get("overview_zh")),
             "abstract_original": str(paper.get("abstract_original") or ""),
             "abstract_zh": self._text_or_missing(analysis.get("abstract_zh")),
+            "why_read": self._text_or_missing(analysis.get("why_read")),
             "innovations": self._list_or_missing(analysis.get("innovations")),
             "method": self._text_or_missing(analysis.get("method")),
             "data_setup": self._text_or_missing(analysis.get("data_setup")),
@@ -675,13 +745,46 @@ JSON 字段：
             "results": results,
             "figure_path": figure_path,
             "figure_caption": figure_caption,
-            "figure_source": "论文已核验实验结果（具体页码与表格位置见结果表）" if figure_path else "",
+            "figure_source": figure_source,
             "figure_unavailable_reason": figure_unavailable_reason,
+            "analysis_warnings": list(analysis.get("analysis_warnings") or []),
             "analysis_cache_hit": False,
         }
-        if cache_path is not None:
+        # Do not cache a degraded full-paper result. A later retry should be
+        # able to call the failed block again while reusing successful blocks.
+        if cache_path is not None and not result["analysis_warnings"]:
             self._write_json(cache_path, result)
         return result
+
+    @staticmethod
+    def _fallback_chunk_analysis(warning: str) -> Dict[str, Any]:
+        """Keep a report usable without inventing facts after JSON failure."""
+        return {
+            "one_liner": "未报告",
+            "overview_zh": "该证据块的结构化分析未生成，需人工核验原文。",
+            "abstract_zh": "未报告",
+            "why_read": "未报告",
+            "innovations": ["未报告"],
+            "method": "未报告",
+            "data_setup": "未报告",
+            "baselines": ["未报告"],
+            "limitations": ["未报告"],
+            "reproducibility": "未报告",
+            "results": [],
+            "analysis_warning": warning,
+        }
+
+    @staticmethod
+    def _analysis_error_summary(exc: Exception) -> str:
+        detail = str(exc).strip().replace("\n", " ")
+        if isinstance(exc, AnalysisJSONError):
+            detail = (
+                f"{detail}; raw_chars={exc.raw_chars}; "
+                f"raw_sha256={exc.raw_sha256[:16]}"
+            )
+        if len(detail) > 240:
+            detail = detail[:237] + "..."
+        return detail or type(exc).__name__
 
     def _user_lock(self, user_id: str) -> threading.Lock:
         key = self._owner_hash(user_id)
@@ -788,8 +891,9 @@ JSON 字段：
             return analyses[0]
         prompt = f"""合并下面同一篇论文的分块分析，只输出一个 JSON 对象。
 去重但不丢失实验数值；保留每个 results 的 evidence_location 和 evidence_quote；不得添加分块中没有的事实。
-需要输出字段：one_liner, overview_zh, abstract_zh, innovations, method, data_setup, baselines, limitations, reproducibility, results。
+需要输出字段：one_liner, overview_zh, abstract_zh, why_read, innovations, method, data_setup, baselines, limitations, reproducibility, results。
 严格控制长度：one_liner 120 字内；overview_zh 和 abstract_zh 各 500 字内；innovations 最多 5 项；
+why_read 120-240 字，必须说明最值得关注的图、方法或结论以及适合的读者；
 baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每个 evidence_quote 最多 160 字。
 论文元数据：{json.dumps({"title": paper.get("title"), "authors": paper.get("authors")}, ensure_ascii=False)}
 分块分析：{json.dumps(analyses, ensure_ascii=False)}
@@ -852,6 +956,7 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
             "one_liner": texts("one_liner", 120),
             "overview_zh": texts("overview_zh", 500),
             "abstract_zh": texts("abstract_zh", 500),
+            "why_read": texts("why_read", 240),
             "innovations": list_values("innovations", 5),
             "method": texts("method", 1000),
             "data_setup": texts("data_setup", 800),
@@ -870,6 +975,8 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
         max_completion_tokens: int = 4096,
     ) -> Dict[str, Any]:
         last_error: Optional[Exception] = None
+        error_types: list[str] = []
+        error_details: list[str] = []
         for attempt in range(max(1, int(attempts or 1))):
             try:
                 if callable(getattr(type(self.llm), "chat_json", None)):
@@ -886,9 +993,15 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
                 return self._parse_json_object(raw)
             except Exception as exc:
                 last_error = exc
+                error_types.append(type(exc).__name__)
+                error_details.append(self._analysis_error_summary(exc))
                 if attempt + 1 < attempts:
                     prompt = "上一次输出不是合法 JSON。严格只输出 JSON 对象，不要 Markdown、解释或思考过程。\n\n" + prompt
-        raise RuntimeError("模型未返回可解析的论文分析 JSON") from last_error
+        details = ", ".join(error_types) or "unknown"
+        raise RuntimeError(
+            f"模型未返回可解析的论文分析 JSON；已尝试 {max(1, int(attempts or 1))} 次；"
+            f"错误类型：{details}；诊断：{' | '.join(error_details)}"
+        ) from last_error
 
     @staticmethod
     def _load_cached_json(path: Optional[Path]) -> Optional[Dict[str, Any]]:
@@ -1051,6 +1164,129 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
         except Exception as exc:
             return "", "", f"图表重绘失败：{type(exc).__name__}；实验数值仍保留在结果表中。"
 
+    @staticmethod
+    def _license_allows_figure_reuse(license_text: str) -> bool:
+        """Return true only for licenses that explicitly permit attributed reuse."""
+        normalized = re.sub(r"[\s_]+", "-", str(license_text or "").strip().lower())
+        return bool(
+            "public-domain" in normalized
+            or "cc0" in normalized
+            or "creativecommons.org/licenses/by/" in normalized
+            or re.search(r"\bcc-?by(?:-|\b)", normalized)
+            or "creative-commons-attribution" in normalized
+        )
+
+    @classmethod
+    def _extract_permitted_key_figure(
+        cls,
+        pdf_path: Path,
+        results: list[Dict[str, Any]],
+        *,
+        license_text: str,
+    ) -> tuple[str, str, str, str]:
+        """Capture one complete figure near verified evidence when reuse is lawful.
+
+        Raster image rectangles are preferred.  Vector figures are captured
+        together with their matching ``Figure/Fig.`` caption so axes, legends,
+        and units remain visible.  No arbitrary centre crop is used.
+        """
+        if not cls._license_allows_figure_reuse(license_text):
+            return "", "", "", "论文许可证未明确允许图片再利用，未复制原图。"
+        evidence_page = next(
+            (
+                int(item.get("evidence_page"))
+                for item in results
+                if item.get("evidence_verified") and str(item.get("evidence_page") or "").isdigit()
+            ),
+            0,
+        )
+        if evidence_page <= 0:
+            return "", "", "", "没有通过联合核验的证据页，无法可靠定位原论文关键图。"
+        try:
+            import fitz
+
+            document = fitz.open(str(pdf_path))
+            try:
+                if evidence_page > len(document):
+                    return "", "", "", f"证据页 p. {evidence_page} 超出 PDF 页数，无法截取关键图。"
+                page = document[evidence_page - 1]
+                page_rect = page.rect
+                candidates: list[tuple[float, Any, str]] = []
+                for image in page.get_images(full=True):
+                    xref = int(image[0])
+                    for rect in page.get_image_rects(xref):
+                        area = float(rect.width * rect.height)
+                        if rect.width >= page_rect.width * 0.30 and rect.height >= page_rect.height * 0.12:
+                            candidates.append((area, rect, "raster"))
+
+                target_label = ""
+                if not candidates:
+                    caption_blocks = []
+                    for block in page.get_text("blocks"):
+                        block_text = str(block[4] or "").strip()
+                        if re.search(r"\b(?:fig(?:ure)?\.?|图)\s*\d+", block_text, flags=re.IGNORECASE):
+                            rect = fitz.Rect(block[:4])
+                            caption_blocks.append((rect, block_text))
+                    if caption_blocks:
+                        caption_rect, target_label = max(caption_blocks, key=lambda item: item[0].y0)
+                        clip = fitz.Rect(
+                            page_rect.x0 + page_rect.width * 0.04,
+                            max(page_rect.y0, caption_rect.y0 - page_rect.height * 0.50),
+                            page_rect.x1 - page_rect.width * 0.04,
+                            min(page_rect.y1, caption_rect.y1 + 8),
+                        )
+                        candidates.append((float(clip.width * clip.height), clip, "vector-caption"))
+                if not candidates:
+                    return "", "", "", f"p. {evidence_page} 未识别到可完整截取的图及图注，避免任意裁剪。"
+
+                _, clip, kind = max(candidates, key=lambda item: item[0])
+                padding = 6
+                clip = fitz.Rect(
+                    max(page_rect.x0, clip.x0 - padding),
+                    max(page_rect.y0, clip.y0 - padding),
+                    min(page_rect.x1, clip.x1 + padding),
+                    min(page_rect.y1, clip.y1 + padding),
+                )
+                figure_dir = pdf_path.parent.parent / "figures"
+                figure_dir.mkdir(parents=True, exist_ok=True)
+                target = figure_dir / f"{pdf_path.stem[:48]}-paper-figure-p{evidence_page}.png"
+                pixmap = page.get_pixmap(matrix=fitz.Matrix(2.2, 2.2), clip=clip, alpha=False)
+                pixmap.save(str(target))
+                caption_suffix = f"；{target_label[:120]}" if target_label else ""
+                caption = f"原论文关键图（p. {evidence_page}{caption_suffix}）"
+                source = f"原论文 p. {evidence_page}，按 {license_text.strip()} 许可证截取；类型：{kind}"
+                return str(target.resolve()), caption, source, ""
+            finally:
+                document.close()
+        except Exception as exc:
+            return "", "", "", f"原论文关键图提取失败：{type(exc).__name__}。"
+
+    @classmethod
+    def _select_paper_figure(
+        cls,
+        pdf_path: Path,
+        results: list[Dict[str, Any]],
+        *,
+        license_text: str,
+    ) -> tuple[str, str, str, str]:
+        original_path, original_caption, original_source, original_reason = cls._extract_permitted_key_figure(
+            pdf_path,
+            results,
+            license_text=license_text,
+        )
+        if original_path:
+            return original_path, original_caption, original_source, ""
+        chart_path, chart_caption, chart_reason = cls._build_result_figure(pdf_path, results)
+        if chart_path:
+            return (
+                chart_path,
+                chart_caption,
+                "基于论文中已联合核验的实验数值重绘；具体页码与表格位置见结果表",
+                "",
+            )
+        reasons = "；".join(reason for reason in (original_reason, chart_reason) if reason)
+        return "", "", "", reasons or "没有可安全生成的关键图。"
+
     def _require_enabled(self, user_id: str) -> None:
         installed = self.skillhub.installed(user_id=user_id).get("skills") or []
         match = next((item for item in installed if item.get("id") == SKILL_ID), None)
@@ -1096,15 +1332,26 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
     def _completed_task_is_reusable(self, task: Dict[str, Any]) -> bool:
         artifacts = task.get("artifacts") if isinstance(task.get("artifacts"), dict) else {}
         pdfs = [Path(str(value or "")).expanduser().resolve() for value in artifacts.get("pdfs") or []]
-        if len(pdfs) != 4 or len({str(path) for path in pdfs}) != 4 or not all(self._valid_pdf(path) for path in pdfs):
+        per_track = int(task.get("papers_per_track") or 2)
+        expected_count = int(task.get("paper_count") or per_track * len(TRACK_LABELS))
+        if (
+            per_track not in {1, 2}
+            or expected_count != per_track * len(TRACK_LABELS)
+            or len(pdfs) != expected_count
+            or len({str(path) for path in pdfs}) != expected_count
+            or not all(self._valid_pdf(path) for path in pdfs)
+        ):
             return False
-        for key in ("manifest", "digest", "report"):
+        for key in ("manifest", "analysis", "digest", "report"):
             path = Path(str(artifacts.get(key) or "")).expanduser().resolve()
             if not path.is_file() or path.stat().st_size <= 0:
                 return False
         try:
             manifest = json.loads(Path(str(artifacts["manifest"])).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, KeyError):
+            analysis = json.loads(Path(str(artifacts["analysis"])).read_text(encoding="utf-8"))
+            digest = json.loads(Path(str(artifacts["digest"])).read_text(encoding="utf-8"))
+            renderer_sha256 = self._sha256_file(self._catalog_dir() / "scripts" / "build_digest_docx.py")
+        except (OSError, json.JSONDecodeError, KeyError, RuntimeError):
             return False
         papers = list(manifest.get("papers") or [])
         manifest_paths = {Path(str(paper.get("pdf_path") or "")).expanduser().resolve() for paper in papers}
@@ -1119,7 +1366,100 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
             track: sum(1 for paper in papers if str(paper.get("track") or "") == track)
             for track in TRACK_LABELS
         }
-        return bool(manifest.get("complete")) and len(papers) == 4 and all(counts[track] == 2 for track in TRACK_LABELS)
+        analyzed = list(analysis.get("papers") or [])
+        digested = list(digest.get("papers") or [])
+        report_path = Path(str(artifacts["report"])).expanduser().resolve()
+        recorded_report_sha = str(task.get("report_sha256") or "").strip().lower()
+        return bool(
+            manifest.get("complete")
+            and len(papers) == expected_count
+            and all(counts[track] == per_track for track in TRACK_LABELS)
+            and int(analysis.get("analysis_schema_version") or 0) == ANALYSIS_SCHEMA_VERSION
+            and len(analyzed) == expected_count
+            and all(int(item.get("analysis_schema_version") or 0) == ANALYSIS_SCHEMA_VERSION for item in analyzed)
+            and int(digest.get("analysis_schema_version") or 0) == ANALYSIS_SCHEMA_VERSION
+            and int(digest.get("report_renderer_version") or 0) == REPORT_RENDERER_VERSION
+            and str(digest.get("report_renderer_sha256") or "") == renderer_sha256
+            and len(digested) == expected_count
+            and all(
+                int(item.get("analysis_schema_version") or 0) == ANALYSIS_SCHEMA_VERSION
+                and bool(str(item.get("why_read") or "").strip())
+                for item in digested
+            )
+            and (not recorded_report_sha or self._sha256_file(report_path) == recorded_report_sha)
+            and self._audit_word_report(report_path)["ok"]
+        )
+
+    @staticmethod
+    def _audit_word_report(path: Path) -> Dict[str, Any]:
+        """Validate the report contract directly from OOXML before reuse or delivery."""
+        errors: list[str] = []
+        w = f"{{{WORD_NS}}}"
+        try:
+            with zipfile.ZipFile(path) as archive:
+                document = ElementTree.fromstring(archive.read("word/document.xml"))
+                styles = ElementTree.fromstring(archive.read("word/styles.xml"))
+        except (OSError, KeyError, zipfile.BadZipFile, ElementTree.ParseError) as exc:
+            return {"ok": False, "errors": [f"DOCX 结构无效：{type(exc).__name__}"]}
+
+        style_map = {
+            style.get(f"{w}styleId"): style
+            for style in styles.findall(f"{w}style")
+            if style.get(f"{w}styleId")
+        }
+
+        def check_style(style_id: str, *, east_asia: str, size: str, bold: bool = False) -> None:
+            style = style_map.get(style_id)
+            props = style.find(f"{w}rPr") if style is not None else None
+            fonts = props.find(f"{w}rFonts") if props is not None else None
+            if style is None or props is None or fonts is None:
+                errors.append(f"缺少 {style_id} 字体样式")
+                return
+            if fonts.get(f"{w}eastAsia") != east_asia:
+                errors.append(f"{style_id} 中文字体不是 {east_asia}")
+            if fonts.get(f"{w}ascii") != "Times New Roman" or fonts.get(f"{w}hAnsi") != "Times New Roman":
+                errors.append(f"{style_id} 英文/数字字体不是 Times New Roman")
+            size_node = props.find(f"{w}sz")
+            if size_node is None or size_node.get(f"{w}val") != size:
+                errors.append(f"{style_id} 字号不符合规范")
+            if bold and props.find(f"{w}b") is None:
+                errors.append(f"{style_id} 未加粗")
+
+        check_style("Normal", east_asia="宋体", size="24")
+        for style_id in ("Heading1", "Heading2", "Heading3"):
+            check_style(style_id, east_asia="黑体", size="28", bold=True)
+
+        title_run = None
+        for paragraph in document.iter(f"{w}p"):
+            if "论文前沿日报" not in "".join(node.text or "" for node in paragraph.iter(f"{w}t")):
+                continue
+            title_run = next(iter(paragraph.findall(f"{w}r")), None)
+            if title_run is not None:
+                break
+        title_props = title_run.find(f"{w}rPr") if title_run is not None else None
+        title_fonts = title_props.find(f"{w}rFonts") if title_props is not None else None
+        title_size = title_props.find(f"{w}sz") if title_props is not None else None
+        if (
+            title_fonts is None
+            or title_fonts.get(f"{w}eastAsia") != "黑体"
+            or title_fonts.get(f"{w}ascii") != "Times New Roman"
+            or title_size is None
+            or title_size.get(f"{w}val") != "52"
+            or title_props.find(f"{w}b") is None
+        ):
+            errors.append("报告标题不是黑体一号 26 pt，并使用 Times New Roman 处理英文/数字")
+
+        page_sizes = document.findall(f".//{w}pgSz")
+        if not page_sizes or any(
+            node.get(f"{w}w") != "11906" or node.get(f"{w}h") != "16838"
+            for node in page_sizes
+        ):
+            errors.append("页面尺寸不是 A4")
+        for width in document.findall(f".//{w}tblW"):
+            if width.get(f"{w}type") == "dxa" and int(width.get(f"{w}w") or 0) > 9411:
+                errors.append("表格宽度超过正文区域")
+                break
+        return {"ok": not errors, "errors": errors}
 
     @staticmethod
     def _cleanup_unreferenced_pdfs(task: Dict[str, Any]) -> int:
@@ -1297,20 +1637,34 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
 
     @staticmethod
     def _parse_json_object(raw: str) -> Dict[str, Any]:
-        text = str(raw or "").strip()
-        if text.startswith("```json"):
-            text = text[7:].strip()
-        elif text.startswith("```"):
-            text = text[3:].strip()
-        if text.endswith("```"):
-            text = text[:-3].strip()
+        text = str(raw or "").lstrip("\ufeff").strip()
+        fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.IGNORECASE | re.DOTALL)
+        if fenced:
+            text = fenced.group(1).strip()
         try:
             value = json.loads(text)
         except json.JSONDecodeError as exc:
-            match = re.search(r"\{.*\}", text, re.S)
-            if not match:
-                raise RuntimeError("模型未返回可解析的论文分析 JSON") from exc
-            value = json.loads(match.group(0))
+            # Decode one complete object at a time instead of using a greedy
+            # regex, which breaks when the model adds a second JSON object or
+            # braces inside a quoted evidence sentence.
+            decoder = json.JSONDecoder()
+            value = None
+            for index, char in enumerate(text):
+                if char != "{":
+                    continue
+                try:
+                    candidate, _ = decoder.raw_decode(text[index:])
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(candidate, dict):
+                    value = candidate
+                    break
+            if value is None:
+                raise AnalysisJSONError(
+                    "模型未返回可解析的论文分析 JSON",
+                    raw_chars=len(text),
+                    raw_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                ) from exc
         if not isinstance(value, dict):
             raise RuntimeError("论文分析结果不是 JSON 对象")
         return value

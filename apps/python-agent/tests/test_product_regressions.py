@@ -13,7 +13,7 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
 from internal.agent.agent import ChatOptions, UnifiedAgent
-from internal.handler.handler import _build_artifact_items
+from internal.handler.handler import _build_artifact_items, _resolve_user_scope
 from internal.memory.memory import ShortTerm
 from internal.rag.query_variants import build_query_variants
 from internal.rag.rag import Engine
@@ -41,6 +41,44 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
 
         self.assertEqual(answer, MODEL_UNAVAILABLE_MESSAGE)
         self.assertNotIn("模拟 LLM", answer)
+
+    def test_anonymous_request_cannot_claim_an_authenticated_user_id(self):
+        auth = MagicMock()
+
+        owner = _resolve_user_scope(auth, None, "war-database-id")
+
+        self.assertEqual(owner, "default_user")
+        auth.verify_token.assert_not_called()
+
+    def test_authenticated_request_uses_token_subject_not_query_user_id(self):
+        auth = MagicMock()
+        auth.verify_token.return_value = {"sub": "war-account-id", "username": "war"}
+
+        owner = _resolve_user_scope(auth, "Bearer signed-token", "default_user")
+
+        self.assertEqual(owner, "war-account-id")
+        auth.verify_token.assert_called_once_with("signed-token")
+
+    def test_frontend_switches_conversations_between_anonymous_and_account_scopes(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("return `ai_sessions:${normalizeUserId(userId)}`", html)
+        self.assertIn("setUserId(ANONYMOUS_USER_ID)", html)
+        self.assertIn("authToken ? normalizeUserId(value) : ANONYMOUS_USER_ID", html)
+        self.assertIn('id="userIdInput" value="default_user" maxlength="64" readonly', html)
+
+    def test_image_attachment_forwards_web_toggle_and_renders_structured_sources(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("webOn && String(file.type || '').startsWith('image/')", html)
+        self.assertIn("body.append('use_web', webRequested ? 'true' : 'false')", html)
+        self.assertIn("buildReply({ ...data, mode: data.mode || 'multimodal' })", html)
+        self.assertIn("multimodal: '多模态解析'", html)
+        self.assertIn("/^#{1,6}\\s+/", html)
+        self.assertIn("multimodal_context: currentMultimodalContexts()", html)
+        self.assertIn("deriveMultimodalContextsFromMessages", html)
 
     def test_artifact_workspace_aggregates_safe_user_visible_records(self):
         documents = [{
@@ -274,6 +312,28 @@ Always reproduce the issue and gather evidence before changing code.
         }
 
         answer, tool_call = agent._maybe_execute_skill_request("再下载两篇论文")
+
+        self.assertIn("1 篇非成像光学和 1 篇 Agent", answer)
+        self.assertEqual(tool_call["params"]["per_track"], 1)
+        self.assertTrue(tool_call["params"]["force_new"])
+        agent.paper_daily_runner.start.assert_called_once_with(
+            user_id="alice", run_date="", per_track=1, force_new=True,
+        )
+
+    def test_paper_skill_each_track_request_starts_a_new_batch(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent._request_local = threading.local()
+        agent._request_local.user_id = "alice"
+        agent._request_local.skill_matches = [{"id": "paper-daily-digest"}]
+        agent._active_skill_prompt = MagicMock(return_value="skill prompt")
+        agent.paper_daily_runner = MagicMock()
+        agent.paper_daily_runner.start.return_value = {
+            "task_id": "new-batch-task", "status": "queued", "paper_count": 2,
+        }
+
+        answer, tool_call = agent._maybe_execute_skill_request(
+            "再次运行论文下载skill，我要下载最新的各自一篇论文"
+        )
 
         self.assertIn("1 篇非成像光学和 1 篇 Agent", answer)
         self.assertEqual(tool_call["params"]["per_track"], 1)

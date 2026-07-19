@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import requests
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -25,6 +25,7 @@ from config.config import APIConfig
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
+from internal.multimodal import MultimodalService
 from internal.sandbox import sandbox_status
 from internal.skills import PaperDailyDigestRunner
 from internal.tools.tools import ToolError, ToolResult
@@ -171,6 +172,7 @@ class ChatRequest(BaseModel):
     user_id: str = "default_user"
     intent_override: str = ""
     intent_override_note: str = ""
+    multimodal_context: List[Dict[str, str]] = Field(default_factory=list)
 
 
 class ResumeRequest(BaseModel):
@@ -437,6 +439,39 @@ def _snapshot_owned_by(snapshot: Dict[str, Any], user_id: str) -> bool:
     # Legacy snapshots predate ownership metadata. Keep them visible only to
     # the legacy default user instead of leaking them to every guest profile.
     return str(user_id or "default_user") == "default_user"
+
+
+def _resolve_user_scope(
+    auth: AuthService,
+    authorization: Optional[str],
+    fallback: str = "default_user",
+    *,
+    auth_required: bool = False,
+) -> str:
+    """Resolve request ownership without allowing anonymous user impersonation."""
+    if not authorization:
+        if auth_required:
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "missing_token", "error": "缺少 Authorization 头"},
+            )
+        # Anonymous browser data always belongs to the local anonymous scope.
+        # Never trust a query/body user_id without an authenticated token.
+        return "default_user"
+    if not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "invalid_token", "error": "无效的 Authorization 头"},
+        )
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        payload = auth.verify_token(token)
+        return str(payload.get("sub") or fallback or "default_user")
+    except TokenError as exc:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "invalid_token", "error": str(exc)},
+        ) from exc
 
 
 def _snapshot_trace_payload(snapshot: Dict[str, Any]) -> Dict[str, Any]:
@@ -739,6 +774,13 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         usage_recorder=getattr(inf, "record_usage_event", None),
     )
     agent.paper_daily_runner = paper_daily_runner
+    multimodal_service = MultimodalService(
+        agent.llm,
+        output_root=Path(os.environ.get("AGI_MULTIMODAL_OUTPUT_ROOT") or Path(__file__).resolve().parents[2] / "data" / "multimodal"),
+        max_bytes=max(1, int(getattr(cfg, "upload_max_mb", 20))) * 1024 * 1024,
+        web_enhancer=agent.enhance_image_with_web,
+    )
+    agent.multimodal_service = multimodal_service
 
     # CORS：开发期允许全部，生产可由 cfg.cors_origins 收紧
     origins = getattr(cfg, "cors_origins", None) or ["http://127.0.0.1:8080", "http://localhost:8080"]
@@ -756,7 +798,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.middleware("http")
     async def bounded_api_rate_limit(request, call_next):
-        if request.method == "POST" and request.url.path in {"/api/chat", "/api/chat/stream", "/api/upload", "/api/skills/paper-daily-digest/run"}:
+        if request.method == "POST" and request.url.path in {"/api/chat", "/api/chat/stream", "/api/upload", "/api/multimodal/analyze", "/api/skills/paper-daily-digest/run"}:
             auth_header = str(request.headers.get("authorization") or "")
             remote = str(getattr(request.client, "host", "unknown") or "unknown")
             identity = hashlib.sha256((auth_header or remote).encode("utf-8")).hexdigest()[:24]
@@ -797,18 +839,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return {"success": True, "sandbox": sandbox_status(cfg)}
 
     def _user_id_from_auth(authorization: Optional[str], fallback: str = "default_user") -> str:
-        if not authorization:
-            if bool(getattr(cfg, "auth_required", False)):
-                raise HTTPException(status_code=401, detail={"code": "missing_token", "error": "缺少 Authorization 头"})
-            return fallback or "default_user"
-        if not authorization.lower().startswith("bearer "):
-            raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": "无效的 Authorization 头"})
-        token = authorization.split(" ", 1)[1].strip()
-        try:
-            payload = auth.verify_token(token)
-            return str(payload.get("sub") or fallback or "default_user")
-        except TokenError as e:
-            raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": str(e)})
+        return _resolve_user_scope(
+            auth,
+            authorization,
+            fallback,
+            auth_required=bool(getattr(cfg, "auth_required", False)),
+        )
 
     def _check_token_quota(user_id: str) -> Dict[str, Any]:
         usage = inf.daily_usage(user_id) if hasattr(inf, "daily_usage") else {"input_tokens": 0, "output_tokens": 0}
@@ -881,6 +917,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 user_id=user_id,
                 intent_override=req.intent_override,
                 intent_override_note=req.intent_override_note,
+                multimodal_context=req.multimodal_context,
             )
             resp = await asyncio.to_thread(agent.process_with_options, req.message, opts)
             data = _response_to_dict(resp)
@@ -928,6 +965,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 user_id=user_id,
                 intent_override=req.intent_override,
                 intent_override_note=req.intent_override_note,
+                multimodal_context=req.multimodal_context,
             )
             token_queue: asyncio.Queue[str] = asyncio.Queue()
             loop = asyncio.get_running_loop()
@@ -1068,6 +1106,61 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         except Exception as e:
             logger.error("文档列表接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
+
+    @app.post("/api/multimodal/analyze")
+    async def multimodal_analyze(
+        file: UploadFile = File(...),
+        prompt: str = Form(default=""),
+        language: str = Form(default="auto"),
+        use_web: bool = Form(default=False),
+        authorization: Optional[str] = Header(default=None),
+    ):
+        user_id = _user_id_from_auth(authorization, "default_user")
+        _check_token_quota(user_id)
+        max_bytes = max(1, int(getattr(cfg, "upload_max_mb", 20))) * 1024 * 1024
+        content = await file.read(max_bytes + 1)
+        if len(content) > max_bytes:
+            raise HTTPException(status_code=413, detail=f"单个附件不能超过 {getattr(cfg, 'upload_max_mb', 20)} MB")
+        try:
+            result = await asyncio.to_thread(
+                multimodal_service.process,
+                user_id=user_id,
+                filename=str(file.filename or "attachment"),
+                content=content,
+                content_type=str(file.content_type or ""),
+                prompt=prompt,
+                language=language,
+                use_web=use_web,
+            )
+            if hasattr(inf, "record_usage_event"):
+                inf.record_usage_event(
+                    user_id,
+                    "multimodal_upload",
+                    units=len(content),
+                    metadata={
+                        "filename": str(file.filename or "attachment"),
+                        "kind": result.get("kind"),
+                        "web_requested": bool(use_web),
+                        "web_enhanced": bool(result.get("web_enhanced")),
+                    },
+                )
+            return result
+        except ValueError as exc:
+            raise HTTPException(status_code=415, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            logger.error("多模态处理失败: %s", exc)
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/multimodal/artifacts/{artifact_id}")
+    async def multimodal_artifact(
+        artifact_id: str,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        user_id = _user_id_from_auth(authorization, "default_user")
+        path = multimodal_service.artifact_for_user(user_id, artifact_id)
+        if path is None:
+            raise HTTPException(status_code=404, detail="多模态产物不存在或无权访问")
+        return FileResponse(path, filename=f"multimodal_{artifact_id[:8]}.md", media_type="text/markdown; charset=utf-8")
 
     @app.delete("/api/documents/{doc_id}")
     async def delete_document(doc_id: str, authorization: Optional[str] = Header(default=None)):

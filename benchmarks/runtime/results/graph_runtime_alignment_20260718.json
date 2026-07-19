@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-07-18T09:30:18.798640+00:00",
+  "environment": {
+    "python": "3.10.9",
+    "platform": "macOS-26.5-arm64-arm-64bit"
+  },
+  "workload": {
+    "kind": "deterministic_sleep_io_fixture",
+    "durations_ms": [
+      80,
+      100,
+      120,
+      90
+    ],
+    "repeats": 5,
+    "graph_max_parallel": 2
+  },
+  "serial": {
+    "runs_ms": [
+      405.19,
+      401.52,
+      407.79,
+      405.1,
+      401.37
+    ],
+    "median_ms": 405.1
+  },
+  "task_graph": {
+    "runs_ms": [
+      209.78,
+      207.22,
+      210.07,
+      209.18,
+      209.85
+    ],
+    "median_ms": 209.78,
+    "peak_parallelism": 2,
+    "all_runs_completed": true
+  },
+  "speedup": 1.931,
+  "retry_probe": {
+    "completed": true,
+    "source_attempts": 2,
+    "retry_count": 1,
+    "downstream_received_upstream": true,
+    "node_statuses": {
+      "source": "done",
+      "answer": "done"
+    }
+  },
+  "resume_probe": {
+    "completed": true,
+    "executed_nodes": [
+      "review"
+    ],
+    "completed_side_effect_replayed": false,
+    "artifact_preserved": true
+  },
+  "scope_note": "Synthetic I/O scheduler benchmark; not a live LLM/API latency benchmark.",
+  "gate_passed": true
+}
