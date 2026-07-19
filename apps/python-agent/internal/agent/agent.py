@@ -42,6 +42,9 @@ from internal.runtime import (
     NodeStatus,
     TaskGraph,
     build_replan,
+    result_receipt,
+    ReadOnlyGraphRecovery,
+    tool_executor_version,
 )
 from internal.runtime.runtime import RuntimePhase, RuntimeState
 from internal.skills import SkillHubService
@@ -559,6 +562,19 @@ class UnifiedAgent:
             resp.task["replan"] = replan
             resp.task["resume_query"] = resp.query
         return resp
+
+    def resume_read_only_checkpoint(self, checkpoint: Dict[str, Any], user_id: str):
+        target_user = self._normalize_user_id(user_id)
+        with self.request_lock(target_user):
+            self._activate_light_request_context(target_user)
+            try:
+                recovery = ReadOnlyGraphRecovery(
+                    self.tool_executor,
+                    prepare_context=lambda: self._activate_light_request_context(target_user),
+                )
+                return recovery.execute(checkpoint)
+            finally:
+                self._release_request_runtime()
 
     def _is_status_only_resume(self, instruction: str) -> bool:
         text = re.sub(r"\s+", "", str(instruction or ""))
@@ -2264,6 +2280,7 @@ class UnifiedAgent:
                     {"name": "source", "type": "string", "description": "来源标识，默认 agent_document"},
                 ],
                 func=self._tool_write_document,
+                side_effecting=True,
             ),
             Tool(
                 name="list_documents",
@@ -2289,6 +2306,7 @@ class UnifiedAgent:
                     {"name": "content_md", "type": "string", "description": "Markdown 正文"},
                 ],
                 func=self._tool_ingest_document,
+                side_effecting=True,
             ),
         ]
 
@@ -3798,6 +3816,11 @@ class UnifiedAgent:
                 payload=result.content,
                 error=str(result.error or ""),
                 retryable=bool(result.retryable),
+                receipt={
+                    **result_receipt(result.content),
+                    "tool": node.executor,
+                    "idempotency_key": node.idempotency_key,
+                } if result.success and node.side_effecting else {},
             )
 
         def on_event(name: str, payload: Dict[str, Any]):
@@ -3836,6 +3859,7 @@ class UnifiedAgent:
             on_event=on_event,
             on_snapshot=on_snapshot,
             replanner=replanner,
+            executor_version=tool_executor_version(tools_map, (node.executor for node in graph.nodes.values())),
         ).execute()
         task["graph"] = execution.graph
         if runtime:
@@ -4094,8 +4118,17 @@ class UnifiedAgent:
                 params={str(key): value for key, value in params.items()},
                 depends_on=depends_on,
                 race_group=race_group,
+                side_effecting=bool(getattr(tools_map[tool_name], "side_effecting", False)),
+                idempotency_key=self._graph_node_idempotency_key(tool_name, params),
             ))
         return nodes
+
+    @staticmethod
+    def _graph_node_idempotency_key(tool_name: str, params: Dict[str, Any]) -> str:
+        explicit = str((params or {}).get("idempotency_key") or "").strip()
+        # A parameter hash is not an idempotency receipt: the tool must
+        # explicitly accept and enforce the key before a replay is allowed.
+        return explicit
 
     @staticmethod
     def _resolve_graph_params(params: Dict[str, Any], upstream: Dict[str, str]) -> Dict[str, Any]:

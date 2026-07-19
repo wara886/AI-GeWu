@@ -3652,6 +3652,18 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('"status": "cancel_requested" if cancelled_count else "idle"', source)
         self.assertIn("已发送取消信号", source)
 
+    def test_readonly_graph_resume_is_opt_in_and_is_separate_from_legacy_resume(self):
+        import inspect
+        from config.config import APIConfig
+        from internal.handler.handler import setup_routes
+
+        source = inspect.getsource(setup_routes)
+        self.assertIn('@app.post("/api/tasks/{task_id}/resume-readonly")', source)
+        self.assertIn("graph_readonly_resume_enabled", source)
+        self.assertIn("只读图恢复试点未启用", source)
+        self.assertIn('@app.post("/api/snapshots/{task_id}/resume")', source)
+        self.assertFalse(APIConfig().graph_readonly_resume_enabled)
+
     def test_cancel_is_scoped_to_current_user(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
         first = threading.Event()

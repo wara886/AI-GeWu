@@ -38,5 +38,7 @@ __all__ = [
     "result_receipt",
 ]
 from .queue import PostgresRunQueue
+from .recovery import READ_ONLY_EXECUTORS, ReadOnlyGraphRecovery, tool_executor_version
 
 __all__.append("PostgresRunQueue")
+__all__.extend(["READ_ONLY_EXECUTORS", "ReadOnlyGraphRecovery", "tool_executor_version"])

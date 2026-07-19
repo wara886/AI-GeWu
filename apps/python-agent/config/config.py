@@ -213,6 +213,7 @@ class APIConfig:
         self.graph_planner_enabled = True
         self.graph_replan_after_layer = False
         self.graph_max_replan = 2
+        self.graph_readonly_resume_enabled = False
         self.graph_replan_on_failed = True
         self.graph_max_parallel = 2
         self.graph_race_timeout_ms = 30000
@@ -447,6 +448,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.graph_max_parallel = graph_runtime.get("max_parallel", c.graph_max_parallel)
         c.graph_race_timeout_ms = graph_runtime.get("race_timeout_ms", c.graph_race_timeout_ms)
         c.graph_enable_racing = bool(graph_runtime.get("enable_racing", c.graph_enable_racing))
+        c.graph_readonly_resume_enabled = bool(graph_runtime.get("readonly_resume_enabled", c.graph_readonly_resume_enabled))
 
     if sandbox := data.get("sandbox"):
         c.sandbox_backend = sandbox.get("backend", c.sandbox_backend)
@@ -547,6 +549,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.graph_max_parallel = _env_int("AGI_GRAPH_MAX_PARALLEL", c.graph_max_parallel)
     c.graph_race_timeout_ms = _env_int("AGI_GRAPH_RACE_TIMEOUT_MS", c.graph_race_timeout_ms)
     c.graph_enable_racing = _env_bool("AGI_GRAPH_ENABLE_RACING", c.graph_enable_racing)
+    c.graph_readonly_resume_enabled = _env_bool("AGI_GRAPH_READONLY_RESUME_ENABLED", c.graph_readonly_resume_enabled)
     c.run_shadow_write_enabled = _env_bool("AGI_RUN_SHADOW_WRITE", c.run_shadow_write_enabled)
     c.background_runs_enabled = _env_bool("AGI_BACKGROUND_RUNS_ENABLED", c.background_runs_enabled)
     c.background_run_workers = _env_int("AGI_BACKGROUND_RUN_WORKERS", c.background_run_workers)

@@ -66,6 +66,7 @@ class Tool:
     is_mcp: bool = False
     available: bool = True
     unavailable_reason: str = ""
+    side_effecting: bool = False
 
 
 @dataclass
@@ -661,6 +662,7 @@ def default_tools(cfg: Optional[Any] = None) -> List[Tool]:
             func=lambda args: exec_command_tool(args, cfg),
             available=sandbox_available,
             unavailable_reason="沙箱后端不可用" if not sandbox_available else "",
+            side_effecting=True,
         ),
     ]
 
@@ -741,6 +743,7 @@ class ToolExecutor:
                         for p in tool.params
                     ],
                     "is_mcp": tool.is_mcp,
+                    "side_effecting": tool.side_effecting,
                     "available": tool.available,
                     "unavailable_reason": tool.unavailable_reason,
                 }

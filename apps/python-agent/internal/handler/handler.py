@@ -30,6 +30,7 @@ from internal.multimodal import MultimodalService
 from internal.middleware import ContextDelegationMiddleware
 from internal.repositories import InfrastructureSnapshotRepository
 from internal.runtime import PostgresRunQueue
+from internal.runtime import GraphCheckpointError
 from internal.sandbox import sandbox_status
 from internal.services import ChatCommand, ChatService
 from internal.skills import PaperDailyDigestRunner
@@ -1938,6 +1939,27 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 content={"success": True, "task_id": task_id, "status": result.get("status") or "running"},
             )
         return {**result, "success": bool(result.get("success", True))}
+
+    @app.post("/api/tasks/{task_id}/resume-readonly")
+    async def task_resume_readonly(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        if not bool(getattr(cfg, "graph_readonly_resume_enabled", False)):
+            raise HTTPException(status_code=404, detail="只读图恢复试点未启用")
+        owner = _user_id_from_auth(authorization, user_id)
+        checkpoint = await asyncio.to_thread(agent.run_repository.get_checkpoint, task_id, owner)
+        if not checkpoint:
+            raise HTTPException(status_code=404, detail="只读图 checkpoint 不存在")
+        try:
+            execution = await asyncio.to_thread(agent.resume_read_only_checkpoint, checkpoint, owner)
+        except GraphCheckpointError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return {
+            "success": bool(execution.completed),
+            "task_id": task_id,
+            "status": "completed" if execution.completed else ("cancelled" if execution.interrupted else "failed"),
+            "observations": execution.observations,
+            "errors": execution.errors,
+            "graph": execution.graph,
+        }
 
     @app.post("/api/snapshots/{task_id}/resume")
     async def snapshot_resume(task_id: str, req: ResumeRequest, authorization: Optional[str] = Header(default=None)):

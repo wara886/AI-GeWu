@@ -56,6 +56,18 @@ def make_agent(plan, tools, *, replan=None):
 
 
 class ToolGraphPlannerTests(unittest.TestCase):
+    def test_planner_marks_side_effect_tool_without_assuming_replay_safety(self):
+        tool = Tool("exec_command", "执行", [], lambda _args: "ok", side_effecting=True)
+        agent = make_agent(
+            [{"id": "n1", "tool": "exec_command", "params": {"command": "echo ok"}, "depends_on": []}],
+            [tool],
+        )
+
+        graph = agent._plan_tool_graph("执行命令", {tool.name: tool}, "")
+
+        self.assertTrue(graph.nodes["n1"].side_effecting)
+        self.assertEqual(graph.nodes["n1"].idempotency_key, "")
+
     def test_planner_rejects_tool_outside_selected_whitelist(self):
         allowed = Tool("safe_tool", "安全只读工具", [], lambda _args: "ok")
         agent = make_agent(
