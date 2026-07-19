@@ -6,7 +6,11 @@ import time
 import pytest
 
 from internal.runtime import GraphExecutionResult
-from internal.services import ReadOnlyRecoveryService, RecoveryCheckpointNotFound
+from internal.services import (
+    ReadOnlyRecoveryService,
+    RecoveryCheckpointNotFound,
+    RecoveryLeaseActive,
+)
 
 
 class FakeRepository:
@@ -21,6 +25,8 @@ class FakeRepository:
         self.checkpoints = []
         self.finalized = []
         self.operations = []
+        self.claimed = True
+        self.released = []
 
     def get_result(self, task_id, owner_id):
         return self.result
@@ -39,11 +45,21 @@ class FakeRepository:
         self.checkpoint = checkpoint
         self.checkpoints.append((task_id, owner_id, checkpoint))
 
-    def finalize_recovery(self, task_id, owner_id, snapshot, checkpoint):
+    def finalize_recovery(
+        self, task_id, owner_id, snapshot, checkpoint, terminal_seq, terminal_event,
+    ):
         self.finalized.append((task_id, owner_id, snapshot, checkpoint))
         self.operations.append(("finalize", snapshot["status"]))
+        self.events.append((task_id, terminal_seq, terminal_event))
+        self.operations.append(("event", terminal_event["event"]))
         self.result = snapshot["response"]
         return True
+
+    def claim_recovery(self, task_id, owner_id, on_lease_lost=None):
+        return self.claimed
+
+    def release_recovery(self, task_id, owner_id):
+        self.released.append((task_id, owner_id))
 
 
 class FakeAgent:
@@ -52,7 +68,9 @@ class FakeAgent:
         self.delay = delay
         self.calls = 0
 
-    def resume_read_only_checkpoint(self, checkpoint, owner_id, *, on_event, on_checkpoint):
+    def resume_read_only_checkpoint(
+        self, checkpoint, owner_id, *, on_event, on_checkpoint, cancel_event,
+    ):
         self.calls += 1
         if self.delay:
             time.sleep(self.delay)
@@ -143,3 +161,27 @@ def test_recovery_service_rejects_missing_owner_scoped_checkpoint():
 
     with pytest.raises(RecoveryCheckpointNotFound, match="checkpoint"):
         service.resume("missing", "foreign")
+
+
+def test_recovery_service_rejects_active_lease_without_running_agent():
+    repository = FakeRepository()
+    repository.claimed = False
+    service = ReadOnlyRecoveryService(FakeAgent(_execution()), repository)
+
+    with pytest.raises(RecoveryLeaseActive, match="有效租约"):
+        service.resume("active", "alice")
+
+
+def test_recovery_service_releases_claim_when_execution_raises():
+    repository = FakeRepository()
+
+    class FailingAgent:
+        def resume_read_only_checkpoint(self, *_args, **_kwargs):
+            raise RuntimeError("crashed")
+
+    service = ReadOnlyRecoveryService(FailingAgent(), repository)
+
+    with pytest.raises(RuntimeError, match="crashed"):
+        service.resume("task-crashed", "alice")
+
+    assert repository.released == [("task-crashed", "alice")]

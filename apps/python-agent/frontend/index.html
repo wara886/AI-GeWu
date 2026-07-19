@@ -2257,6 +2257,8 @@ body {
 // ══════════════════════════════════════════
 let ragOn = false;
 let webOn = false;
+let readonlyRecoveryOn = false;
+let readonlyRecoveryDelayMs = 30000;
 let selectedTools = [];   // names of checked tools
 let availableTools = [];  // [{name, desc}]
 const ANONYMOUS_USER_ID = 'default_user';
@@ -3187,6 +3189,8 @@ async function loadStatus() {
   }
   try {
     const s = await fetch(apiUrl('/api/status')).then(r => r.json());
+    readonlyRecoveryOn = Boolean(s.graph_readonly_resume_enabled);
+    readonlyRecoveryDelayMs = Math.max(5000, Number(s.run_lease_seconds || 30) * 1000);
     const model = s.llm_provider ? `${s.llm_provider} ${s.llm || ''}`.trim() : '模型未配置';
     const retrievalOk = s.postgresql === 'connected' && s.elasticsearch === 'connected';
     const graphOk = s.neo4j === 'connected' && s.neo4j_enabled;
@@ -4758,6 +4762,7 @@ function waitForTaskRecovery(ms, signal) {
 async function recoverStreamTask(taskId, handleEvent, signal) {
   let lastSeq = 0;
   let delayMs = 400;
+  let lastProgressAt = Date.now();
   const deadline = Date.now() + 220000;
   handleEvent('stage', { stage: 'received', message: '连接中断，正在恢复原任务…' });
   while (Date.now() < deadline) {
@@ -4771,6 +4776,7 @@ async function recoverStreamTask(taskId, handleEvent, signal) {
         const seq = Number(item.seq || 0);
         if (seq <= lastSeq) continue;
         lastSeq = seq;
+        lastProgressAt = Date.now();
         const data = item.data || {};
         if (item.event === 'step') {
           handleEvent('stage', { stage: 'tool', message: data.name || '正在恢复执行步骤' });
@@ -4798,6 +4804,19 @@ async function recoverStreamTask(taskId, handleEvent, signal) {
       const error = new Error(`任务恢复失败: HTTP ${resultResponse.status}`);
       error.taskId = taskId;
       throw error;
+    }
+    if (readonlyRecoveryOn && Date.now() - lastProgressAt >= readonlyRecoveryDelayMs) {
+      const resumeResponse = await fetch(
+        apiUrl(`/api/tasks/${encodeURIComponent(taskId)}/resume-readonly`),
+        { method: 'POST', headers: authHeaders({ Accept: 'application/json' }), signal }
+      );
+      if (resumeResponse.ok) return await resumeResponse.json();
+      if (![404, 409].includes(resumeResponse.status)) {
+        const error = new Error(`任务自动恢复失败: HTTP ${resumeResponse.status}`);
+        error.taskId = taskId;
+        throw error;
+      }
+      lastProgressAt = Date.now();
     }
     await waitForTaskRecovery(delayMs, signal);
     delayMs = Math.min(2000, Math.round(delayMs * 1.5));

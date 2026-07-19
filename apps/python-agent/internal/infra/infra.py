@@ -547,6 +547,8 @@ class Infrastructure:
                 phase        TEXT NOT NULL DEFAULT '',
                 executor_version TEXT NOT NULL DEFAULT 'runtime-v1',
                 snapshot     JSONB NOT NULL,
+                lease_owner  TEXT NOT NULL DEFAULT '',
+                lease_expires_at TIMESTAMP,
                 created_at   TIMESTAMP DEFAULT NOW(),
                 updated_at   TIMESTAMP DEFAULT NOW()
             )""",
@@ -692,6 +694,9 @@ class Infrastructure:
             "CREATE INDEX IF NOT EXISTS rag_consistency_jobs_status_idx ON rag_consistency_jobs (status, updated_at)",
             "CREATE INDEX IF NOT EXISTS usage_events_user_day_idx ON usage_events (user_id, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS agent_runs_user_updated_idx ON agent_runs (user_id, updated_at DESC)",
+            "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS lease_owner TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMP",
+            "CREATE INDEX IF NOT EXISTS agent_runs_lease_idx ON agent_runs (status, lease_expires_at)",
             "CREATE INDEX IF NOT EXISTS agent_run_events_run_seq_idx ON agent_run_events (run_id, seq)",
             "CREATE INDEX IF NOT EXISTS background_run_queue_claim_idx ON background_run_queue (kind, status, created_at)",
             "CREATE INDEX IF NOT EXISTS user_skills_user_idx ON user_skills (user_id, installed_at DESC)",
@@ -824,38 +829,43 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  快照保存到 PG 失败: %s", e)
 
-    def shadow_write_run(self, snapshot: Dict[str, Any], owner_id: str = "default_user") -> None:
+    def shadow_write_run(
+        self,
+        snapshot: Dict[str, Any],
+        owner_id: str = "default_user",
+        lease_owner: str = "",
+    ) -> bool:
         """Write a terminal runtime snapshot without changing legacy storage."""
         if not self._pg:
-            return
+            return False
         run_id = str(snapshot.get("task_id") or "").strip()
         if not run_id:
-            return
+            return False
         events = snapshot.get("events") if isinstance(snapshot.get("events"), list) else []
         checkpoint = snapshot.get("graph_checkpoint") if isinstance(snapshot.get("graph_checkpoint"), dict) else snapshot
         checkpoint_version = str(checkpoint.get("checkpoint_version") or "runtime-v1")
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
-                    """INSERT INTO agent_runs
-                       (run_id, user_id, status, phase, executor_version, snapshot)
-                       VALUES (%s, %s, %s, %s, %s, %s)
-                       ON CONFLICT (run_id) DO UPDATE SET
-                         user_id = EXCLUDED.user_id,
-                         status = EXCLUDED.status,
-                         phase = EXCLUDED.phase,
-                         executor_version = EXCLUDED.executor_version,
-                         snapshot = EXCLUDED.snapshot,
-                         updated_at = NOW()""",
+                    """UPDATE agent_runs
+                       SET status = %s, phase = %s, executor_version = %s,
+                           snapshot = %s, lease_owner = '', lease_expires_at = NULL,
+                           updated_at = NOW()
+                       WHERE run_id = %s AND user_id = %s AND lease_owner = %s
+                         AND lease_expires_at >= NOW()
+                       RETURNING run_id""",
                     (
-                        run_id,
-                        owner_id or "default_user",
                         str(snapshot.get("status") or "saved"),
                         str(snapshot.get("phase") or ""),
                         "runtime-v1",
                         json.dumps(snapshot, ensure_ascii=False),
+                        run_id,
+                        owner_id or "default_user",
+                        lease_owner,
                     ),
                 )
+                if cur.fetchone() is None:
+                    return False
                 for seq, item in enumerate(events, start=1):
                     if not isinstance(item, dict):
                         continue
@@ -875,30 +885,51 @@ class Infrastructure:
                          created_at = NOW()""",
                     (run_id, checkpoint_version, json.dumps(checkpoint, ensure_ascii=False)),
                 )
+                return True
         except Exception as e:
             logger.warning("⚠️  Agent run 影子写入失败: %s", e)
+            return False
 
-    def begin_shadow_run(self, snapshot: Dict[str, Any], owner_id: str = "default_user") -> None:
+    def begin_shadow_run(
+        self,
+        snapshot: Dict[str, Any],
+        owner_id: str = "default_user",
+        lease_owner: str = "",
+        lease_seconds: int = 30,
+    ) -> bool:
         if not self._pg:
-            return
+            return False
         run_id = str(snapshot.get("task_id") or "").strip()
         if not run_id:
-            return
+            return False
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
                     """INSERT INTO agent_runs
-                       (run_id, user_id, status, phase, executor_version, snapshot)
-                       VALUES (%s, %s, %s, %s, %s, %s)
-                       ON CONFLICT (run_id) DO NOTHING""",
+                       (run_id, user_id, status, phase, executor_version, snapshot,
+                        lease_owner, lease_expires_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s,
+                               NOW() + (%s * INTERVAL '1 second'))
+                       ON CONFLICT (run_id) DO NOTHING
+                       RETURNING run_id""",
                     (run_id, owner_id or "default_user", str(snapshot.get("status") or "created"),
                      str(snapshot.get("phase") or "planning"), "runtime-v1",
-                     json.dumps(snapshot, ensure_ascii=False)),
+                     json.dumps(snapshot, ensure_ascii=False), lease_owner,
+                     max(10, int(lease_seconds or 30))),
                 )
+                return cur.fetchone() is not None
         except Exception as e:
             logger.warning("⚠️  Agent run 初始化影子写入失败: %s", e)
+            return False
 
-    def write_run_checkpoint(self, run_id: str, owner_id: str, checkpoint: Dict[str, Any]) -> None:
+    def write_run_checkpoint(
+        self,
+        run_id: str,
+        owner_id: str,
+        checkpoint: Dict[str, Any],
+        lease_owner: str = "",
+        lease_seconds: int = 30,
+    ) -> None:
         if not self._pg or not run_id or not isinstance(checkpoint, dict):
             return
         version = str(checkpoint.get("checkpoint_version") or "")
@@ -907,21 +938,28 @@ class Infrastructure:
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
-                    """INSERT INTO agent_checkpoints (run_id, checkpoint_version, state)
-                       SELECT %s, %s, %s
-                       WHERE EXISTS (
-                         SELECT 1 FROM agent_runs WHERE run_id = %s AND user_id = %s
+                    """WITH owned AS (
+                         UPDATE agent_runs
+                         SET lease_expires_at = NOW() + (%s * INTERVAL '1 second'),
+                             updated_at = NOW()
+                         WHERE run_id = %s AND user_id = %s AND lease_owner = %s
+                           AND lease_expires_at >= NOW()
+                         RETURNING run_id
                        )
+                       INSERT INTO agent_checkpoints (run_id, checkpoint_version, state)
+                       SELECT run_id, %s, %s FROM owned
+                       WHERE TRUE
                        ON CONFLICT (run_id) DO UPDATE SET
                          checkpoint_version = EXCLUDED.checkpoint_version,
                          state = EXCLUDED.state,
                          created_at = NOW()""",
                     (
-                        run_id,
-                        version,
-                        json.dumps(checkpoint, ensure_ascii=False),
+                        max(10, int(lease_seconds or 30)),
                         run_id,
                         owner_id or "default_user",
+                        lease_owner,
+                        version,
+                        json.dumps(checkpoint, ensure_ascii=False),
                     ),
                 )
         except Exception as e:
@@ -951,16 +989,32 @@ class Infrastructure:
         state.setdefault("checkpoint_version", str(row[0] or ""))
         return state
 
-    def append_run_event(self, run_id: str, seq: int, event: Dict[str, Any]) -> None:
+    def append_run_event(
+        self,
+        run_id: str,
+        seq: int,
+        event: Dict[str, Any],
+        lease_owner: str = "",
+        lease_seconds: int = 30,
+    ) -> None:
         if not self._pg or not run_id or int(seq or 0) <= 0:
             return
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
-                    """INSERT INTO agent_run_events (run_id, seq, event, payload)
-                       VALUES (%s, %s, %s, %s)
+                    """WITH owned AS (
+                         UPDATE agent_runs
+                         SET lease_expires_at = NOW() + (%s * INTERVAL '1 second'),
+                             updated_at = NOW()
+                         WHERE run_id = %s AND lease_owner = %s
+                           AND lease_expires_at >= NOW()
+                         RETURNING run_id
+                       )
+                       INSERT INTO agent_run_events (run_id, seq, event, payload)
+                       SELECT run_id, %s, %s, %s FROM owned
                        ON CONFLICT (run_id, seq) DO NOTHING""",
-                    (run_id, int(seq), str(event.get("event") or "unknown"),
+                    (max(10, int(lease_seconds or 30)), run_id, lease_owner,
+                     int(seq), str(event.get("event") or "unknown"),
                      json.dumps(event, ensure_ascii=False)),
                 )
         except Exception as e:
@@ -990,6 +1044,9 @@ class Infrastructure:
         owner_id: str,
         snapshot: Dict[str, Any],
         checkpoint: Dict[str, Any],
+        lease_owner: str,
+        terminal_seq: int,
+        terminal_event: Dict[str, Any],
     ) -> bool:
         if not self._pg or not run_id or not isinstance(snapshot, dict) or not isinstance(checkpoint, dict):
             return False
@@ -1005,10 +1062,13 @@ class Infrastructure:
                              phase = %s,
                              executor_version = %s,
                              snapshot = %s,
+                             lease_owner = '',
+                             lease_expires_at = NULL,
                              updated_at = NOW()
                          WHERE run_id = %s AND user_id = %s
+                           AND lease_owner = %s AND lease_expires_at >= NOW()
                          RETURNING run_id
-                       )
+                       ), saved_checkpoint AS (
                        INSERT INTO agent_checkpoints (run_id, checkpoint_version, state)
                        SELECT run_id, %s, %s FROM owned
                        WHERE TRUE
@@ -1016,6 +1076,12 @@ class Infrastructure:
                          checkpoint_version = EXCLUDED.checkpoint_version,
                          state = EXCLUDED.state,
                          created_at = NOW()
+                       RETURNING run_id
+                       )
+                       INSERT INTO agent_run_events (run_id, seq, event, payload)
+                       SELECT run_id, %s, %s, %s FROM saved_checkpoint
+                       ON CONFLICT (run_id, seq) DO UPDATE SET
+                         event = EXCLUDED.event, payload = EXCLUDED.payload
                        RETURNING run_id""",
                     (
                         str(snapshot.get("status") or "failed"),
@@ -1024,13 +1090,102 @@ class Infrastructure:
                         json.dumps(snapshot, ensure_ascii=False),
                         run_id,
                         owner_id or "default_user",
+                        lease_owner,
                         checkpoint_version,
                         json.dumps(checkpoint, ensure_ascii=False),
+                        int(terminal_seq),
+                        str(terminal_event.get("event") or "complete"),
+                        json.dumps(terminal_event, ensure_ascii=False),
                     ),
                 )
                 return cur.fetchone() is not None
         except Exception as e:
             logger.warning("⚠️  Agent run 恢复终态写入失败: %s", e)
+            return False
+
+    def heartbeat_agent_run(
+        self,
+        run_id: str,
+        owner_id: str,
+        lease_owner: str,
+        lease_seconds: int = 30,
+    ) -> bool:
+        if not self._pg or not run_id or not lease_owner:
+            return False
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """UPDATE agent_runs
+                       SET lease_expires_at = NOW() + (%s * INTERVAL '1 second'),
+                           updated_at = NOW()
+                       WHERE run_id = %s AND user_id = %s AND lease_owner = %s
+                         AND lease_expires_at >= NOW()
+                         AND status NOT IN ('completed', 'failed', 'cancelled')""",
+                    (
+                        max(10, int(lease_seconds or 30)),
+                        run_id,
+                        owner_id or "default_user",
+                        lease_owner,
+                    ),
+                )
+                return cur.rowcount > 0
+        except Exception as e:
+            logger.warning("⚠️  Agent run 心跳续租失败: %s", e)
+            return False
+
+    def claim_agent_run_recovery(
+        self,
+        run_id: str,
+        owner_id: str,
+        lease_owner: str,
+        lease_seconds: int = 30,
+    ) -> bool:
+        if not self._pg or not run_id or not lease_owner:
+            return False
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """UPDATE agent_runs r
+                       SET status = 'running', phase = 'recovering',
+                           lease_owner = %s,
+                           lease_expires_at = NOW() + (%s * INTERVAL '1 second'),
+                           updated_at = NOW()
+                       WHERE r.run_id = %s AND r.user_id = %s
+                         AND r.status NOT IN ('completed', 'failed', 'cancelled')
+                         AND (r.lease_owner = '' OR r.lease_expires_at IS NULL OR r.lease_expires_at < NOW())
+                         AND EXISTS (
+                           SELECT 1 FROM agent_checkpoints c WHERE c.run_id = r.run_id
+                         )
+                       RETURNING r.run_id""",
+                    (
+                        lease_owner,
+                        max(10, int(lease_seconds or 30)),
+                        run_id,
+                        owner_id or "default_user",
+                    ),
+                )
+                return cur.fetchone() is not None
+        except Exception as e:
+            logger.warning("⚠️  Agent run 恢复租约接管失败: %s", e)
+            return False
+
+    def release_agent_run_lease(self, run_id: str, owner_id: str, lease_owner: str) -> bool:
+        if not self._pg or not run_id or not lease_owner:
+            return False
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """UPDATE agent_runs
+                       SET status = 'interrupted', phase = 'interrupted',
+                           lease_owner = '', lease_expires_at = NULL,
+                           updated_at = NOW()
+                       WHERE run_id = %s AND user_id = %s AND lease_owner = %s
+                         AND status NOT IN ('completed', 'failed', 'cancelled')""",
+                    (run_id, owner_id or "default_user", lease_owner),
+                )
+                return cur.rowcount > 0
+        except Exception as e:
+            logger.warning("⚠️  Agent run 恢复租约释放失败: %s", e)
             return False
 
     def list_run_events(

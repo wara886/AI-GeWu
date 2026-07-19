@@ -37,6 +37,7 @@ from internal.services import (
     ChatService,
     ReadOnlyRecoveryService,
     RecoveryCheckpointNotFound,
+    RecoveryLeaseActive,
 )
 from internal.skills import PaperDailyDigestRunner
 from internal.tools.tools import ToolError, ToolResult
@@ -1546,6 +1547,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "rag_search_timeout_ms": cfg.rag_search_timeout_ms,
             "kg_search_timeout_ms": cfg.kg_search_timeout_ms,
             "rag_generation_timeout_ms": cfg.rag_generation_timeout_ms,
+            "graph_readonly_resume_enabled": bool(getattr(cfg, "graph_readonly_resume_enabled", False)),
+            "run_lease_seconds": int(getattr(cfg, "run_lease_seconds", 30) or 30),
             "rag_parallel_search_enabled": cfg.rag_parallel_search_enabled,
             "rag_upload_boost_enabled": cfg.rag_upload_boost_enabled,
             "rag_metadata_boost_enabled": cfg.rag_metadata_boost_enabled,
@@ -1955,6 +1958,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             return await asyncio.to_thread(recovery_service.resume, task_id, owner)
         except RecoveryCheckpointNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        except RecoveryLeaseActive as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         except GraphCheckpointError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
 

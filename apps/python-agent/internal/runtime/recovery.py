@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from typing import Any, Callable, Dict, Iterable, Optional
 
 from .graph import (
@@ -81,6 +82,7 @@ class ReadOnlyGraphRecovery:
         config: Optional[GraphRuntimeConfig] = None,
         on_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         on_snapshot: Optional[Callable[[Dict[str, Any]], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> GraphExecutionResult:
         graph_state = checkpoint.get("graph") if isinstance(checkpoint, dict) else None
         if not isinstance(graph_state, dict):
@@ -126,5 +128,6 @@ class ReadOnlyGraphRecovery:
             config=config or GraphRuntimeConfig(max_attempts=1),
             on_event=on_event,
             on_snapshot=on_snapshot,
+            cancel_event=cancel_event,
         )
         return runtime.execute()

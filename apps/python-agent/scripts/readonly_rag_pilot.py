@@ -122,12 +122,47 @@ def run(base_url: str) -> Dict[str, Any]:
         )
         agent.run_repository.write_checkpoint(task_id, owner_id, checkpoint)
 
+        active_code, _active_response = _json_request(
+            base_url,
+            "POST",
+            f"/api/tasks/{task_id}/resume-readonly",
+            token=token,
+            timeout=10,
+        )
+        agent.run_repository.stop_heartbeat(task_id)
+        if infrastructure._pg:
+            with infrastructure._pg.cursor() as cur:
+                cur.execute(
+                    """UPDATE agent_runs
+                       SET lease_expires_at = NOW() - INTERVAL '1 second',
+                           updated_at = NOW() - INTERVAL '1 minute'
+                       WHERE run_id = %s AND user_id = %s""",
+                    (task_id, owner_id),
+                )
+
         code, response = _json_request(
             base_url,
             "POST",
             f"/api/tasks/{task_id}/resume-readonly",
             token=token,
             timeout=60,
+        )
+        stale_terminal_write = infrastructure.shadow_write_run(
+            {
+                "task_id": task_id,
+                "status": "failed",
+                "phase": "failed",
+                "response": {"success": False, "answer": "stale worker overwrite"},
+            },
+            owner_id,
+            agent.run_repository.worker_id,
+        )
+        infrastructure.append_run_event(
+            task_id,
+            999,
+            {"event": "fail", "error": "stale worker event"},
+            agent.run_repository.worker_id,
+            30,
         )
         foreign_code, _ = _json_request(
             base_url,
@@ -178,6 +213,11 @@ def run(base_url: str) -> Dict[str, Any]:
             for item in (persisted_checkpoint.get("graph") or {}).get("nodes", [])
         }
         checks = {
+            "active_lease_rejected": active_code == 409,
+            "stale_worker_rejected": (
+                stale_terminal_write is False
+                and 999 not in event_sequences
+            ),
             "http_completed": code == 200 and response.get("success") is True,
             "done_node_not_replayed": nodes.get("documents", {}).get("attempt_count") == 1,
             "pending_rag_completed_once": nodes.get("rag", {}).get("status") == "done" and nodes.get("rag", {}).get("attempt_count") == 1,

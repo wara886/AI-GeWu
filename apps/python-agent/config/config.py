@@ -219,6 +219,8 @@ class APIConfig:
         self.graph_race_timeout_ms = 30000
         self.graph_enable_racing = True
         self.run_shadow_write_enabled = False
+        self.run_lease_seconds = 30
+        self.run_heartbeat_interval_seconds = 5
         self.background_runs_enabled = False
         self.background_run_workers = 1
 
@@ -449,6 +451,11 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.graph_race_timeout_ms = graph_runtime.get("race_timeout_ms", c.graph_race_timeout_ms)
         c.graph_enable_racing = bool(graph_runtime.get("enable_racing", c.graph_enable_racing))
         c.graph_readonly_resume_enabled = bool(graph_runtime.get("readonly_resume_enabled", c.graph_readonly_resume_enabled))
+        c.run_lease_seconds = graph_runtime.get("run_lease_seconds", c.run_lease_seconds)
+        c.run_heartbeat_interval_seconds = graph_runtime.get(
+            "run_heartbeat_interval_seconds",
+            c.run_heartbeat_interval_seconds,
+        )
 
     if sandbox := data.get("sandbox"):
         c.sandbox_backend = sandbox.get("backend", c.sandbox_backend)
@@ -551,6 +558,11 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.graph_enable_racing = _env_bool("AGI_GRAPH_ENABLE_RACING", c.graph_enable_racing)
     c.graph_readonly_resume_enabled = _env_bool("AGI_GRAPH_READONLY_RESUME_ENABLED", c.graph_readonly_resume_enabled)
     c.run_shadow_write_enabled = _env_bool("AGI_RUN_SHADOW_WRITE", c.run_shadow_write_enabled)
+    c.run_lease_seconds = _env_int("AGI_RUN_LEASE_SECONDS", c.run_lease_seconds)
+    c.run_heartbeat_interval_seconds = _env_int(
+        "AGI_RUN_HEARTBEAT_INTERVAL_SECONDS",
+        c.run_heartbeat_interval_seconds,
+    )
     c.background_runs_enabled = _env_bool("AGI_BACKGROUND_RUNS_ENABLED", c.background_runs_enabled)
     c.background_run_workers = _env_int("AGI_BACKGROUND_RUN_WORKERS", c.background_run_workers)
     c.rag_rewrite_enabled = _env_bool("AGI_RAG_REWRITE_ENABLED", c.rag_rewrite_enabled)
@@ -733,6 +745,11 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.rag_reranker_group_score_weight = 1.1
     if c.rag_reranker_group_score_top_n <= 0:
         c.rag_reranker_group_score_top_n = 2
+    c.run_lease_seconds = max(10, int(c.run_lease_seconds or 30))
+    c.run_heartbeat_interval_seconds = max(
+        1,
+        min(int(c.run_heartbeat_interval_seconds or 5), max(1, c.run_lease_seconds // 3)),
+    )
     if c.rag_reranker_metadata_score_weight < 0:
         c.rag_reranker_metadata_score_weight = 0.5
     if c.rag_milvus_dim <= 0:

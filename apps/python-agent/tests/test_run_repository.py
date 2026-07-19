@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 from internal.repositories import InfrastructureRunRepository
 from internal.agent.agent import UnifiedAgent
 from internal.runtime.runtime import RuntimeState
@@ -9,17 +11,19 @@ class FakeInfrastructure:
     def __init__(self):
         self.calls = []
 
-    def shadow_write_run(self, snapshot, owner_id):
-        self.calls.append((snapshot, owner_id))
+    def shadow_write_run(self, snapshot, owner_id, lease_owner):
+        self.calls.append((snapshot, owner_id, lease_owner))
+        return True
 
-    def begin_shadow_run(self, snapshot, owner_id):
-        self.calls.append(("begin", snapshot, owner_id))
+    def begin_shadow_run(self, snapshot, owner_id, lease_owner, lease_seconds):
+        self.calls.append(("begin", snapshot, owner_id, lease_owner, lease_seconds))
+        return True
 
-    def append_run_event(self, run_id, seq, event):
-        self.calls.append(("event", run_id, seq, event))
+    def append_run_event(self, run_id, seq, event, lease_owner, lease_seconds):
+        self.calls.append(("event", run_id, seq, event, lease_owner, lease_seconds))
 
-    def write_run_checkpoint(self, run_id, owner_id, checkpoint):
-        self.calls.append(("checkpoint", run_id, owner_id, checkpoint))
+    def write_run_checkpoint(self, run_id, owner_id, checkpoint, lease_owner, lease_seconds):
+        self.calls.append(("checkpoint", run_id, owner_id, checkpoint, lease_owner, lease_seconds))
 
     def get_run_checkpoint(self, run_id, owner_id):
         return {"run_id": run_id, "owner_id": owner_id, "checkpoint_version": "graph-runtime-v1"}
@@ -33,8 +37,24 @@ class FakeInfrastructure:
     def last_run_event_seq(self, run_id, owner_id):
         return 7
 
-    def finalize_run_recovery(self, run_id, owner_id, snapshot, checkpoint):
-        self.calls.append(("finalize", run_id, owner_id, snapshot, checkpoint))
+    def finalize_run_recovery(
+        self, run_id, owner_id, snapshot, checkpoint, lease_owner, terminal_seq, terminal_event,
+    ):
+        self.calls.append((
+            "finalize", run_id, owner_id, snapshot, checkpoint,
+            lease_owner, terminal_seq, terminal_event,
+        ))
+        return True
+
+    def heartbeat_agent_run(self, run_id, owner_id, lease_owner, lease_seconds):
+        return True
+
+    def claim_agent_run_recovery(self, run_id, owner_id, lease_owner, lease_seconds):
+        self.calls.append(("claim", run_id, owner_id, lease_owner, lease_seconds))
+        return True
+
+    def release_agent_run_lease(self, run_id, owner_id, lease_owner):
+        self.calls.append(("release", run_id, owner_id, lease_owner))
         return True
 
 
@@ -49,39 +69,42 @@ def test_run_repository_is_disabled_by_default():
 
 def test_run_repository_forwards_owner_and_snapshot_when_enabled():
     infrastructure = FakeInfrastructure()
-    repository = InfrastructureRunRepository(infrastructure, enabled=True)
+    repository = InfrastructureRunRepository(infrastructure, enabled=True, worker_id="worker-test")
     snapshot = {"task_id": "run-1", "status": "completed", "events": []}
 
     repository.shadow_write(snapshot, "alice")
 
-    assert infrastructure.calls == [(snapshot, "alice")]
+    assert infrastructure.calls == [(snapshot, "alice", "worker-test")]
 
 
 def test_run_repository_streams_incremental_events_only_when_enabled():
     infrastructure = FakeInfrastructure()
-    repository = InfrastructureRunRepository(infrastructure, enabled=True)
+    repository = InfrastructureRunRepository(infrastructure, enabled=True, worker_id="worker-test")
     snapshot = {"task_id": "run-live", "status": "created"}
 
     repository.begin(snapshot, "alice")
     repository.append_event("run-live", 1, {"event": "start"})
     events = repository.list_events("run-live", "alice", after_seq=4)
+    repository.stop_heartbeat("run-live")
 
     assert infrastructure.calls == [
-        ("begin", snapshot, "alice"),
-        ("event", "run-live", 1, {"event": "start"}),
+        ("begin", snapshot, "alice", "worker-test", 30),
+        ("event", "run-live", 1, {"event": "start"}, "worker-test", 30),
     ]
     assert events[0]["seq"] == 5
 
 
 def test_run_repository_persists_and_reads_graph_checkpoint_only_when_enabled():
     infrastructure = FakeInfrastructure()
-    repository = InfrastructureRunRepository(infrastructure, enabled=True)
+    repository = InfrastructureRunRepository(infrastructure, enabled=True, worker_id="worker-test")
     checkpoint = {"checkpoint_version": "graph-runtime-v1", "graph": {"nodes": []}}
 
     repository.write_checkpoint("run-graph", "alice", checkpoint)
     restored = repository.get_checkpoint("run-graph", "alice")
 
-    assert infrastructure.calls == [("checkpoint", "run-graph", "alice", checkpoint)]
+    assert infrastructure.calls == [(
+        "checkpoint", "run-graph", "alice", checkpoint, "worker-test", 30,
+    )]
     assert restored == {"run_id": "run-graph", "owner_id": "alice", "checkpoint_version": "graph-runtime-v1"}
 
 
@@ -111,7 +134,7 @@ def test_runtime_cancel_is_terminal_and_idempotent():
 
 
 def test_run_repository_reads_owner_scoped_final_result():
-    repository = InfrastructureRunRepository(FakeInfrastructure(), enabled=True)
+    repository = InfrastructureRunRepository(FakeInfrastructure(), enabled=True, worker_id="worker-test")
 
     result = repository.get_result("run-result", "alice")
 
@@ -120,7 +143,7 @@ def test_run_repository_reads_owner_scoped_final_result():
 
 def test_run_repository_forwards_recovery_sequence_and_terminal_state():
     infrastructure = FakeInfrastructure()
-    repository = InfrastructureRunRepository(infrastructure, enabled=True)
+    repository = InfrastructureRunRepository(infrastructure, enabled=True, worker_id="worker-test")
     snapshot = {"task_id": "run-recovery", "status": "completed"}
     checkpoint = {"checkpoint_version": "graph-runtime-v1", "graph": {"nodes": []}}
 
@@ -130,13 +153,36 @@ def test_run_repository_forwards_recovery_sequence_and_terminal_state():
         "alice",
         snapshot,
         checkpoint,
+        8,
+        {"event": "complete"},
     )
 
     assert last_seq == 7
     assert finalized is True
     assert infrastructure.calls == [
-        ("finalize", "run-recovery", "alice", snapshot, checkpoint),
+        (
+            "finalize", "run-recovery", "alice", snapshot, checkpoint,
+            "worker-test", 8, {"event": "complete"},
+        ),
     ]
+
+
+def test_run_repository_heartbeat_loss_requests_runtime_cancellation():
+    infrastructure = FakeInfrastructure()
+    infrastructure.heartbeat_agent_run = lambda *_args: False
+    repository = InfrastructureRunRepository(
+        infrastructure,
+        enabled=True,
+        worker_id="worker-test",
+        lease_seconds=10,
+        heartbeat_interval_seconds=1,
+    )
+    lease_lost = threading.Event()
+
+    repository.begin({"task_id": "run-lost", "status": "created"}, "alice", lease_lost.set)
+
+    assert lease_lost.wait(2)
+    repository.stop_heartbeat("run-lost")
 
 
 def test_runtime_snapshot_writes_legacy_repository_before_shadow_repository():

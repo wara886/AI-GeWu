@@ -12,6 +12,10 @@ class RecoveryCheckpointNotFound(LookupError):
     pass
 
 
+class RecoveryLeaseActive(RuntimeError):
+    pass
+
+
 class _RecoveryRecorder:
     def __init__(self, repository: Any, task_id: str, owner_id: str, last_seq: int):
         self.repository = repository
@@ -58,46 +62,72 @@ class ReadOnlyRecoveryService:
             if not checkpoint:
                 raise RecoveryCheckpointNotFound("只读图 checkpoint 不存在")
 
-            recorder = _RecoveryRecorder(
-                self.repository,
-                task,
-                owner,
-                self.repository.last_event_seq(task, owner),
-            )
-            recorder.event("phase", {"phase": "executing", "name": "恢复只读任务"})
-            execution = self.agent.resume_read_only_checkpoint(
-                checkpoint,
-                owner,
-                on_event=recorder.event,
-                on_checkpoint=recorder.checkpoint,
-            )
-            failed = bool(execution.errors)
-            if execution.interrupted:
-                status, phase = "cancelled", "cancelled"
-            elif failed or not execution.completed:
-                status, phase = "failed", "failed"
-            else:
-                status, phase = "completed", "done"
-            response = self._response(task, status, execution)
-            terminal_event = "complete" if response["success"] else ("cancel" if status == "cancelled" else "fail")
-            final_checkpoint = recorder.latest_checkpoint or dict(checkpoint)
-            snapshot = {
-                "task_id": task,
-                "user_id": owner,
-                "query": response["query"],
-                "mode": response["mode"],
-                "status": status,
-                "phase": phase,
-                "updated_at": time.time(),
-                "graph": execution.graph,
-                "graph_checkpoint": final_checkpoint,
-                "response": response,
-                "recovery": {"strategy": "read_only_checkpoint", "event_seq": recorder.seq + 1},
-            }
-            if not self.repository.finalize_recovery(task, owner, snapshot, final_checkpoint):
-                raise RecoveryCheckpointNotFound("只读图任务不存在或不属于当前用户")
-            recorder.event(terminal_event, {"status": status, "errors": dict(execution.errors or {})})
-            return response
+            lease_lost = threading.Event()
+            if not self.repository.claim_recovery(task, owner, lease_lost.set):
+                existing = self.repository.get_result(task, owner)
+                if isinstance(existing, dict) and not existing.get("_pending"):
+                    return existing
+                raise RecoveryLeaseActive("原任务仍持有有效租约，暂不允许恢复")
+
+            claimed = True
+            try:
+                recorder = _RecoveryRecorder(
+                    self.repository,
+                    task,
+                    owner,
+                    self.repository.last_event_seq(task, owner),
+                )
+                recorder.event("phase", {"phase": "executing", "name": "恢复只读任务"})
+                execution = self.agent.resume_read_only_checkpoint(
+                    checkpoint,
+                    owner,
+                    on_event=recorder.event,
+                    on_checkpoint=recorder.checkpoint,
+                    cancel_event=lease_lost,
+                )
+                failed = bool(execution.errors)
+                if execution.interrupted:
+                    status, phase = "cancelled", "cancelled"
+                elif failed or not execution.completed:
+                    status, phase = "failed", "failed"
+                else:
+                    status, phase = "completed", "done"
+                response = self._response(task, status, execution)
+                terminal_name = "complete" if response["success"] else ("cancel" if status == "cancelled" else "fail")
+                terminal_event = {
+                    "event": terminal_name,
+                    "ts": time.time(),
+                    "status": status,
+                    "errors": dict(execution.errors or {}),
+                }
+                final_checkpoint = recorder.latest_checkpoint or dict(checkpoint)
+                snapshot = {
+                    "task_id": task,
+                    "user_id": owner,
+                    "query": response["query"],
+                    "mode": response["mode"],
+                    "status": status,
+                    "phase": phase,
+                    "updated_at": time.time(),
+                    "graph": execution.graph,
+                    "graph_checkpoint": final_checkpoint,
+                    "response": response,
+                    "recovery": {"strategy": "read_only_checkpoint", "event_seq": recorder.seq + 1},
+                }
+                if not self.repository.finalize_recovery(
+                    task,
+                    owner,
+                    snapshot,
+                    final_checkpoint,
+                    recorder.seq + 1,
+                    terminal_event,
+                ):
+                    raise RecoveryCheckpointNotFound("只读图任务不存在或租约已失效")
+                claimed = False
+                return response
+            finally:
+                if claimed:
+                    self.repository.release_recovery(task, owner)
 
     def _task_lock(self, task_id: str, owner_id: str) -> threading.RLock:
         key = f"{owner_id}:{task_id}"

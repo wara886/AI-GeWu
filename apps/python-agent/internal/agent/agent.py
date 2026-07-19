@@ -263,6 +263,10 @@ class UnifiedAgent:
         self.run_repository = InfrastructureRunRepository(
             inf,
             enabled=bool(getattr(cfg, "run_shadow_write_enabled", False)),
+            lease_seconds=int(getattr(cfg, "run_lease_seconds", 30) or 30),
+            heartbeat_interval_seconds=int(
+                getattr(cfg, "run_heartbeat_interval_seconds", 5) or 5
+            ),
         )
         self.llm = LLMClient(cfg)
         self._request_local = threading.local()
@@ -570,10 +574,13 @@ class UnifiedAgent:
         *,
         on_event=None,
         on_checkpoint=None,
+        cancel_event=None,
     ):
         target_user = self._normalize_user_id(user_id)
         with self.request_lock(target_user):
             self._activate_light_request_context(target_user)
+            if cancel_event is not None:
+                self._request_local.cancel_event = cancel_event
             try:
                 recovery = ReadOnlyGraphRecovery(
                     self.tool_executor,
@@ -584,6 +591,7 @@ class UnifiedAgent:
                     checkpoint,
                     on_event=on_event,
                     on_snapshot=on_checkpoint,
+                    cancel_event=cancel_event,
                 )
             finally:
                 self._release_request_runtime()
@@ -2582,7 +2590,11 @@ class UnifiedAgent:
         repository = getattr(self, "run_repository", None)
         if repository is not None:
             owner = str(getattr(local, "user_id", "default_user") or "default_user")
-            repository.begin(runtime.snapshot(), owner)
+            repository.begin(
+                runtime.snapshot(),
+                owner,
+                on_lease_lost=local.cancel_event.set,
+            )
             runtime.event_sink = lambda seq, event: repository.append_event(runtime.task_id, seq, event)
         return runtime
 
@@ -2608,6 +2620,9 @@ class UnifiedAgent:
             with self._cancel_lock:
                 self._active_cancel_events.pop(runtime.task_id, None)
                 self._active_task_users.pop(runtime.task_id, None)
+        repository = getattr(self, "run_repository", None)
+        if runtime is not None and callable(getattr(repository, "stop_heartbeat", None)):
+            repository.stop_heartbeat(runtime.task_id)
         if local is not None:
             for name in ("runtime", "task_mem", "tool_tracker", "cancel_event", "skill_traces", "skill_match_query", "skill_matches", "learning_plan_sources", "learning_plan_diagnostics"):
                 if hasattr(local, name):

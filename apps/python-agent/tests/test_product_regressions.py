@@ -696,6 +696,11 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertIn("if (!finalData && taskId) return await recoverStreamTask(taskId, handleEvent, signal);", html)
         self.assertIn("handleEvent(item.event, data)", html)
         self.assertIn("'node_failed', 'graph_layer_done'", html)
+        self.assertIn("readonlyRecoveryOn = Boolean(s.graph_readonly_resume_enabled)", html)
+        self.assertIn("Number(s.run_lease_seconds || 30) * 1000", html)
+        self.assertIn("Date.now() - lastProgressAt >= readonlyRecoveryDelayMs", html)
+        self.assertIn("/resume-readonly`)", html)
+        self.assertIn("![404, 409].includes(resumeResponse.status)", html)
 
     def test_stop_button_cancels_the_active_stream_task(self):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
