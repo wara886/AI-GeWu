@@ -43,6 +43,7 @@ def test_chat_service_preserves_command_options_and_records_usage():
         intent_override="tool",
         intent_override_note="contract",
         multimodal_context=context,
+        runtime_task_id="task-contract",
     )
 
     data = service.process(command)
@@ -58,6 +59,7 @@ def test_chat_service_preserves_command_options_and_records_usage():
     assert options.intent_override == "tool"
     assert options.intent_override_note == "contract"
     assert options.multimodal_context == context
+    assert options.runtime_task_id == "task-contract"
     assert data["answer"] == "service-answer"
     assert data["tool_call"]["tool_name"] == "get_time"
     assert recorded == [("user-contract", data)]

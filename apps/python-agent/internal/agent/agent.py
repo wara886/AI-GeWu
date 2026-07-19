@@ -76,6 +76,7 @@ class ChatOptions:
     intent_override: str = ""
     intent_override_note: str = ""
     multimodal_context: List[Dict[str, str]] = field(default_factory=list)
+    runtime_task_id: str = ""
 
 
 @dataclass
@@ -579,7 +580,7 @@ class UnifiedAgent:
             opts.use_rag = True
         query_for_response = self._query_with_intent_note(query, opts)
         resp = Response(query=query)
-        runtime = self._start_runtime(query)
+        runtime = self._start_runtime(query, getattr(opts, "runtime_task_id", ""))
         skill_route = self._preferred_skill_route(query)
         intent_result = self._unknown_explicit_skill_intent(
             query,
@@ -2499,8 +2500,8 @@ class UnifiedAgent:
         text = str(answer or "")
         return "继续执行历史任务" in text and "原任务ID:" in text and "重规划动作:" in text
 
-    def _start_runtime(self, query: str) -> RuntimeState:
-        runtime = RuntimeState(task_id=f"task_{uuid.uuid4().hex}", query=query)
+    def _start_runtime(self, query: str, task_id: str = "") -> RuntimeState:
+        runtime = RuntimeState(task_id=str(task_id or f"task_{uuid.uuid4().hex}"), query=query)
         if not hasattr(self, "_runtime_lock"):
             self._runtime_lock = threading.RLock()
         if not hasattr(self, "_task_mem"):

@@ -32,6 +32,7 @@ class ChatCommand:
     intent_override: str = ""
     intent_override_note: str = ""
     multimodal_context: List[Dict[str, str]] = field(default_factory=list)
+    runtime_task_id: str = ""
 
     def to_options(self) -> ChatOptions:
         return ChatOptions(
@@ -43,6 +44,7 @@ class ChatCommand:
             intent_override=self.intent_override,
             intent_override_note=self.intent_override_note,
             multimodal_context=list(self.multimodal_context),
+            runtime_task_id=self.runtime_task_id,
         )
 
 

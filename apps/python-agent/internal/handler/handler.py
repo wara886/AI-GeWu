@@ -8,6 +8,7 @@ import json
 import socket
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 from io import BytesIO
 from pathlib import Path
@@ -870,7 +871,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     def _chat_service_v2_enabled() -> bool:
         return str(os.environ.get("AGI_CHAT_SERVICE_V2", "")).strip().lower() in {"1", "true", "yes", "on"}
 
-    def _chat_command(req: ChatRequest, user_id: str) -> ChatCommand:
+    def _chat_command(req: ChatRequest, user_id: str, runtime_task_id: str = "") -> ChatCommand:
         return ChatCommand(
             message=req.message,
             use_rag=req.use_rag,
@@ -881,6 +882,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             intent_override=req.intent_override,
             intent_override_note=req.intent_override_note,
             multimodal_context=req.multimodal_context,
+            runtime_task_id=runtime_task_id,
         )
 
     def _payload_from_auth(authorization: Optional[str]) -> Dict[str, Any]:
@@ -975,10 +977,11 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id = _user_id_from_auth(authorization, req.user_id)
         _check_token_quota(user_id)
         service_v2 = _chat_service_v2_enabled()
+        stream_task_id = f"task_{uuid.uuid4().hex}"
 
         async def event_generator():
             started = time.monotonic()
-            yield _sse_event("start", {"message": req.message})
+            yield _sse_event("start", {"message": req.message, "task_id": stream_task_id})
             yield _sse_event("stage", {"stage": "received", "message": "已收到请求"})
             token_queue: asyncio.Queue[str] = asyncio.Queue()
             loop = asyncio.get_running_loop()
@@ -989,7 +992,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
             if service_v2:
                 task = asyncio.create_task(
-                    asyncio.to_thread(chat_service.process_stream, _chat_command(req, user_id), on_token)
+                    asyncio.to_thread(chat_service.process_stream, _chat_command(req, user_id, stream_task_id), on_token)
                 )
             else:
                 opts = ChatOptions(
@@ -1001,6 +1004,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                     intent_override=req.intent_override,
                     intent_override_note=req.intent_override_note,
                     multimodal_context=req.multimodal_context,
+                    runtime_task_id=stream_task_id,
                 )
                 task = asyncio.create_task(
                     asyncio.to_thread(agent.process_with_options_stream, req.message, opts, on_token)
