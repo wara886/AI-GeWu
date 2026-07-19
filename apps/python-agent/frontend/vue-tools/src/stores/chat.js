@@ -34,7 +34,12 @@ export const useChatStore = defineStore('chat', {
     handleEvent(event, payload) {
       this.events.push({ event, payload, at: Date.now() })
       if (event === 'delta') this.answer += String(payload?.text || '')
-      if (event === 'final') this.final = payload
+      if (event === 'final') {
+        this.final = payload
+        if (payload?.background_task?.task_id) {
+          window.dispatchEvent(new CustomEvent('agi:background-tasks-changed', { detail: payload.background_task }))
+        }
+      }
       if (event === 'error') throw new Error(payload?.message || '流式生成失败')
     },
     async send(query, extra = {}) {

@@ -232,9 +232,11 @@ class APIConfig:
         self.research_report_worker_enabled = False
         self.research_report_workers = 1
         self.research_report_lease_seconds = 60
+        self.research_report_heartbeat_interval_seconds = 1
         self.sandbox_task_worker_enabled = False
         self.sandbox_task_workers = 1
         self.sandbox_task_lease_seconds = 30
+        self.sandbox_task_heartbeat_interval_seconds = 1
 
         # Sandbox
         self.sandbox_backend = "local"
@@ -597,12 +599,20 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.research_report_lease_seconds = _env_int(
         "AGI_RESEARCH_REPORT_LEASE_SECONDS", c.research_report_lease_seconds,
     )
+    c.research_report_heartbeat_interval_seconds = _env_int(
+        "AGI_RESEARCH_REPORT_HEARTBEAT_INTERVAL_SECONDS",
+        c.research_report_heartbeat_interval_seconds,
+    )
     c.sandbox_task_worker_enabled = _env_bool(
         "AGI_SANDBOX_TASK_WORKER_ENABLED", c.sandbox_task_worker_enabled,
     )
     c.sandbox_task_workers = _env_int("AGI_SANDBOX_TASK_WORKERS", c.sandbox_task_workers)
     c.sandbox_task_lease_seconds = _env_int(
         "AGI_SANDBOX_TASK_LEASE_SECONDS", c.sandbox_task_lease_seconds,
+    )
+    c.sandbox_task_heartbeat_interval_seconds = _env_int(
+        "AGI_SANDBOX_TASK_HEARTBEAT_INTERVAL_SECONDS",
+        c.sandbox_task_heartbeat_interval_seconds,
     )
     c.rag_rewrite_enabled = _env_bool("AGI_RAG_REWRITE_ENABLED", c.rag_rewrite_enabled)
     c.rag_rewrite_num_queries = _env_int("AGI_RAG_REWRITE_NUM_QUERIES", c.rag_rewrite_num_queries)

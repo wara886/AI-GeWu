@@ -62,7 +62,8 @@
           </div>
 
           <main class="artifact-content">
-            <div v-if="store.loading && !store.items.length" class="artifact-state">
+            <BackgroundTasks v-if="activeTab === 'tasks'" />
+            <div v-else-if="store.loading && !store.items.length" class="artifact-state">
               <LoaderCircle class="spinning" :size="22" aria-hidden="true" />
               <span>正在整理产物…</span>
             </div>
@@ -134,8 +135,11 @@ import {
   X,
 } from '@lucide/vue'
 import { useArtifactStore } from '../stores/artifacts'
+import { useBackgroundTaskStore } from '../stores/backgroundTasks'
+import BackgroundTasks from './BackgroundTasks.vue'
 
 const store = useArtifactStore()
+const taskStore = useBackgroundTaskStore()
 const open = ref(false)
 const activeTab = ref('all')
 const query = ref('')
@@ -156,6 +160,7 @@ const tabs = computed(() => [
   { id: 'reports', label: '报告', count: countFor('reports') },
   { id: 'documents', label: '文档', count: countFor('documents') },
   { id: 'runs', label: '执行', count: countFor('runs') },
+  { id: 'tasks', label: '任务', count: taskStore.tasks.length },
 ])
 
 const filteredItems = computed(() => {
@@ -253,13 +258,18 @@ function handleUserChanged() {
 
 watch(open, value => {
   document.body.classList.toggle('artifact-drawer-open', value)
-  if (value) store.load()
+  if (value) {
+    store.load()
+    taskStore.load()
+  }
 })
 
 onMounted(() => {
   store.load()
+  taskStore.load()
   window.addEventListener('keydown', handleEscape)
   window.addEventListener('agi:artifacts-changed', refreshArtifacts)
+  window.addEventListener('agi:background-tasks-changed', taskStore.load)
   window.addEventListener('agi:user-changed', handleUserChanged)
 })
 
@@ -267,6 +277,7 @@ onBeforeUnmount(() => {
   document.body.classList.remove('artifact-drawer-open')
   window.removeEventListener('keydown', handleEscape)
   window.removeEventListener('agi:artifacts-changed', refreshArtifacts)
+  window.removeEventListener('agi:background-tasks-changed', taskStore.load)
   window.removeEventListener('agi:user-changed', handleUserChanged)
 })
 </script>

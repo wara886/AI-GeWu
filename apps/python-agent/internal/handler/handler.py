@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import re
 import socket
 import threading
 import time
@@ -822,6 +823,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             kind=RESEARCH_REPORT_KIND,
             worker_count=max(1, int(getattr(cfg, "research_report_workers", 1) or 1)),
             lease_seconds=max(10, int(getattr(cfg, "research_report_lease_seconds", 60) or 60)),
+            heartbeat_interval_seconds=max(
+                0.25, float(getattr(cfg, "research_report_heartbeat_interval_seconds", 1) or 1),
+            ),
         )
         research_report_service = ResearchReportService(
             agent, inf, workspace_repository, research_run_queue,
@@ -837,6 +841,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             kind=SANDBOX_TASK_KIND,
             worker_count=max(1, int(getattr(cfg, "sandbox_task_workers", 1) or 1)),
             lease_seconds=max(10, int(getattr(cfg, "sandbox_task_lease_seconds", 30) or 30)),
+            heartbeat_interval_seconds=max(
+                0.25, float(getattr(cfg, "sandbox_task_heartbeat_interval_seconds", 1) or 1),
+            ),
         )
         sandbox_task_service = SandboxTaskService(
             cfg, inf, workspace_repository, sandbox_run_queue,
@@ -990,6 +997,37 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             runtime_task_id=runtime_task_id,
         )
 
+    async def _maybe_submit_background_chat(req: ChatRequest, user_id: str) -> Optional[Dict[str, Any]]:
+        compact = re.sub(r"\s+", "", str(req.message or "").lower())
+        research_markers = ("生成研究报告", "多agent研究报告", "多智能体研究报告", "深度研究报告", "后台研究")
+        if research_report_service is not None and any(marker in compact for marker in research_markers):
+            task = await asyncio.to_thread(research_report_service.submit, req.message, user_id)
+            return {
+                "success": True,
+                "mode": "background",
+                "answer": "研究报告已进入后台任务，可在产物工作区的“任务”中查看进度、取消或下载结果。",
+                "background_task": task,
+                "task": {"task_id": task["task_id"], "status": "queued", "mode": "research_report"},
+            }
+        sandbox_markers = ("后台执行命令", "后台运行命令", "长耗时沙箱")
+        if sandbox_task_service is not None and any(marker in compact for marker in sandbox_markers):
+            params = agent._parse_tool_params("exec_command", req.message)
+            task = await asyncio.to_thread(
+                sandbox_task_service.submit,
+                str(params.get("command") or req.message),
+                user_id,
+                confirm=bool(req.explicit),
+                timeout_s=60,
+            )
+            return {
+                "success": True,
+                "mode": "background",
+                "answer": "沙箱命令已进入后台任务，可在产物工作区的“任务”中查看进度或取消。",
+                "background_task": task,
+                "task": {"task_id": task["task_id"], "status": "queued", "mode": "sandbox_exec"},
+            }
+        return None
+
     def _payload_from_auth(authorization: Optional[str]) -> Dict[str, Any]:
         if not authorization:
             raise HTTPException(status_code=401, detail={"code": "missing_token", "error": "缺少 Authorization 头"})
@@ -1036,6 +1074,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         try:
             user_id = _user_id_from_auth(authorization, req.user_id)
             _check_token_quota(user_id)
+            background = await _maybe_submit_background_chat(req, user_id)
+            if background is not None:
+                return background
             if _chat_service_v2_enabled():
                 return await asyncio.to_thread(chat_service.process, _chat_command(req, user_id))
             opts = ChatOptions(
@@ -1090,6 +1131,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             started = time.monotonic()
             yield _sse_event("start", {"message": req.message, "task_id": stream_task_id})
             yield _sse_event("stage", {"stage": "received", "message": "已收到请求"})
+            background = await _maybe_submit_background_chat(req, user_id)
+            if background is not None:
+                yield _sse_event("stage", {"stage": "queued", "message": background["answer"]})
+                yield _sse_event("final", background)
+                yield _sse_event("done", background)
+                return
             token_queue: asyncio.Queue[str] = asyncio.Queue()
             loop = asyncio.get_running_loop()
 
@@ -1470,10 +1517,15 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if not row:
             raise HTTPException(status_code=404, detail="后台任务不存在")
         service = _background_service_for(str(row.get("kind") or ""))
-        if service is None:
+        kind = str(row.get("kind") or "")
+        if kind == "paper_daily":
+            await asyncio.to_thread(paper_daily_runner.cancel, task_id, user_id=owner)
+        elif service is not None:
+            await asyncio.to_thread(service.cancel, task_id, owner)
+        else:
             raise HTTPException(status_code=409, detail="该任务类型当前未启用")
-        result = await asyncio.to_thread(service.cancel, task_id, owner)
-        return {"success": True, "task": _background_public(result)}
+        updated = await asyncio.to_thread(inf.get_background_run, task_id, owner, kind)
+        return {"success": True, "task": _background_public(updated or row)}
 
     @app.get("/api/document-ingest/tasks/{task_id}")
     async def document_ingest_status(

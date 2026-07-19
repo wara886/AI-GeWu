@@ -34,6 +34,11 @@ export const useDocumentStore = defineStore('documents', {
       try {
         const data = await fetchJson('/api/upload', { method: 'POST', body: form })
         if (data.success === false) throw new Error(data.message || '上传失败')
+        if (data.accepted && data.task_id) {
+          this.notice = `${file.name} 正在后台入库，可在产物工作区查看进度`
+          window.dispatchEvent(new CustomEvent('agi:background-tasks-changed', { detail: data }))
+          return data
+        }
         await this.load()
         this.notice = `${file.name} 已加入知识库`
         window.dispatchEvent(new CustomEvent('agi:artifacts-changed'))

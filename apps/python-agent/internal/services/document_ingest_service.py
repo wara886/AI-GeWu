@@ -33,6 +33,9 @@ class DocumentIngestService:
             metadata={"run_id": run_id, "stage": "queued"},
         )
         self.run_queue.enqueue(run_id, owner, {"file_id": file_id})
+        self._event(run_id, "queued", {
+            "stage": "queued", "progress": 0, "message": "文档已进入后台入库队列",
+        })
         return {"task_id": run_id, "file_id": file_id, "status": "queued", "accepted": True}
 
     def status(self, run_id: str, owner_id: str) -> Dict[str, Any]:
@@ -50,6 +53,9 @@ class DocumentIngestService:
         if not run:
             raise KeyError("文档入库任务不存在")
         self.run_queue.cancel(run_id, owner)
+        self._event(run_id, "cancelled", {
+            "stage": "cancelled", "progress": 100, "message": "文档入库已取消",
+        })
         return self.status(run_id, owner)
 
     def run_queued(self, job: Dict[str, Any]) -> str:
@@ -66,6 +72,9 @@ class DocumentIngestService:
             if not row or source_path is None:
                 raise RuntimeError("工作区原文件不存在")
             content = source_path.read_bytes()
+            self._event(run_id, "stage", {
+                "stage": "extract", "progress": 12, "message": "正在解析文档正文",
+            }, lease_owner)
             text = self._extract_text(str(row.get("filename") or "upload.txt"), content)
             if not text.strip():
                 raise RuntimeError("文件内容为空")
@@ -79,12 +88,18 @@ class DocumentIngestService:
                     file_id, owner_id=owner, status="indexed", document_id=doc_id,
                     metadata={"run_id": run_id, "stage": "completed", "deduplicated": True},
                 )
+                self._event(run_id, "completed", {
+                    "stage": "completed", "progress": 100, "message": "文档已存在，复用现有索引",
+                }, lease_owner)
                 return "completed"
             self.infrastructure.discard_staged_rag_document(doc_id, owner)
             self.workspace.mark(
                 file_id, owner_id=owner, status="indexing",
                 metadata={"run_id": run_id, "stage": "indexing"},
             )
+            self._event(run_id, "stage", {
+                "stage": "indexing", "progress": 35, "message": "正在生成并写入检索切片",
+            }, lease_owner)
             chunk_count = self.agent.rag_ingest(
                 text,
                 title=str(row.get("filename") or "Uploaded Document"),
@@ -118,6 +133,10 @@ class DocumentIngestService:
                 document_id=doc_id,
                 metadata={"run_id": run_id, "stage": "completed", "chunk_count": chunk_count},
             )
+            self._event(run_id, "completed", {
+                "stage": "completed", "progress": 100,
+                "message": f"文档入库完成，共 {chunk_count} 个切片",
+            }, lease_owner)
             return "completed"
         except InterruptedError:
             return "interrupted"
@@ -132,10 +151,19 @@ class DocumentIngestService:
                     error=str(exc),
                     metadata={"run_id": run_id, "stage": "failed"},
                 )
+                self._event(run_id, "failed", {
+                    "stage": "failed", "progress": 100, "message": str(exc),
+                }, lease_owner)
             return "failed"
 
     def _owns(self, run_id: str, lease_owner: str) -> bool:
         return bool(self.infrastructure.owns_background_run(run_id, DOCUMENT_INGEST_KIND, lease_owner))
+
+    def _event(self, run_id: str, event: str, payload: Dict[str, Any], lease_owner: str = "") -> bool:
+        writer = getattr(self.infrastructure, "append_background_run_event", None)
+        if not callable(writer):
+            return False
+        return bool(writer(run_id, DOCUMENT_INGEST_KIND, event, payload, lease_owner=lease_owner))
 
     @staticmethod
     def _extract_text(filename: str, content: bytes) -> str:
