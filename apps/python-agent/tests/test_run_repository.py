@@ -12,6 +12,15 @@ class FakeInfrastructure:
     def shadow_write_run(self, snapshot, owner_id):
         self.calls.append((snapshot, owner_id))
 
+    def begin_shadow_run(self, snapshot, owner_id):
+        self.calls.append(("begin", snapshot, owner_id))
+
+    def append_run_event(self, run_id, seq, event):
+        self.calls.append(("event", run_id, seq, event))
+
+    def list_run_events(self, run_id, owner_id, after_seq=0, limit=200):
+        return [{"seq": after_seq + 1, "event": "step", "data": {"event": "step"}}]
+
 
 def test_run_repository_is_disabled_by_default():
     infrastructure = FakeInfrastructure()
@@ -30,6 +39,34 @@ def test_run_repository_forwards_owner_and_snapshot_when_enabled():
     repository.shadow_write(snapshot, "alice")
 
     assert infrastructure.calls == [(snapshot, "alice")]
+
+
+def test_run_repository_streams_incremental_events_only_when_enabled():
+    infrastructure = FakeInfrastructure()
+    repository = InfrastructureRunRepository(infrastructure, enabled=True)
+    snapshot = {"task_id": "run-live", "status": "created"}
+
+    repository.begin(snapshot, "alice")
+    repository.append_event("run-live", 1, {"event": "start"})
+    events = repository.list_events("run-live", "alice", after_seq=4)
+
+    assert infrastructure.calls == [
+        ("begin", snapshot, "alice"),
+        ("event", "run-live", 1, {"event": "start"}),
+    ]
+    assert events[0]["seq"] == 5
+
+
+def test_runtime_event_sink_receives_monotonic_sequence_numbers():
+    from internal.runtime.runtime import RuntimeState
+
+    received = []
+    runtime = RuntimeState(task_id="run-seq", query="q", event_sink=lambda seq, event: received.append((seq, event["event"])))
+    runtime.start("chat")
+    runtime.set_phase("generating")
+    runtime.complete()
+
+    assert received == [(1, "start"), (2, "phase"), (3, "complete")]
 
 
 def test_runtime_snapshot_writes_legacy_repository_before_shadow_repository():

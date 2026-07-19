@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 
 class RuntimeStatus(str, Enum):
@@ -39,6 +39,7 @@ class RuntimeState:
     error: str = ""
     events: List[Dict[str, Any]] = field(default_factory=list)
     graph_state: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    event_sink: Optional[Callable[[int, Dict[str, Any]], None]] = field(default=None, repr=False, compare=False)
 
     def start(self, mode: Optional[str] = None):
         if mode:
@@ -168,4 +169,10 @@ class RuntimeState:
 
     def _touch(self, event: str, **payload: Any):
         self.updated_at = time.time()
-        self.events.append({"event": event, "ts": self.updated_at, **payload})
+        item = {"event": event, "ts": self.updated_at, **payload}
+        self.events.append(item)
+        if self.event_sink is not None:
+            try:
+                self.event_sink(len(self.events), dict(item))
+            except Exception:
+                pass

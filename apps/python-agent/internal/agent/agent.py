@@ -2528,6 +2528,11 @@ class UnifiedAgent:
         with self._cancel_lock:
             self._active_cancel_events[runtime.task_id] = local.cancel_event
             self._active_task_users[runtime.task_id] = getattr(local, "user_id", "default_user")
+        repository = getattr(self, "run_repository", None)
+        if repository is not None:
+            owner = str(getattr(local, "user_id", "default_user") or "default_user")
+            repository.begin(runtime.snapshot(), owner)
+            runtime.event_sink = lambda seq, event: repository.append_event(runtime.task_id, seq, event)
         return runtime
 
     def _current_runtime(self) -> Optional[RuntimeState]:

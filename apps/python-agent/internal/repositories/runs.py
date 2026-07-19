@@ -7,6 +7,12 @@ from typing import Any, Dict, Optional, Protocol
 
 
 class RunRepository(Protocol):
+    def begin(self, snapshot: Dict[str, Any], owner_id: str) -> None:
+        ...
+
+    def append_event(self, run_id: str, seq: int, event: Dict[str, Any]) -> None:
+        ...
+
     def shadow_write(self, snapshot: Dict[str, Any], owner_id: str) -> None:
         ...
 
@@ -25,6 +31,26 @@ class InfrastructureRunRepository:
         if not callable(writer):
             return
         writer(snapshot, owner_id or "default_user")
+
+    def begin(self, snapshot: Dict[str, Any], owner_id: str) -> None:
+        if not self.enabled:
+            return
+        writer = getattr(self.infrastructure, "begin_shadow_run", None)
+        if callable(writer):
+            writer(snapshot, owner_id or "default_user")
+
+    def append_event(self, run_id: str, seq: int, event: Dict[str, Any]) -> None:
+        if not self.enabled:
+            return
+        writer = getattr(self.infrastructure, "append_run_event", None)
+        if callable(writer):
+            writer(run_id, seq, event)
+
+    def list_events(self, run_id: str, owner_id: str, after_seq: int = 0, limit: int = 200):
+        reader = getattr(self.infrastructure, "list_run_events", None)
+        if not callable(reader):
+            return []
+        return reader(run_id, owner_id, after_seq=after_seq, limit=limit)
 
 
 def run_snapshot_payload(snapshot: Dict[str, Any]) -> str:

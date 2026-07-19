@@ -1893,6 +1893,31 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=404, detail="任务轨迹不存在")
         return _snapshot_trace_payload(snapshot)
 
+    @app.get("/api/tasks/{task_id}/events")
+    async def task_events(
+        task_id: str,
+        after_seq: int = 0,
+        limit: int = 200,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        bounded_after = max(0, int(after_seq or 0))
+        events = await asyncio.to_thread(
+            agent.run_repository.list_events,
+            task_id,
+            owner,
+            after_seq=bounded_after,
+            limit=max(1, min(int(limit or 200), 1000)),
+        )
+        return {
+            "success": True,
+            "task_id": task_id,
+            "after_seq": bounded_after,
+            "events": events,
+            "last_seq": int(events[-1]["seq"]) if events else bounded_after,
+        }
+
     @app.post("/api/snapshots/{task_id}/resume")
     async def snapshot_resume(task_id: str, req: ResumeRequest, authorization: Optional[str] = Header(default=None)):
         snapshot = snapshot_repository.get(task_id)

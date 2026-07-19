@@ -876,6 +876,68 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  Agent run 影子写入失败: %s", e)
 
+    def begin_shadow_run(self, snapshot: Dict[str, Any], owner_id: str = "default_user") -> None:
+        if not self._pg:
+            return
+        run_id = str(snapshot.get("task_id") or "").strip()
+        if not run_id:
+            return
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO agent_runs
+                       (run_id, user_id, status, phase, executor_version, snapshot)
+                       VALUES (%s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (run_id) DO NOTHING""",
+                    (run_id, owner_id or "default_user", str(snapshot.get("status") or "created"),
+                     str(snapshot.get("phase") or "planning"), "runtime-v1",
+                     json.dumps(snapshot, ensure_ascii=False)),
+                )
+        except Exception as e:
+            logger.warning("⚠️  Agent run 初始化影子写入失败: %s", e)
+
+    def append_run_event(self, run_id: str, seq: int, event: Dict[str, Any]) -> None:
+        if not self._pg or not run_id or int(seq or 0) <= 0:
+            return
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO agent_run_events (run_id, seq, event, payload)
+                       VALUES (%s, %s, %s, %s)
+                       ON CONFLICT (run_id, seq) DO NOTHING""",
+                    (run_id, int(seq), str(event.get("event") or "unknown"),
+                     json.dumps(event, ensure_ascii=False)),
+                )
+        except Exception as e:
+            logger.warning("⚠️  Agent run 事件影子写入失败: %s", e)
+
+    def list_run_events(
+        self, run_id: str, owner_id: str, *, after_seq: int = 0, limit: int = 200,
+    ) -> List[Dict[str, Any]]:
+        if not self._pg:
+            return []
+        bounded = max(1, min(int(limit or 200), 1000))
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT e.seq, e.event, e.payload, e.created_at
+                       FROM agent_run_events e
+                       JOIN agent_runs r ON r.run_id = e.run_id
+                       WHERE e.run_id = %s AND r.user_id = %s AND e.seq > %s
+                       ORDER BY e.seq ASC LIMIT %s""",
+                    (run_id, owner_id or "default_user", max(0, int(after_seq or 0)), bounded),
+                )
+                rows = cur.fetchall()
+        except Exception as e:
+            logger.warning("⚠️  Agent run 事件读取失败: %s", e)
+            return []
+        result = []
+        for seq, event, payload, created_at in rows:
+            data = payload if isinstance(payload, dict) else json.loads(payload or "{}")
+            result.append({"seq": int(seq), "event": str(event or "unknown"), "data": data,
+                           "created_at": created_at.isoformat() if created_at else None})
+        return result
+
     def enqueue_background_run(self, run_id: str, kind: str, user_id: str, payload: Dict[str, Any]) -> None:
         if not self._pg:
             raise RuntimeError("PostgreSQL 未连接，无法入队")
