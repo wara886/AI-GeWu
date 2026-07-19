@@ -538,6 +538,30 @@ class Infrastructure:
                 state      JSONB NOT NULL,
                 created_at TIMESTAMP DEFAULT NOW()
             )""",
+            """CREATE TABLE IF NOT EXISTS agent_runs (
+                run_id       TEXT PRIMARY KEY,
+                user_id      TEXT NOT NULL,
+                status       TEXT NOT NULL,
+                phase        TEXT NOT NULL DEFAULT '',
+                executor_version TEXT NOT NULL DEFAULT 'runtime-v1',
+                snapshot     JSONB NOT NULL,
+                created_at   TIMESTAMP DEFAULT NOW(),
+                updated_at   TIMESTAMP DEFAULT NOW()
+            )""",
+            """CREATE TABLE IF NOT EXISTS agent_run_events (
+                run_id       TEXT NOT NULL REFERENCES agent_runs(run_id) ON DELETE CASCADE,
+                seq          BIGINT NOT NULL,
+                event        TEXT NOT NULL,
+                payload      JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at   TIMESTAMP DEFAULT NOW(),
+                PRIMARY KEY (run_id, seq)
+            )""",
+            """CREATE TABLE IF NOT EXISTS agent_checkpoints (
+                run_id       TEXT PRIMARY KEY REFERENCES agent_runs(run_id) ON DELETE CASCADE,
+                checkpoint_version TEXT NOT NULL DEFAULT 'runtime-v1',
+                state        JSONB NOT NULL,
+                created_at   TIMESTAMP DEFAULT NOW()
+            )""",
             """CREATE TABLE IF NOT EXISTS chat_history (
                 id         SERIAL PRIMARY KEY,
                 user_id    TEXT NOT NULL DEFAULT 'default_user',
@@ -652,6 +676,8 @@ class Infrastructure:
             "CREATE INDEX IF NOT EXISTS conversation_summaries_user_version_idx ON conversation_summaries (user_id, session_id, version DESC)",
             "CREATE INDEX IF NOT EXISTS rag_consistency_jobs_status_idx ON rag_consistency_jobs (status, updated_at)",
             "CREATE INDEX IF NOT EXISTS usage_events_user_day_idx ON usage_events (user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS agent_runs_user_updated_idx ON agent_runs (user_id, updated_at DESC)",
+            "CREATE INDEX IF NOT EXISTS agent_run_events_run_seq_idx ON agent_run_events (run_id, seq)",
             "CREATE INDEX IF NOT EXISTS user_skills_user_idx ON user_skills (user_id, installed_at DESC)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_id_idx ON long_term_memory (user_id, id)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_category_idx ON long_term_memory (user_id, category, id)",
@@ -781,6 +807,58 @@ class Infrastructure:
                 )
         except Exception as e:
             logger.warning("⚠️  快照保存到 PG 失败: %s", e)
+
+    def shadow_write_run(self, snapshot: Dict[str, Any], owner_id: str = "default_user") -> None:
+        """Write a terminal runtime snapshot without changing legacy storage."""
+        if not self._pg:
+            return
+        run_id = str(snapshot.get("task_id") or "").strip()
+        if not run_id:
+            return
+        events = snapshot.get("events") if isinstance(snapshot.get("events"), list) else []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO agent_runs
+                       (run_id, user_id, status, phase, executor_version, snapshot)
+                       VALUES (%s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (run_id) DO UPDATE SET
+                         user_id = EXCLUDED.user_id,
+                         status = EXCLUDED.status,
+                         phase = EXCLUDED.phase,
+                         executor_version = EXCLUDED.executor_version,
+                         snapshot = EXCLUDED.snapshot,
+                         updated_at = NOW()""",
+                    (
+                        run_id,
+                        owner_id or "default_user",
+                        str(snapshot.get("status") or "saved"),
+                        str(snapshot.get("phase") or ""),
+                        "runtime-v1",
+                        json.dumps(snapshot, ensure_ascii=False),
+                    ),
+                )
+                for seq, item in enumerate(events, start=1):
+                    if not isinstance(item, dict):
+                        continue
+                    event_name = str(item.get("event") or "unknown")
+                    cur.execute(
+                        """INSERT INTO agent_run_events (run_id, seq, event, payload)
+                           VALUES (%s, %s, %s, %s)
+                           ON CONFLICT (run_id, seq) DO UPDATE SET event = EXCLUDED.event, payload = EXCLUDED.payload""",
+                        (run_id, seq, event_name, json.dumps(item, ensure_ascii=False)),
+                    )
+                cur.execute(
+                    """INSERT INTO agent_checkpoints (run_id, checkpoint_version, state)
+                       VALUES (%s, %s, %s)
+                       ON CONFLICT (run_id) DO UPDATE SET
+                         checkpoint_version = EXCLUDED.checkpoint_version,
+                         state = EXCLUDED.state,
+                         created_at = NOW()""",
+                    (run_id, "runtime-v1", json.dumps(snapshot, ensure_ascii=False)),
+                )
+        except Exception as e:
+            logger.warning("⚠️  Agent run 影子写入失败: %s", e)
 
     def save_chat_history(self, role: str, content: str, user_id: str = "default_user"):
         if not self._pg:

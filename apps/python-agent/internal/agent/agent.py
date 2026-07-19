@@ -33,6 +33,7 @@ from internal.promptctx.promptctx import (
     build_default_assembler,
 )
 from internal.rag.rag import Engine as RAGEngine
+from internal.repositories import InfrastructureRunRepository
 from internal.runtime import (
     GraphCallResult,
     GraphNode,
@@ -255,6 +256,10 @@ class UnifiedAgent:
     def __init__(self, cfg: APIConfig, inf: Infrastructure):
         self.cfg = cfg
         self.inf = inf
+        self.run_repository = InfrastructureRunRepository(
+            inf,
+            enabled=bool(getattr(cfg, "run_shadow_write_enabled", False)),
+        )
         self.llm = LLMClient(cfg)
         self._request_local = threading.local()
         self.user_id = "default_user"
@@ -4189,8 +4194,12 @@ class UnifiedAgent:
         repository = getattr(self, "snapshot_repository", None)
         if repository is not None and callable(getattr(repository, "save", None)):
             repository.save(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
-            return
-        self.inf.save_snapshot(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
+        else:
+            self.inf.save_snapshot(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
+        try:
+            self.run_repository.shadow_write(snapshot, self.user_id)
+        except Exception as exc:
+            logger.warning("运行记录影子写入被忽略: %s", exc)
 
     # ── 异步记忆维护 ────────────────────────────────────────────────────────
 
