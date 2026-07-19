@@ -4167,6 +4167,10 @@ class UnifiedAgent:
             "steps": [{"type": s.type, "content": s.content, "tool": s.tool, "params": s.params} for s in steps],
             "timestamp": time.time(),
         }
+        repository = getattr(self, "snapshot_repository", None)
+        if repository is not None and callable(getattr(repository, "save", None)):
+            repository.save(task_id, json.dumps(snapshot, ensure_ascii=False))
+            return
         self.inf.save_snapshot(task_id, json.dumps(snapshot, ensure_ascii=False))
 
     def _save_runtime_snapshot(self, runtime: RuntimeState, resp: Optional[Response] = None):
@@ -4182,6 +4186,10 @@ class UnifiedAgent:
                 snapshot["tool_call"] = resp.tool_call
             if resp.task and isinstance(resp.task, dict) and "steps" in resp.task:
                 snapshot["steps"] = resp.task["steps"]
+        repository = getattr(self, "snapshot_repository", None)
+        if repository is not None and callable(getattr(repository, "save", None)):
+            repository.save(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
+            return
         self.inf.save_snapshot(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
 
     # ── 异步记忆维护 ────────────────────────────────────────────────────────

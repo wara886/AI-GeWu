@@ -26,6 +26,7 @@ from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
+from internal.repositories import InfrastructureSnapshotRepository
 from internal.sandbox import sandbox_status
 from internal.services import ChatCommand, ChatService
 from internal.skills import PaperDailyDigestRunner
@@ -742,6 +743,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if security_errors:
             raise RuntimeError("生产安全门禁未通过：" + "；".join(security_errors))
     auth = AuthService(inf, secret=auth_secret or None)
+    snapshot_repository = InfrastructureSnapshotRepository(inf)
+    # The Agent keeps the same Infrastructure fallback for direct unit tests
+    # and integrations that construct it without the HTTP application.
+    agent.snapshot_repository = snapshot_repository
     skillhub = agent.skillhub
     paper_daily_runner = PaperDailyDigestRunner(
         llm=agent.llm, skillhub=skillhub,
@@ -1733,7 +1738,11 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             user_id=owner,
             limit=bounded,
         )
-        snapshots = await asyncio.to_thread(inf.list_snapshots, limit=max(bounded * 3, 100))
+        snapshots = await asyncio.to_thread(
+            snapshot_repository.list,
+            limit=max(bounded * 3, 100),
+            owner_id=owner,
+        )
         items = _build_artifact_items(
             documents,
             paper_tasks,
@@ -1826,11 +1835,11 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         try:
             scoped_user_id = _user_id_from_auth(authorization, user_id)
             requested = max(1, min(int(limit or 50), 200))
-            raw = inf.list_snapshots(limit=max(requested * 3, 50))
+            raw = snapshot_repository.list(limit=max(requested * 3, 50), owner_id=scoped_user_id)
             visible = [
                 item
                 for item in raw
-                if _is_user_visible_snapshot(item) and _snapshot_owned_by(item, scoped_user_id)
+                if _is_user_visible_snapshot(item)
             ]
             return {"snapshots": visible[:requested], "success": True}
         except Exception as e:
@@ -1839,31 +1848,31 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/snapshots/{task_id}")
     async def snapshot_detail(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        snapshot = inf.get_snapshot(task_id)
         scoped_user_id = _user_id_from_auth(authorization, user_id)
-        if not snapshot or not _snapshot_owned_by(snapshot, scoped_user_id):
+        snapshot = snapshot_repository.get(task_id, owner_id=scoped_user_id)
+        if not snapshot:
             raise HTTPException(status_code=404, detail="任务快照不存在")
         return {**snapshot, "success": True}
 
     @app.post("/api/snapshots/{task_id}/replay")
     async def snapshot_replay(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        snapshot = inf.get_snapshot(task_id)
         scoped_user_id = _user_id_from_auth(authorization, user_id)
-        if not snapshot or not _snapshot_owned_by(snapshot, scoped_user_id):
+        snapshot = snapshot_repository.get(task_id, owner_id=scoped_user_id)
+        if not snapshot:
             raise HTTPException(status_code=404, detail="任务快照不存在")
         return _snapshot_replay_payload(snapshot)
 
     @app.get("/api/tasks/{task_id}/trace")
     async def task_trace(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        snapshot = inf.get_snapshot(task_id)
         scoped_user_id = _user_id_from_auth(authorization, user_id)
-        if not snapshot or not _snapshot_owned_by(snapshot, scoped_user_id):
+        snapshot = snapshot_repository.get(task_id, owner_id=scoped_user_id)
+        if not snapshot:
             raise HTTPException(status_code=404, detail="任务轨迹不存在")
         return _snapshot_trace_payload(snapshot)
 
     @app.post("/api/snapshots/{task_id}/resume")
     async def snapshot_resume(task_id: str, req: ResumeRequest, authorization: Optional[str] = Header(default=None)):
-        snapshot = inf.get_snapshot(task_id)
+        snapshot = snapshot_repository.get(task_id)
         if not snapshot:
             raise HTTPException(status_code=404, detail="任务快照不存在")
         user_id = _user_id_from_auth(authorization, req.user_id)
