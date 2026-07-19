@@ -28,6 +28,7 @@ from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
 from internal.middleware import ContextDelegationMiddleware
 from internal.repositories import InfrastructureSnapshotRepository
+from internal.runtime import PostgresRunQueue
 from internal.sandbox import sandbox_status
 from internal.services import ChatCommand, ChatService
 from internal.skills import PaperDailyDigestRunner
@@ -749,11 +750,21 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     # and integrations that construct it without the HTTP application.
     agent.snapshot_repository = snapshot_repository
     skillhub = agent.skillhub
+    paper_run_queue = None
+    if bool(getattr(cfg, "background_runs_enabled", False)):
+        paper_run_queue = PostgresRunQueue(
+            inf,
+            kind="paper_daily",
+            worker_count=max(1, int(getattr(cfg, "background_run_workers", 1) or 1)),
+        )
     paper_daily_runner = PaperDailyDigestRunner(
         llm=agent.llm, skillhub=skillhub,
         usage_recorder=getattr(inf, "record_usage_event", None),
+        run_queue=paper_run_queue,
     )
     agent.paper_daily_runner = paper_daily_runner
+    if paper_run_queue is not None:
+        paper_run_queue.start(paper_daily_runner.run_queued)
     multimodal_service = MultimodalService(
         agent.llm,
         output_root=Path(os.environ.get("AGI_MULTIMODAL_OUTPUT_ROOT") or Path(__file__).resolve().parents[2] / "data" / "multimodal"),

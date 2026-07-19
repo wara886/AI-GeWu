@@ -25,3 +25,6 @@ __all__ = [
     "NodeStatus",
     "TaskGraph",
 ]
+from .queue import PostgresRunQueue
+
+__all__.append("PostgresRunQueue")

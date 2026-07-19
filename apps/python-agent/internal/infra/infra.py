@@ -2,8 +2,10 @@
 # 每个连接失败时优雅降级，不影响应用启动。
 import json
 import logging
+import os
 import re
 import secrets
+import threading
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -562,6 +564,19 @@ class Infrastructure:
                 state        JSONB NOT NULL,
                 created_at   TIMESTAMP DEFAULT NOW()
             )""",
+            """CREATE TABLE IF NOT EXISTS background_run_queue (
+                run_id       TEXT PRIMARY KEY,
+                kind         TEXT NOT NULL,
+                user_id      TEXT NOT NULL,
+                payload      JSONB NOT NULL DEFAULT '{}'::jsonb,
+                status       TEXT NOT NULL DEFAULT 'queued',
+                attempts     INT NOT NULL DEFAULT 0,
+                lease_owner  TEXT NOT NULL DEFAULT '',
+                lease_expires_at TIMESTAMP,
+                last_error   TEXT NOT NULL DEFAULT '',
+                created_at   TIMESTAMP DEFAULT NOW(),
+                updated_at   TIMESTAMP DEFAULT NOW()
+            )""",
             """CREATE TABLE IF NOT EXISTS chat_history (
                 id         SERIAL PRIMARY KEY,
                 user_id    TEXT NOT NULL DEFAULT 'default_user',
@@ -678,6 +693,7 @@ class Infrastructure:
             "CREATE INDEX IF NOT EXISTS usage_events_user_day_idx ON usage_events (user_id, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS agent_runs_user_updated_idx ON agent_runs (user_id, updated_at DESC)",
             "CREATE INDEX IF NOT EXISTS agent_run_events_run_seq_idx ON agent_run_events (run_id, seq)",
+            "CREATE INDEX IF NOT EXISTS background_run_queue_claim_idx ON background_run_queue (kind, status, created_at)",
             "CREATE INDEX IF NOT EXISTS user_skills_user_idx ON user_skills (user_id, installed_at DESC)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_id_idx ON long_term_memory (user_id, id)",
             "CREATE INDEX IF NOT EXISTS long_term_memory_user_category_idx ON long_term_memory (user_id, category, id)",
@@ -859,6 +875,76 @@ class Infrastructure:
                 )
         except Exception as e:
             logger.warning("⚠️  Agent run 影子写入失败: %s", e)
+
+    def enqueue_background_run(self, run_id: str, kind: str, user_id: str, payload: Dict[str, Any]) -> None:
+        if not self._pg:
+            raise RuntimeError("PostgreSQL 未连接，无法入队")
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """INSERT INTO background_run_queue (run_id, kind, user_id, payload)
+                   VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (run_id) DO NOTHING""",
+                (run_id, kind, user_id or "default_user", json.dumps(payload or {}, ensure_ascii=False)),
+            )
+
+    def claim_background_run(self, kind: str, lease_seconds: int = 60) -> Optional[Dict[str, Any]]:
+        if not self._pg:
+            return None
+        owner = f"worker-{os.getpid()}-{threading.get_ident()}"
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """WITH candidate AS (
+                       SELECT q.run_id
+                       FROM background_run_queue q
+                       WHERE q.kind = %s
+                         AND (q.status = 'queued' OR (q.status = 'running' AND q.lease_expires_at < NOW()))
+                         AND NOT EXISTS (
+                             SELECT 1 FROM background_run_queue active
+                             WHERE active.kind = q.kind AND active.user_id = q.user_id
+                               AND active.status = 'running' AND active.lease_expires_at >= NOW()
+                         )
+                       ORDER BY q.created_at
+                       FOR UPDATE SKIP LOCKED
+                       LIMIT 1
+                   )
+                   UPDATE background_run_queue q
+                   SET status = 'running', attempts = q.attempts + 1,
+                       lease_owner = %s,
+                       lease_expires_at = NOW() + (%s * INTERVAL '1 second'),
+                       updated_at = NOW()
+                   FROM candidate c
+                   WHERE q.run_id = c.run_id
+                   RETURNING q.run_id, q.kind, q.user_id, q.payload, q.attempts""",
+                (kind, owner, max(10, int(lease_seconds or 60))),
+            )
+            row = cur.fetchone()
+        if not row:
+            return None
+        payload = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
+        return {"run_id": row[0], "kind": row[1], "user_id": row[2], "payload": payload, "attempts": row[4], "lease_owner": owner}
+
+    def finish_background_run(self, run_id: str, kind: str, status: str, error: str = "") -> None:
+        if not self._pg:
+            return
+        normalized = status if status in {"completed", "failed", "cancelled", "interrupted"} else "completed"
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """UPDATE background_run_queue
+                   SET status = %s, last_error = %s, lease_owner = '', lease_expires_at = NULL, updated_at = NOW()
+                   WHERE run_id = %s AND kind = %s""",
+                (normalized, str(error or ""), run_id, kind),
+            )
+
+    def cancel_background_run(self, run_id: str, user_id: str, kind: str) -> bool:
+        if not self._pg:
+            return False
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """UPDATE background_run_queue SET status = 'cancelled', updated_at = NOW()
+                   WHERE run_id = %s AND kind = %s AND user_id = %s AND status = 'queued'""",
+                (run_id, kind, user_id or "default_user"),
+            )
+            return cur.rowcount > 0
 
     def save_chat_history(self, role: str, content: str, user_id: str = "default_user"):
         if not self._pg:

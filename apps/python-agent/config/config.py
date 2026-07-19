@@ -218,6 +218,8 @@ class APIConfig:
         self.graph_race_timeout_ms = 30000
         self.graph_enable_racing = True
         self.run_shadow_write_enabled = False
+        self.background_runs_enabled = False
+        self.background_run_workers = 1
 
         # Sandbox
         self.sandbox_backend = "local"
@@ -546,6 +548,8 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.graph_race_timeout_ms = _env_int("AGI_GRAPH_RACE_TIMEOUT_MS", c.graph_race_timeout_ms)
     c.graph_enable_racing = _env_bool("AGI_GRAPH_ENABLE_RACING", c.graph_enable_racing)
     c.run_shadow_write_enabled = _env_bool("AGI_RUN_SHADOW_WRITE", c.run_shadow_write_enabled)
+    c.background_runs_enabled = _env_bool("AGI_BACKGROUND_RUNS_ENABLED", c.background_runs_enabled)
+    c.background_run_workers = _env_int("AGI_BACKGROUND_RUN_WORKERS", c.background_run_workers)
     c.rag_rewrite_enabled = _env_bool("AGI_RAG_REWRITE_ENABLED", c.rag_rewrite_enabled)
     c.rag_rewrite_num_queries = _env_int("AGI_RAG_REWRITE_NUM_QUERIES", c.rag_rewrite_num_queries)
     c.rag_rewrite_timeout_ms = _env_int("AGI_RAG_REWRITE_TIMEOUT_MS", c.rag_rewrite_timeout_ms)

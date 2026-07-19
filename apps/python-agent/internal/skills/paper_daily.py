@@ -59,6 +59,7 @@ class PaperDailyDigestRunner:
         output_root: str = "",
         enable_scheduler: bool = True,
         usage_recorder: Any = None,
+        run_queue: Any = None,
     ):
         root = Path(app_root).resolve() if app_root else Path(__file__).resolve().parents[2]
         self.app_root = root
@@ -66,6 +67,7 @@ class PaperDailyDigestRunner:
         self.llm = llm
         self.skillhub = skillhub
         self.usage_recorder = usage_recorder
+        self.run_queue = run_queue
         worker_count = max(2, min(8, int(os.environ.get("AGI_PAPER_GLOBAL_WORKERS") or 3)))
         self._executor = ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="paper-daily")
         self._lock = threading.RLock()
@@ -227,8 +229,21 @@ class PaperDailyDigestRunner:
                 })
             self._cancel_events[task_id] = threading.Event()
             self._persist_tasks_locked()
-        self._executor.submit(self._run_for_user, task_id, contact)
+        self._submit_task(task_id, owner, contact)
         return self._public(task)
+
+    def _submit_task(self, task_id: str, user_id: str, mailto: str) -> None:
+        if self.run_queue is not None:
+            self.run_queue.enqueue(task_id, user_id, {"mailto": mailto})
+            return
+        self._executor.submit(self._run_for_user, task_id, mailto)
+
+    def run_queued(self, job: Dict[str, Any]) -> str:
+        task_id = str(job.get("run_id") or "")
+        user_id = str(job.get("user_id") or "default_user")
+        payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+        self._run_for_user(task_id, str(payload.get("mailto") or ""))
+        return str(self.status(task_id, user_id=user_id).get("status") or "failed")
 
     def status(self, task_id: str, *, user_id: str) -> Dict[str, Any]:
         with self._lock:
@@ -1516,7 +1531,7 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
             if recover:
                 self._persist_tasks_locked()
         for task_id in recover:
-            self._executor.submit(self._run_for_user, task_id, "")
+            self._submit_task(task_id, str(self._tasks[task_id].get("user_id") or "default_user"), "")
 
     def _cleanup_expired_tasks(self, now: Optional[datetime] = None) -> int:
         current = now or datetime.now(ZoneInfo("Asia/Shanghai"))
@@ -1626,6 +1641,8 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
                 if task.get("status") in {"queued", "running", "cancel_requested"}:
                     self._cancel_events.setdefault(task_id, threading.Event()).set()
         self._executor.shutdown(wait=False, cancel_futures=True)
+        if self.run_queue is not None:
+            self.run_queue.shutdown()
 
     @staticmethod
     def _bounded_full_text(text: str, max_chars: int = 70000) -> str:
