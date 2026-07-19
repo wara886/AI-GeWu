@@ -3,6 +3,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -152,7 +153,10 @@ class LocalSandbox:
     def __init__(self, cfg: SandboxConfig):
         self.cfg = cfg
 
-    def exec(self, command: str, validation: ValidationResult, timeout_s: int, max_output: int) -> ExecResult:
+    def exec(
+        self, command: str, validation: ValidationResult, timeout_s: int, max_output: int,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> ExecResult:
         try:
             argv = shlex.split(command)
         except ValueError as e:
@@ -161,23 +165,9 @@ class LocalSandbox:
 
         started = time.monotonic()
         killed = False
-        try:
-            proc = subprocess.run(
-                argv,
-                cwd=os.getcwd(),
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-                check=False,
-            )
-            stdout = proc.stdout or ""
-            stderr = proc.stderr or ""
-            exit_code = int(proc.returncode)
-        except subprocess.TimeoutExpired as e:
-            stdout = e.stdout or ""
-            stderr = e.stderr or ""
-            exit_code = -9
-            killed = True
+        stdout, stderr, exit_code, killed = _run_cancellable_process(
+            argv, timeout_s=timeout_s, cancel_event=cancel_event, cwd=os.getcwd(),
+        )
         duration_ms = int((time.monotonic() - started) * 1000)
         stdout, stderr, truncated = _truncate_outputs(stdout, stderr, max_output)
         return ExecResult(
@@ -214,7 +204,10 @@ class DockerSandbox:
         except Exception:
             return False
 
-    def exec(self, command: str, validation: ValidationResult, timeout_s: int, max_output: int) -> ExecResult:
+    def exec(
+        self, command: str, validation: ValidationResult, timeout_s: int, max_output: int,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> ExecResult:
         if not self.available():
             return ExecResult(
                 command=command,
@@ -227,22 +220,13 @@ class DockerSandbox:
         args = build_docker_args(command, self.cfg)
         started = time.monotonic()
         killed = False
-        try:
-            proc = subprocess.run(
-                ["docker", *args],
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-                check=False,
-            )
-            stdout = proc.stdout or ""
-            stderr = proc.stderr or ""
-            exit_code = int(proc.returncode)
-        except subprocess.TimeoutExpired as e:
-            stdout = _to_text(e.stdout)
-            stderr = _to_text(e.stderr) + f"\n[超时] 执行超过 {timeout_s}s 被强制终止"
-            exit_code = -9
-            killed = True
+        stdout, stderr, exit_code, killed = _run_cancellable_process(
+            ["docker", *args], timeout_s=timeout_s, cancel_event=cancel_event,
+        )
+        if killed and cancel_event is not None and cancel_event.is_set():
+            stderr += "\n[已取消] Worker 租约失效或用户取消任务"
+        elif killed:
+            stderr += f"\n[超时] 执行超过 {timeout_s}s 被强制终止"
         duration_ms = int((time.monotonic() - started) * 1000)
         stdout, stderr, truncated = _truncate_outputs(stdout, stderr, max_output)
         return ExecResult(
@@ -264,7 +248,10 @@ class MockSandbox:
     def __init__(self, cfg: SandboxConfig):
         self.cfg = cfg
 
-    def exec(self, command: str, validation: ValidationResult, timeout_s: int, max_output: int) -> ExecResult:
+    def exec(
+        self, command: str, validation: ValidationResult, timeout_s: int, max_output: int,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> ExecResult:
         stdout = f"[mock sandbox] command accepted but not executed: {command}\n"
         stdout, stderr, truncated = _truncate_outputs(stdout, "", max_output)
         return ExecResult(
@@ -303,11 +290,20 @@ def build_docker_args(command: str, cfg: SandboxConfig) -> List[str]:
     return args
 
 
-def exec_command_sandbox(args: Dict[str, Any], cfg: Optional[Any] = None) -> ExecResult:
+def exec_command_sandbox(
+    args: Dict[str, Any],
+    cfg: Optional[Any] = None,
+    *,
+    cancel_event: Optional[threading.Event] = None,
+    max_timeout_s: int = 30,
+) -> ExecResult:
     sandbox_cfg = SandboxConfig.from_obj(cfg)
     command = str(args.get("command", "")).strip()
     confirm = _truthy(args.get("confirm"))
-    timeout_s = min(max(int(args.get("timeout_s", sandbox_cfg.timeout_s) or sandbox_cfg.timeout_s), 1), 30)
+    timeout_s = min(
+        max(int(args.get("timeout_s", sandbox_cfg.timeout_s) or sandbox_cfg.timeout_s), 1),
+        max(1, int(max_timeout_s or 30)),
+    )
     max_output = min(max(int(args.get("max_output", sandbox_cfg.max_output) or sandbox_cfg.max_output), 200), 12000)
     validation = validate_command(command, sandbox_cfg)
 
@@ -322,7 +318,46 @@ def exec_command_sandbox(args: Dict[str, Any], cfg: Optional[Any] = None) -> Exe
         backend = MockSandbox(sandbox_cfg)
     else:
         backend = LocalSandbox(sandbox_cfg)
-    return backend.exec(command, validation, timeout_s, max_output)
+    return backend.exec(command, validation, timeout_s, max_output, cancel_event=cancel_event)
+
+
+def _run_cancellable_process(
+    argv: List[str],
+    *,
+    timeout_s: int,
+    cancel_event: Optional[threading.Event],
+    cwd: Optional[str] = None,
+) -> tuple[str, str, int, bool]:
+    """Poll a process so cancellation terminates it instead of waiting for timeout."""
+    proc = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    started = time.monotonic()
+    killed = False
+    while proc.poll() is None:
+        if cancel_event is not None and cancel_event.is_set():
+            killed = True
+            proc.terminate()
+            break
+        if time.monotonic() - started >= timeout_s:
+            killed = True
+            proc.terminate()
+            break
+        time.sleep(0.05)
+    if killed:
+        try:
+            stdout, stderr = proc.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            stdout, stderr = proc.communicate()
+        return stdout or "", stderr or "", -9, True
+    stdout, stderr = proc.communicate()
+    return stdout or "", stderr or "", int(proc.returncode or 0), False
 
 
 def sandbox_status(cfg: Optional[Any] = None) -> Dict[str, Any]:

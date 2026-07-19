@@ -448,3 +448,4 @@ P0 完成后设置第一个人工停止点，确认客户端无回归再进入 P
 | 2026-07-19 | P2.1 持久化原文件 staging | `3dbcbee` | 通过 | `532 passed`、5 Vue、build、Smoke；真实上传验证同用户去重、跨用户隔离、固定 `.source`、状态映射和内部路径隐藏 | 默认关闭；仅建立可恢复源文件与元数据边界，尚未启用大文档后台入库 |
 | 2026-07-19 | P1.5 大文档不可见 staging 门禁 | `4097148` | 通过 | `532 passed`；真实 PostgreSQL 验证 staging 不进入 allowed/list/recent，publish 后一次可见，失败 staging 可清理 | 同步入库默认 `visible=TRUE`；后台 chunk 在完整发布前保持不可见 |
 | 2026-07-19 | P1.5 可恢复大文档入库 Worker | `481beee` | 通过 | `538 passed`、5 Vue、build、Smoke；真实 202 成功、运行中取消、SIGKILL 后同 task 接管；恢复任务 attempts=2，175 chunks 无重复 | 文件工作区与 Worker 均默认关闭；客户端 UI 暂不启用后台上传路径 |
+| 2026-07-19 | P1.5 多 Agent 研究报告后台化 | 本地提交见 Git 历史 | 通过 | `542 passed`；新增统一后台事件/结果契约、租约守卫的 Markdown 报告发布、用户隔离与失租约禁写 | `AGI_RESEARCH_REPORT_WORKER_ENABLED=false`；普通聊天和普通多 Agent 短答不排队 |

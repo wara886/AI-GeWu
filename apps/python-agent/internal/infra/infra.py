@@ -576,8 +576,18 @@ class Infrastructure:
                 lease_owner  TEXT NOT NULL DEFAULT '',
                 lease_expires_at TIMESTAMP,
                 last_error   TEXT NOT NULL DEFAULT '',
+                result       JSONB NOT NULL DEFAULT '{}'::jsonb,
                 created_at   TIMESTAMP DEFAULT NOW(),
                 updated_at   TIMESTAMP DEFAULT NOW()
+            )""",
+            """ALTER TABLE background_run_queue ADD COLUMN IF NOT EXISTS result JSONB NOT NULL DEFAULT '{}'::jsonb""",
+            """CREATE TABLE IF NOT EXISTS background_run_events (
+                run_id       TEXT NOT NULL REFERENCES background_run_queue(run_id) ON DELETE CASCADE,
+                seq          BIGINT NOT NULL,
+                event        TEXT NOT NULL,
+                payload      JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at   TIMESTAMP DEFAULT NOW(),
+                PRIMARY KEY (run_id, seq)
             )""",
             """CREATE TABLE IF NOT EXISTS workspace_files (
                 file_id       TEXT PRIMARY KEY,
@@ -1276,6 +1286,7 @@ class Infrastructure:
     def upsert_workspace_file(self, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if not self._pg:
             return None
+
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
@@ -1315,6 +1326,60 @@ class Infrastructure:
                 return self._workspace_file_row(row) if row else None
         except Exception as e:
             logger.warning("⚠️  工作区文件元数据写入失败: %s", e)
+            return None
+
+    def upsert_workspace_file_for_run(
+        self,
+        record: Dict[str, Any],
+        *,
+        run_id: str,
+        run_kind: str,
+        lease_owner: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Publish workspace metadata only while the caller owns the live lease."""
+        if not self._pg:
+            return None
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO workspace_files (
+                           file_id, user_id, kind, filename, content_type, sha256,
+                           size_bytes, storage_path, status, document_id, error, metadata
+                       )
+                       SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                       WHERE EXISTS (
+                           SELECT 1 FROM background_run_queue
+                           WHERE run_id = %s AND kind = %s AND status = 'running'
+                             AND lease_owner = %s AND lease_expires_at >= NOW()
+                       )
+                       ON CONFLICT (user_id, kind, sha256) DO UPDATE SET
+                         filename = EXCLUDED.filename,
+                         content_type = EXCLUDED.content_type,
+                         size_bytes = EXCLUDED.size_bytes,
+                         storage_path = EXCLUDED.storage_path,
+                         status = EXCLUDED.status,
+                         document_id = EXCLUDED.document_id,
+                         error = EXCLUDED.error,
+                         metadata = EXCLUDED.metadata,
+                         updated_at = NOW()
+                       RETURNING file_id, user_id, kind, filename, content_type,
+                                 sha256, size_bytes, storage_path, status, document_id,
+                                 error, metadata, created_at, updated_at""",
+                    (
+                        str(record.get("file_id") or ""), str(record.get("user_id") or "default_user"),
+                        str(record.get("kind") or "artifact"), str(record.get("filename") or "artifact.bin"),
+                        str(record.get("content_type") or "application/octet-stream"),
+                        str(record.get("sha256") or ""), max(0, int(record.get("size_bytes") or 0)),
+                        str(record.get("storage_path") or ""), str(record.get("status") or "available"),
+                        str(record.get("document_id") or ""), str(record.get("error") or ""),
+                        json.dumps(record.get("metadata") or {}, ensure_ascii=False),
+                        str(run_id or ""), str(run_kind or ""), str(lease_owner or ""),
+                    ),
+                )
+                row = cur.fetchone()
+                return self._workspace_file_row(row) if row else None
+        except Exception as e:
+            logger.warning("⚠️  租约守卫的工作区文件写入失败: %s", e)
             return None
 
     def update_workspace_file(
@@ -1461,13 +1526,103 @@ class Infrastructure:
                 (normalized, str(error or ""), run_id, kind, lease_owner, lease_owner),
             )
 
+    def set_background_run_result(
+        self,
+        run_id: str,
+        kind: str,
+        result: Dict[str, Any],
+        *,
+        lease_owner: str,
+    ) -> bool:
+        if not self._pg:
+            return False
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """UPDATE background_run_queue SET result = %s, updated_at = NOW()
+                   WHERE run_id = %s AND kind = %s AND status = 'running'
+                     AND lease_owner = %s AND lease_expires_at >= NOW()""",
+                (json.dumps(result or {}, ensure_ascii=False), run_id, kind, lease_owner),
+            )
+            return cur.rowcount > 0
+
+    def append_background_run_event(
+        self,
+        run_id: str,
+        kind: str,
+        event: str,
+        payload: Dict[str, Any],
+        *,
+        lease_owner: str = "",
+    ) -> bool:
+        if not self._pg:
+            return False
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """INSERT INTO background_run_events (run_id, seq, event, payload)
+                   SELECT %s,
+                          COALESCE((SELECT MAX(seq) + 1 FROM background_run_events WHERE run_id = %s), 1),
+                          %s, %s
+                   WHERE EXISTS (
+                       SELECT 1 FROM background_run_queue
+                       WHERE run_id = %s AND kind = %s
+                         AND (%s = '' OR (status = 'running' AND lease_owner = %s AND lease_expires_at >= NOW()))
+                   )""",
+                (run_id, run_id, str(event or "event"), json.dumps(payload or {}, ensure_ascii=False),
+                 run_id, kind, lease_owner, lease_owner),
+            )
+            return cur.rowcount > 0
+
+    def list_background_run_events(self, run_id: str, *, after_seq: int = 0, limit: int = 200) -> List[Dict[str, Any]]:
+        if not self._pg:
+            return []
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """SELECT seq, event, payload, created_at FROM background_run_events
+                   WHERE run_id = %s AND seq > %s ORDER BY seq LIMIT %s""",
+                (run_id, max(0, int(after_seq or 0)), max(1, min(int(limit or 200), 1000))),
+            )
+            rows = cur.fetchall()
+        return [{
+            "seq": int(row[0]), "event": str(row[1]),
+            "payload": row[2] if isinstance(row[2], dict) else json.loads(row[2] or "{}"),
+            "created_at": row[3].isoformat() if row[3] else None,
+        } for row in rows]
+
+    def list_background_runs(self, user_id: str, *, limit: int = 50) -> List[Dict[str, Any]]:
+        if not self._pg:
+            return []
+        with self._pg.cursor() as cur:
+            cur.execute(
+                """SELECT run_id, kind, user_id, payload, status, attempts, lease_owner,
+                          lease_expires_at, last_error, result, created_at, updated_at
+                   FROM background_run_queue WHERE user_id = %s
+                   ORDER BY updated_at DESC LIMIT %s""",
+                (str(user_id or "default_user"), max(1, min(int(limit or 50), 200))),
+            )
+            rows = cur.fetchall()
+        return [self._background_run_row(row) for row in rows]
+
+    @staticmethod
+    def _background_run_row(row) -> Dict[str, Any]:
+        payload = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
+        result = row[9] if isinstance(row[9], dict) else json.loads(row[9] or "{}")
+        return {
+            "run_id": str(row[0]), "kind": str(row[1]), "user_id": str(row[2]),
+            "payload": payload, "status": str(row[4]), "attempts": int(row[5] or 0),
+            "lease_owner": str(row[6] or ""),
+            "lease_expires_at": row[7].isoformat() if row[7] else None,
+            "last_error": str(row[8] or ""), "result": result,
+            "created_at": row[10].isoformat() if row[10] else None,
+            "updated_at": row[11].isoformat() if row[11] else None,
+        }
+
     def get_background_run(self, run_id: str, user_id: str, kind: str) -> Optional[Dict[str, Any]]:
         if not self._pg:
             return None
         with self._pg.cursor() as cur:
             cur.execute(
                 """SELECT run_id, kind, user_id, payload, status, attempts,
-                          lease_owner, lease_expires_at, last_error, created_at, updated_at
+                          lease_owner, lease_expires_at, last_error, result, created_at, updated_at
                    FROM background_run_queue
                    WHERE run_id = %s AND kind = %s AND user_id = %s""",
                 (str(run_id or ""), str(kind or ""), str(user_id or "default_user")),
@@ -1475,16 +1630,7 @@ class Infrastructure:
             row = cur.fetchone()
         if not row:
             return None
-        payload = row[3] if isinstance(row[3], dict) else json.loads(row[3] or "{}")
-        return {
-            "run_id": str(row[0]), "kind": str(row[1]), "user_id": str(row[2]),
-            "payload": payload, "status": str(row[4]), "attempts": int(row[5] or 0),
-            "lease_owner": str(row[6] or ""),
-            "lease_expires_at": row[7].isoformat() if row[7] else None,
-            "last_error": str(row[8] or ""),
-            "created_at": row[9].isoformat() if row[9] else None,
-            "updated_at": row[10].isoformat() if row[10] else None,
-        }
+        return self._background_run_row(row)
 
     def owns_background_run(self, run_id: str, kind: str, lease_owner: str) -> bool:
         if not self._pg or not run_id or not lease_owner:

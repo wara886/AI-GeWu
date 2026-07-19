@@ -43,6 +43,8 @@ from internal.services import (
     ReadOnlyRecoveryService,
     RecoveryCheckpointNotFound,
     RecoveryLeaseActive,
+    RESEARCH_REPORT_KIND,
+    ResearchReportService,
 )
 from internal.skills import PaperDailyDigestRunner
 from internal.tools.tools import ToolError, ToolResult
@@ -237,6 +239,10 @@ class DocumentCreateRequest(BaseModel):
 
 class DocumentIngestRequest(BaseModel):
     version_id: str = ""
+
+
+class ResearchTaskRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=12000)
 
 
 class DocumentMetadataUpdateRequest(BaseModel):
@@ -798,6 +804,21 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             agent, inf, workspace_repository, document_run_queue,
         )
         document_run_queue.start(document_ingest_service.run_queued)
+    research_run_queue = None
+    research_report_service = None
+    if bool(getattr(cfg, "research_report_worker_enabled", False)):
+        if not workspace_repository.enabled:
+            raise RuntimeError("研究报告后台化要求先启用 AGI_FILE_WORKSPACE_ENABLED")
+        research_run_queue = PostgresRunQueue(
+            inf,
+            kind=RESEARCH_REPORT_KIND,
+            worker_count=max(1, int(getattr(cfg, "research_report_workers", 1) or 1)),
+            lease_seconds=max(10, int(getattr(cfg, "research_report_lease_seconds", 60) or 60)),
+        )
+        research_report_service = ResearchReportService(
+            agent, inf, workspace_repository, research_run_queue,
+        )
+        research_run_queue.start(research_report_service.run_queued)
     skillhub = agent.skillhub
     paper_run_queue = None
     if bool(getattr(cfg, "background_runs_enabled", False)):
@@ -821,6 +842,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             paper_run_queue.shutdown()
         if document_run_queue is not None:
             document_run_queue.shutdown()
+        if research_run_queue is not None:
+            research_run_queue.shutdown()
     multimodal_service = MultimodalService(
         agent.llm,
         output_root=Path(os.environ.get("AGI_MULTIMODAL_OUTPUT_ROOT") or Path(__file__).resolve().parents[2] / "data" / "multimodal"),
@@ -1302,6 +1325,113 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if not row:
             raise HTTPException(status_code=404, detail="工作区文件不存在")
         return {"success": True, "file": _workspace_file_public(row)}
+
+    @app.get("/api/workspace/files/{file_id}/download")
+    async def workspace_file_download(
+        file_id: str,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if not workspace_repository.enabled:
+            raise HTTPException(status_code=404, detail="文件工作区未启用")
+        owner = _user_id_from_auth(authorization, "default_user")
+        row = await asyncio.to_thread(workspace_repository.get, file_id, owner_id=owner)
+        path = await asyncio.to_thread(workspace_repository.path_for, file_id, owner_id=owner)
+        if not row or path is None:
+            raise HTTPException(status_code=404, detail="工作区文件不存在")
+        return FileResponse(
+            path,
+            filename=str(row.get("filename") or "artifact"),
+            media_type=str(row.get("content_type") or "application/octet-stream").split(";", 1)[0],
+        )
+
+    def _background_public(row: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "task_id": str(row.get("run_id") or ""),
+            "kind": str(row.get("kind") or ""),
+            "status": str(row.get("status") or "queued"),
+            "attempts": int(row.get("attempts") or 0),
+            "error": str(row.get("last_error") or ""),
+            "payload": dict(row.get("payload") or {}),
+            "result": dict(row.get("result") or {}),
+            "created_at": row.get("created_at"),
+            "updated_at": row.get("updated_at"),
+        }
+
+    def _background_service_for(kind: str):
+        return {
+            DOCUMENT_INGEST_KIND: document_ingest_service,
+            RESEARCH_REPORT_KIND: research_report_service,
+        }.get(str(kind or ""))
+
+    @app.post("/api/research/tasks", status_code=202)
+    async def research_task_submit(
+        req: ResearchTaskRequest,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if research_report_service is None:
+            raise HTTPException(status_code=404, detail="多 Agent 研究报告后台任务未启用")
+        owner = _user_id_from_auth(authorization, "default_user")
+        _check_token_quota(owner)
+        return await asyncio.to_thread(research_report_service.submit, req.query, owner)
+
+    @app.get("/api/background/tasks")
+    async def background_tasks(
+        limit: int = 50,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user")
+        rows = await asyncio.to_thread(
+            inf.list_background_runs, owner, limit=max(1, min(int(limit or 50), 200)),
+        ) if hasattr(inf, "list_background_runs") else []
+        return {"success": True, "tasks": [_background_public(row) for row in rows]}
+
+    @app.get("/api/background/tasks/{task_id}")
+    async def background_task_detail(
+        task_id: str,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user")
+        rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
+        row = next((item for item in rows if str(item.get("run_id") or "") == task_id), None)
+        if not row:
+            raise HTTPException(status_code=404, detail="后台任务不存在")
+        return {"success": True, "task": _background_public(row)}
+
+    @app.get("/api/background/tasks/{task_id}/events")
+    async def background_task_events(
+        task_id: str,
+        after_seq: int = 0,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user")
+        rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
+        row = next((item for item in rows if str(item.get("run_id") or "") == task_id), None)
+        if not row:
+            raise HTTPException(status_code=404, detail="后台任务不存在")
+        events = await asyncio.to_thread(
+            inf.list_background_run_events, task_id, after_seq=max(0, int(after_seq or 0)),
+        )
+        return {
+            "success": True,
+            "events": events,
+            "last_seq": int(events[-1]["seq"]) if events else max(0, int(after_seq or 0)),
+        }
+
+    @app.post("/api/background/tasks/{task_id}/cancel")
+    async def background_task_cancel(
+        task_id: str,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user")
+        rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
+        row = next((item for item in rows if str(item.get("run_id") or "") == task_id), None)
+        if not row:
+            raise HTTPException(status_code=404, detail="后台任务不存在")
+        service = _background_service_for(str(row.get("kind") or ""))
+        if service is None:
+            raise HTTPException(status_code=409, detail="该任务类型当前未启用")
+        result = await asyncio.to_thread(service.cancel, task_id, owner)
+        return {"success": True, "task": _background_public(result)}
 
     @app.get("/api/document-ingest/tasks/{task_id}")
     async def document_ingest_status(

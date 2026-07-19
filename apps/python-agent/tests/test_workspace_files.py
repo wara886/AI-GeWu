@@ -141,3 +141,19 @@ def test_workspace_removes_new_file_when_metadata_write_fails(tmp_path):
         repo.stage(b"orphan", owner_id="alice", filename="orphan.pdf")
 
     assert not list(tmp_path.rglob("*.source"))
+
+
+def test_workspace_guarded_stage_removes_new_file_when_lease_publish_fails(tmp_path):
+    repo, infrastructure = repository(tmp_path)
+    infrastructure.upsert_workspace_file_for_run = lambda *_args, **_kwargs: None
+    row = repo.stage_for_run(
+        b"report",
+        owner_id="alice",
+        filename="report.md",
+        run_id="run-1",
+        run_kind="research_report",
+        lease_owner="lease-1",
+        kind="report",
+    )
+    assert row is None
+    assert not list(tmp_path.rglob("*.source"))

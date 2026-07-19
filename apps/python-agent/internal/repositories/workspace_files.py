@@ -44,7 +44,7 @@ class WorkspaceFileRepository(Protocol):
 
 
 class InfrastructureWorkspaceFileRepository:
-    ALLOWED_STATUSES = {"staged", "indexing", "indexed", "failed", "deleted"}
+    ALLOWED_STATUSES = {"staged", "indexing", "indexed", "available", "failed", "deleted"}
 
     def __init__(self, infrastructure: Any, *, root: Path, enabled: bool = False):
         self.infrastructure = infrastructure
@@ -109,6 +109,65 @@ class InfrastructureWorkspaceFileRepository:
             if created:
                 target.unlink(missing_ok=True)
             raise RuntimeError("文件工作区元数据写入失败")
+        return saved
+
+    def stage_for_run(
+        self,
+        content: bytes,
+        *,
+        owner_id: str,
+        filename: str,
+        run_id: str,
+        run_kind: str,
+        lease_owner: str,
+        content_type: str = "application/octet-stream",
+        kind: str = "artifact",
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Atomically expose an artifact only while its Worker owns the lease."""
+        if not self.enabled:
+            raise RuntimeError("文件工作区未启用")
+        if not isinstance(content, bytes) or not content:
+            raise ValueError("工作区文件内容不能为空")
+        safe_kind = str(kind or "artifact").strip().lower()
+        if safe_kind not in {"artifact", "report"}:
+            raise ValueError("后台任务只能发布 artifact 或 report")
+        owner = str(owner_id or "default_user")
+        safe_name = Path(str(filename or "artifact.bin").replace("\\", "/")).name or "artifact.bin"
+        digest = hashlib.sha256(content).hexdigest()
+        owner_hash = hashlib.sha256(owner.encode("utf-8")).hexdigest()[:16]
+        file_id = f"wf_{owner_hash}_{safe_kind}_{digest[:20]}"
+        owner_dir = self.root / owner_hash
+        self._ensure_owner_dir(owner_dir)
+        target = owner_dir / f"{file_id}.source"
+        if target.is_symlink():
+            raise RuntimeError("工作区目标不能是符号链接")
+        created = False
+        if not target.exists():
+            self._atomic_write(target, content)
+            created = True
+        record = {
+            "file_id": file_id,
+            "user_id": owner,
+            "kind": safe_kind,
+            "filename": safe_name,
+            "content_type": str(content_type or "application/octet-stream"),
+            "sha256": digest,
+            "size_bytes": len(content),
+            "storage_path": target.relative_to(self.root).as_posix(),
+            "status": "available",
+            "document_id": "",
+            "error": "",
+            "metadata": {"run_id": run_id, "run_kind": run_kind, **dict(metadata or {})},
+        }
+        writer = getattr(self.infrastructure, "upsert_workspace_file_for_run", None)
+        if not callable(writer):
+            if created:
+                target.unlink(missing_ok=True)
+            raise RuntimeError("工作区不支持租约守卫发布")
+        saved = writer(record, run_id=run_id, run_kind=run_kind, lease_owner=lease_owner)
+        if not isinstance(saved, dict) and created:
+            target.unlink(missing_ok=True)
         return saved
 
     def mark(
