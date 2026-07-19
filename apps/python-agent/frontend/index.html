@@ -4741,6 +4741,67 @@ async function postChat(body, signal) {
   }).then(r => r.json());
 }
 
+function waitForTaskRecovery(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    if (!signal) return;
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    }, { once: true });
+  });
+}
+
+async function recoverStreamTask(taskId, handleEvent, signal) {
+  let lastSeq = 0;
+  let delayMs = 400;
+  const deadline = Date.now() + 220000;
+  handleEvent('stage', { stage: 'received', message: '连接中断，正在恢复原任务…' });
+  while (Date.now() < deadline) {
+    const eventResponse = await fetch(
+      apiUrl(`/api/tasks/${encodeURIComponent(taskId)}/events?after_seq=${lastSeq}&limit=200`),
+      { headers: authHeaders({ Accept: 'application/json' }), signal }
+    );
+    if (eventResponse.ok) {
+      const payload = await eventResponse.json().catch(() => ({}));
+      for (const item of payload.events || []) {
+        const seq = Number(item.seq || 0);
+        if (seq <= lastSeq) continue;
+        lastSeq = seq;
+        const data = item.data || {};
+        if (item.event === 'step') {
+          handleEvent('stage', { stage: 'tool', message: data.name || '正在恢复执行步骤' });
+        } else if (item.event === 'phase') {
+          handleEvent('stage', { stage: data.phase || 'compose', message: '任务仍在继续执行…' });
+        } else if (item.event === 'complete') {
+          handleEvent('stage', { stage: 'answer', message: '任务已完成，正在恢复结果…' });
+        }
+      }
+    }
+
+    const resultResponse = await fetch(
+      apiUrl(`/api/tasks/${encodeURIComponent(taskId)}/result`),
+      { headers: authHeaders({ Accept: 'application/json' }), signal }
+    );
+    if (resultResponse.ok) return await resultResponse.json();
+    if (resultResponse.status === 404) {
+      const error = new Error('任务恢复不可用，请检查运行记录持久化配置');
+      error.taskId = taskId;
+      throw error;
+    }
+    if (resultResponse.status !== 202) {
+      const error = new Error(`任务恢复失败: HTTP ${resultResponse.status}`);
+      error.taskId = taskId;
+      throw error;
+    }
+    await waitForTaskRecovery(delayMs, signal);
+    delayMs = Math.min(2000, Math.round(delayMs * 1.5));
+  }
+  const error = new Error('任务仍在执行，可稍后从任务快照继续查看');
+  error.taskId = taskId;
+  throw error;
+}
+
 async function streamChat(body, typingRow, signal) {
   const res = await fetch(apiUrl('/api/chat/stream'), {
     method: 'POST',
@@ -4846,7 +4907,7 @@ async function streamChat(body, typingRow, signal) {
       buffer = parseSSE(buffer, handleEvent);
     }
   } catch (error) {
-    if (taskId && error?.name !== 'AbortError') error.taskId = taskId;
+    if (taskId && error?.name !== 'AbortError') return await recoverStreamTask(taskId, handleEvent, signal);
     throw error;
   }
   if (buffer.trim()) parseSSE(buffer + '\n\n', handleEvent);

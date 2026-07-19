@@ -943,16 +943,18 @@ class Infrastructure:
             return None
         try:
             with self._pg.cursor() as cur:
-                cur.execute("SELECT snapshot FROM agent_runs WHERE run_id = %s AND user_id = %s", (run_id, owner_id or "default_user"))
+                cur.execute("SELECT status, snapshot FROM agent_runs WHERE run_id = %s AND user_id = %s", (run_id, owner_id or "default_user"))
                 row = cur.fetchone()
         except Exception as e:
             logger.warning("⚠️  Agent run 结果读取失败: %s", e)
             return None
         if not row:
             return None
-        snapshot = row[0] if isinstance(row[0], dict) else json.loads(row[0] or "{}")
+        snapshot = row[1] if isinstance(row[1], dict) else json.loads(row[1] or "{}")
         result = snapshot.get("response") if isinstance(snapshot, dict) else None
-        return result if isinstance(result, dict) else None
+        if isinstance(result, dict):
+            return result
+        return {"_pending": True, "status": str(row[0] or "running")}
 
     def enqueue_background_run(self, run_id: str, kind: str, user_id: str, payload: Dict[str, Any]) -> None:
         if not self._pg:

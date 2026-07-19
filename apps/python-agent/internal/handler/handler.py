@@ -1928,6 +1928,11 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         result = await asyncio.to_thread(agent.run_repository.get_result, task_id, owner)
         if not result:
             raise HTTPException(status_code=404, detail="任务结果暂不可恢复")
+        if result.get("_pending"):
+            return JSONResponse(
+                status_code=202,
+                content={"success": True, "task_id": task_id, "status": result.get("status") or "running"},
+            )
         return {**result, "success": bool(result.get("success", True))}
 
     @app.post("/api/snapshots/{task_id}/resume")

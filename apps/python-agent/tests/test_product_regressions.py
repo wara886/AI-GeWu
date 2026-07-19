@@ -689,6 +689,10 @@ Always reproduce the issue and gather evidence before changing code.
         send_block = html.split("async function sendChatMessage", 1)[1].split("async function sendMultimodalAttachment", 1)[0]
         self.assertIn("if (streamErr && streamErr.taskId) throw streamErr", send_block)
         self.assertNotIn("data = await postChat(body", send_block)
+        self.assertIn("async function recoverStreamTask", html)
+        self.assertIn("events?after_seq=${lastSeq}", html)
+        self.assertIn("/result`)", html)
+        self.assertIn("return await recoverStreamTask(taskId, handleEvent, signal)", html)
 
 
 if __name__ == "__main__":
