@@ -54,9 +54,11 @@ class PostgresRunQueue:
             run_id = str(job.get("run_id") or "")
             lease_owner = str(job.get("lease_owner") or "")
             heartbeat_stop = threading.Event()
+            lease_lost = threading.Event()
+            job["lease_lost_event"] = lease_lost
             heartbeat = threading.Thread(
                 target=self._heartbeat_loop,
-                args=(run_id, lease_owner, heartbeat_stop),
+                args=(run_id, lease_owner, heartbeat_stop, lease_lost),
                 name=f"run-heartbeat-{self.kind}",
                 daemon=True,
             )
@@ -81,7 +83,13 @@ class PostgresRunQueue:
                 heartbeat_stop.set()
                 heartbeat.join(timeout=max(0.2, self.heartbeat_interval_seconds * 2))
 
-    def _heartbeat_loop(self, run_id: str, lease_owner: str, stop: threading.Event) -> None:
+    def _heartbeat_loop(
+        self,
+        run_id: str,
+        lease_owner: str,
+        stop: threading.Event,
+        lease_lost: threading.Event,
+    ) -> None:
         while not stop.wait(self.heartbeat_interval_seconds):
             try:
                 renewed = self.infrastructure.heartbeat_background_run(
@@ -91,10 +99,10 @@ class PostgresRunQueue:
                     self.lease_seconds,
                 )
                 if not renewed:
+                    lease_lost.set()
                     return
             except Exception:
-                # The lease will expire and another worker may safely reclaim
-                # the task. Do not let a heartbeat failure kill the worker.
+                lease_lost.set()
                 return
 
     def shutdown(self) -> None:

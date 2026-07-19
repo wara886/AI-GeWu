@@ -242,6 +242,14 @@ class PaperDailyDigestRunner:
         task_id = str(job.get("run_id") or "")
         user_id = str(job.get("user_id") or "default_user")
         payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+        lease_lost = job.get("lease_lost_event")
+        if all(callable(getattr(lease_lost, name, None)) for name in ("is_set", "set", "wait")):
+            with self._lock:
+                current = self._cancel_events.setdefault(task_id, threading.Event())
+                task = self._tasks.get(task_id) or {}
+                if current.is_set() and task.get("status") == "cancel_requested":
+                    lease_lost.set()
+                self._cancel_events[task_id] = lease_lost
         self._run_for_user(task_id, str(payload.get("mailto") or ""))
         return str(self.status(task_id, user_id=user_id).get("status") or "failed")
 

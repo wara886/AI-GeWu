@@ -116,3 +116,87 @@ def test_stale_worker_cannot_finish_a_reclaimed_job():
     queue.shutdown()
 
     assert seen["lease_owner"] == "worker-a"
+
+
+def test_queue_propagates_lease_loss_to_the_running_handler():
+    storage = FakeQueueStorage()
+    storage.jobs.append({
+        "run_id": "run-lease-lost",
+        "kind": "paper_daily",
+        "user_id": "alice",
+        "payload": {},
+        "lease_owner": "worker-a",
+    })
+    storage.heartbeat_background_run = lambda *_args: False
+    queue = PostgresRunQueue(
+        storage,
+        kind="paper_daily",
+        lease_seconds=10,
+        heartbeat_interval_seconds=0.02,
+    )
+    stopped = threading.Event()
+
+    def handler(job):
+        assert job["lease_lost_event"].wait(1)
+        stopped.set()
+        return "interrupted"
+
+    queue.start(handler)
+    assert stopped.wait(2)
+    queue.shutdown()
+
+    assert storage.finished == [("run-lease-lost", "paper_daily", "interrupted", "")]
+
+
+def test_paper_runner_preserves_cancel_requested_before_queue_claim():
+    runner = object.__new__(PaperDailyDigestRunner)
+    runner._lock = threading.RLock()
+    already_cancelled = threading.Event()
+    already_cancelled.set()
+    runner._cancel_events = {"run-cancelled": already_cancelled}
+    runner._tasks = {"run-cancelled": {"status": "cancel_requested"}}
+    observed = {}
+    runner._run_for_user = lambda task_id, _mailto: observed.update(
+        task_id=task_id,
+        cancelled=runner._cancel_events[task_id].is_set(),
+    )
+    runner.status = lambda task_id, *, user_id: {"task_id": task_id, "user_id": user_id, "status": "cancelled"}
+    lease_lost = threading.Event()
+
+    status = runner.run_queued({
+        "run_id": "run-cancelled",
+        "user_id": "alice",
+        "payload": {},
+        "lease_lost_event": lease_lost,
+    })
+
+    assert status == "cancelled"
+    assert observed == {"task_id": "run-cancelled", "cancelled": True}
+    assert lease_lost.is_set()
+
+
+def test_paper_runner_does_not_inherit_a_stale_worker_lease_event():
+    runner = object.__new__(PaperDailyDigestRunner)
+    runner._lock = threading.RLock()
+    stale_lease = threading.Event()
+    stale_lease.set()
+    runner._cancel_events = {"run-reclaimed": stale_lease}
+    runner._tasks = {"run-reclaimed": {"status": "running"}}
+    observed = {}
+    runner._run_for_user = lambda task_id, _mailto: observed.update(
+        task_id=task_id,
+        cancelled=runner._cancel_events[task_id].is_set(),
+    )
+    runner.status = lambda task_id, *, user_id: {"task_id": task_id, "user_id": user_id, "status": "completed"}
+    new_lease = threading.Event()
+
+    status = runner.run_queued({
+        "run_id": "run-reclaimed",
+        "user_id": "alice",
+        "payload": {},
+        "lease_lost_event": new_lease,
+    })
+
+    assert status == "completed"
+    assert observed == {"task_id": "run-reclaimed", "cancelled": False}
+    assert not new_lease.is_set()
