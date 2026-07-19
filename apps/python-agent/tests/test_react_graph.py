@@ -154,6 +154,23 @@ class ToolGraphExecutionTests(unittest.TestCase):
         self.assertIn("两个工具结果已经综合完成", answer)
         self.assertEqual(len([step for step in steps if step.type == "Action"]), 2)
 
+    def test_serial_react_does_not_start_tool_after_cancelled_thought(self):
+        calls = []
+        tool = Tool("lookup", "查询", [], lambda _args: calls.append("lookup") or "ok")
+        agent = make_agent([], [tool])
+
+        class CancelAfterThought:
+            def chat(self, _messages, system_prompt=""):
+                agent._current_cancel_event().set()
+                return "Action: lookup()"
+
+        agent.llm = CancelAfterThought()
+        answer, _steps, task = agent._run_react_serial("查询", {"lookup": tool}, "", [])
+
+        self.assertEqual(answer, "[已取消]")
+        self.assertEqual(task["status"], "cancelled")
+        self.assertEqual(calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

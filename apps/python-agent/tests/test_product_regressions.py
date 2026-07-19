@@ -695,6 +695,16 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertIn("return await recoverStreamTask(taskId, handleEvent, signal)", html)
         self.assertIn("if (!finalData && taskId) return await recoverStreamTask(taskId, handleEvent, signal);", html)
 
+    def test_stop_button_cancels_the_active_stream_task(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        stop_block = html.split("function stopChat()", 1)[1].split("async function send()", 1)[0]
+        self.assertIn("const taskId = activeChatTaskId", stop_block)
+        self.assertIn("cancelParams.set('task_id', taskId)", stop_block)
+        self.assertLess(stop_block.index("fetch(cancelUrl"), stop_block.index("chatAbortCtrl.abort()"))
+        self.assertIn("X-Task-ID", html)
+
 
 if __name__ == "__main__":
     unittest.main()

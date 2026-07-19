@@ -72,6 +72,19 @@ def test_runtime_event_sink_receives_monotonic_sequence_numbers():
     assert received == [(1, "start"), (2, "phase"), (3, "complete")]
 
 
+def test_runtime_cancel_is_terminal_and_idempotent():
+    received = []
+    runtime = RuntimeState(task_id="run-cancel", query="q", event_sink=lambda seq, event: received.append((seq, event["event"])))
+    runtime.start("react")
+
+    runtime.cancel()
+    runtime.cancel()
+
+    assert runtime.snapshot()["status"] == "cancelled"
+    assert runtime.snapshot()["phase"] == "cancelled"
+    assert received == [(1, "start"), (2, "cancel")]
+
+
 def test_run_repository_reads_owner_scoped_final_result():
     repository = InfrastructureRunRepository(FakeInfrastructure(), enabled=True)
 

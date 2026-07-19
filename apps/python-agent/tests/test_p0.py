@@ -2739,7 +2739,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("onclick=\"handleSendBtn()\"", html)
         self.assertIn("function stopChat()", html)
         self.assertIn("chatAbortCtrl.abort()", html)
-        self.assertIn("/api/chat/cancel?user_id=", html)
+        self.assertIn("cancelParams.set('task_id', taskId)", html)
+        self.assertIn("/api/chat/cancel?${cancelParams.toString()}", html)
         self.assertIn("headers: authHeaders()", html)
         self.assertIn("send-icon-stop", html)
         self.assertIn("停止生成", html)
@@ -3648,6 +3649,7 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertIn('@app.post("/api/chat/cancel")', source)
         self.assertIn("agent.cancel(task_id, scoped_user_id)", source)
+        self.assertIn('"status": "cancel_requested" if cancelled_count else "idle"', source)
         self.assertIn("已发送取消信号", source)
 
     def test_cancel_is_scoped_to_current_user(self):
@@ -3678,6 +3680,20 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(cancelled, 0)
         self.assertFalse(event.is_set())
         self.assertFalse(agent._cancel_event.is_set())
+
+    def test_cancel_targets_one_task_and_is_idempotent(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        first = threading.Event()
+        second = threading.Event()
+        agent._cancel_lock = threading.RLock()
+        agent._cancel_event = threading.Event()
+        agent._active_cancel_events = {"task-a": first, "task-b": second}
+        agent._active_task_users = {"task-a": "user-a", "task-b": "user-a"}
+
+        self.assertEqual(agent.cancel(task_id="task-a", user_id="user-a"), 1)
+        self.assertEqual(agent.cancel(task_id="task-a", user_id="user-a"), 0)
+        self.assertTrue(first.is_set())
+        self.assertFalse(second.is_set())
 
     def test_cancel_without_active_task_does_not_poison_future_requests(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)

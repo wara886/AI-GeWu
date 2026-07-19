@@ -435,16 +435,16 @@ class UnifiedAgent:
             if task_id:
                 event = active.get(task_id)
                 owner = task_users.get(task_id, "")
-                if event and (not target_user or not owner or owner == target_user):
+                if event and not event.is_set() and (not target_user or not owner or owner == target_user):
                     events.append(event)
             elif target_user:
                 events.extend(
                     event
                     for active_task_id, event in active.items()
-                    if task_users.get(active_task_id) == target_user
+                    if task_users.get(active_task_id) == target_user and not event.is_set()
                 )
             else:
-                events.extend(active.values())
+                events.extend(event for event in active.values() if not event.is_set())
         for event in events:
             event.set()
         if not task_id and not target_user and events:
@@ -517,6 +517,7 @@ class UnifiedAgent:
         if completed_default_resume or self._is_status_only_resume(public_instruction):
             state_label = {
                 "completed": "已完成",
+                "cancelled": "已取消",
                 "interrupted": "已中断",
                 "failed": "执行失败",
                 "running": "仍在运行",
@@ -627,8 +628,9 @@ class UnifiedAgent:
 
         if self._is_cancelled():
             resp.interrupted = True
-            resp.answer = "[已中断] 请求在开始前被取消"
-            runtime.interrupt()
+            resp.success = False
+            resp.answer = "[已取消] 请求在开始前被取消"
+            runtime.cancel()
             resp.task = runtime.snapshot()
             self._save_runtime_snapshot(runtime, resp)
             return resp
@@ -805,12 +807,13 @@ class UnifiedAgent:
 
         if self._is_cancelled():
             resp.interrupted = True
-            resp.answer = "[已中断]" if not resp.answer.startswith("[已中断]") else resp.answer
-            runtime.interrupt()
+            resp.success = False
+            resp.answer = "[已取消]" if not resp.answer.startswith("[已取消]") else resp.answer
+            runtime.cancel()
         elif resp.tool_call and not bool(resp.tool_call.get("success", False)):
             resp.success = False
             runtime.fail(str(resp.tool_call.get("error") or "工具调用失败"))
-        elif runtime.status.value not in {"failed", "interrupted"}:
+        elif runtime.status.value not in {"failed", "interrupted", "cancelled"}:
             runtime.complete()
 
         self.stm.add("assistant", resp.answer)
@@ -2684,7 +2687,7 @@ class UnifiedAgent:
                     break
                 chunks.append(chunk)
                 callback(chunk)
-            return self._compact_chat_answer("".join(chunks) or "[已中断]", hist_msgs)
+            return self._compact_chat_answer("".join(chunks) or "[已取消]", hist_msgs)
         return self._compact_chat_answer(self.llm.chat(hist_msgs, system_prompt=system_prompt), hist_msgs)
 
     def _active_skill_prompt(self, query: str) -> str:
@@ -3299,6 +3302,17 @@ class UnifiedAgent:
             tool_name = next(iter(tools_map))
         if not tool_name:
             return "没有匹配到可执行工具。", None
+        if self._is_cancelled():
+            return "[已取消]", {
+                "tool_name": tool_name,
+                "params": {},
+                "tool_result": "",
+                "success": False,
+                "error": "任务已取消",
+                "error_code": "cancelled",
+                "retryable": False,
+                "metadata": {},
+            }
         return self._execute_tool(tool_name, query)
 
     def _parse_tool_params(self, tool_name: str, user_input: str) -> Dict[str, str]:
@@ -3643,9 +3657,14 @@ class UnifiedAgent:
                 upstream[name] = node.result
                 steps.append(ReActStep(type=StepType.OBSERVATION, content=node.result, tool=name))
             elif node.status == NodeStatus.CANCELLED:
-                steps.append(ReActStep(type=StepType.OBSERVATION, content="[已中断]", tool=name))
+                steps.append(ReActStep(type=StepType.OBSERVATION, content="[已取消]", tool=name))
             else:
                 steps.append(ReActStep(type=StepType.OBSERVATION, content=f"失败: {node.error}", tool=name))
+
+        if execution.interrupted or self._is_cancelled():
+            if runtime:
+                runtime.cancel()
+            return "[已取消]", steps
 
         if runtime:
             runtime.set_phase(RuntimePhase.GENERATING)
@@ -3819,17 +3838,17 @@ class UnifiedAgent:
             elif node.status == NodeStatus.SKIPPED:
                 observation = "[竞速跳过] 同组已有更快的成功结果"
             elif node.status == NodeStatus.CANCELLED:
-                observation = "[已中断]"
+                observation = "[已取消]"
             else:
                 observation = f"失败: {node.error or '未知错误'}"
             steps.append(ReActStep(type=StepType.OBSERVATION, content=observation, tool=node.executor))
 
         if execution.interrupted or self._is_cancelled():
-            task["status"] = "interrupted"
+            task["status"] = "cancelled"
             task["steps"] = self._serialize_react_steps(steps)
             if runtime:
-                runtime.interrupt()
-            return "[已中断]", steps, task
+                runtime.cancel()
+            return "[已取消]", steps, task
 
         if runtime:
             runtime.set_phase(RuntimePhase.GENERATING)
@@ -3848,12 +3867,17 @@ class UnifiedAgent:
         task = {"task_id": task_id, "query": query, "status": "running", "steps": []}
         for _ in range(self.max_iterations):
             if self._is_cancelled():
-                task["status"] = "interrupted"
+                task["status"] = "cancelled"
                 if runtime:
-                    runtime.interrupt()
-                return "[已中断]", steps, task
+                    runtime.cancel()
+                return "[已取消]", steps, task
             thought = self._generate_thought(query, steps, mem_prefix, tools_map)
             steps.append(ReActStep(type=StepType.THOUGHT, content=thought))
+            if self._is_cancelled():
+                task["status"] = "cancelled"
+                if runtime:
+                    runtime.cancel()
+                return "[已取消]", steps, task
             if self._is_complete(thought):
                 if runtime:
                     runtime.set_phase(RuntimePhase.GENERATING)
@@ -3868,6 +3892,11 @@ class UnifiedAgent:
             if tool_name not in tools_map:
                 steps.append(ReActStep(type=StepType.OBSERVATION, content=f"工具 {tool_name} 不可用"))
                 break
+            if self._is_cancelled():
+                task["status"] = "cancelled"
+                if runtime:
+                    runtime.cancel()
+                return "[已取消]", steps, task
             # 工具调用带重试
             result = self._call_tool_with_retry(tool_name, params)
             if runtime:
@@ -3886,6 +3915,11 @@ class UnifiedAgent:
             self._save_snapshot(task["task_id"], steps)
         else:
             # 达到最大迭代后强制总结
+            if self._is_cancelled():
+                task["status"] = "cancelled"
+                if runtime:
+                    runtime.cancel()
+                return "[已取消]", steps, task
             if runtime:
                 runtime.set_phase(RuntimePhase.GENERATING)
             final_answer = self._generate_final_answer(query, steps, mem_prefix)
@@ -4069,10 +4103,14 @@ class UnifiedAgent:
     def _call_tool_with_retry(self, tool_name: str, params: Dict[str, str]):
         last = None
         for attempt in range(max(1, self.max_retries)):
+            if self._is_cancelled() and last is not None:
+                return last
             structured = self.tool_executor.call_structured(tool_name, params)
             last = structured.to_call_result()
             self._record_tool_trace(tool_name, last)
             if last.success:
+                return last
+            if self._is_cancelled():
                 return last
             if not last.retryable:
                 return last

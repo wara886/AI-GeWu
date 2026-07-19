@@ -782,6 +782,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Task-ID"],
     )
 
     rate_lock = threading.RLock()
@@ -965,6 +966,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             return {
                 "ok": True,
                 "success": True,
+                "task_id": task_id,
+                "status": "cancel_requested" if cancelled_count else "idle",
                 "cancelled_count": cancelled_count,
                 "message": "已发送取消信号" if cancelled_count else "当前没有正在执行的任务",
             }
@@ -1078,6 +1081,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
+                "X-Task-ID": stream_task_id,
             },
         )
 

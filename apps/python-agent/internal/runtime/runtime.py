@@ -11,6 +11,7 @@ class RuntimeStatus(str, Enum):
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
     INTERRUPTED = "interrupted"
 
 
@@ -21,6 +22,7 @@ class RuntimePhase(str, Enum):
     DONE = "done"
     INTERRUPTED = "interrupted"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 @dataclass
@@ -75,6 +77,15 @@ class RuntimeState:
         self.interrupted_at = self.current_step
         self.completed_at = time.time()
         self._touch("interrupt", step=self.current_step)
+
+    def cancel(self):
+        if self.status == RuntimeStatus.CANCELLED:
+            return
+        self.status = RuntimeStatus.CANCELLED
+        self.phase = RuntimePhase.CANCELLED
+        self.interrupted_at = self.current_step
+        self.completed_at = time.time()
+        self._touch("cancel", step=self.current_step)
 
     def record_event(self, event: str, **payload: Any):
         self._touch(event, **payload)
