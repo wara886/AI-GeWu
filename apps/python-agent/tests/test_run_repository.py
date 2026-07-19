@@ -21,6 +21,9 @@ class FakeInfrastructure:
     def list_run_events(self, run_id, owner_id, after_seq=0, limit=200):
         return [{"seq": after_seq + 1, "event": "step", "data": {"event": "step"}}]
 
+    def get_run_result(self, run_id, owner_id):
+        return {"task_id": run_id, "owner_id": owner_id, "answer": "restored"}
+
 
 def test_run_repository_is_disabled_by_default():
     infrastructure = FakeInfrastructure()
@@ -67,6 +70,14 @@ def test_runtime_event_sink_receives_monotonic_sequence_numbers():
     runtime.complete()
 
     assert received == [(1, "start"), (2, "phase"), (3, "complete")]
+
+
+def test_run_repository_reads_owner_scoped_final_result():
+    repository = InfrastructureRunRepository(FakeInfrastructure(), enabled=True)
+
+    result = repository.get_result("run-result", "alice")
+
+    assert result == {"task_id": "run-result", "owner_id": "alice", "answer": "restored"}
 
 
 def test_runtime_snapshot_writes_legacy_repository_before_shadow_repository():

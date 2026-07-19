@@ -682,6 +682,14 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertIn("componentCostConfigured", html)
         self.assertIn("费用未配置", html)
 
+    def test_stream_failure_with_task_id_never_reposts_original_request(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        send_block = html.split("async function sendChatMessage", 1)[1].split("async function sendMultimodalAttachment", 1)[0]
+        self.assertIn("if (streamErr && streamErr.taskId) throw streamErr", send_block)
+        self.assertNotIn("data = await postChat(body", send_block)
+
 
 if __name__ == "__main__":
     unittest.main()

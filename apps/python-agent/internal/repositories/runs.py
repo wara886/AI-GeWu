@@ -52,6 +52,10 @@ class InfrastructureRunRepository:
             return []
         return reader(run_id, owner_id, after_seq=after_seq, limit=limit)
 
+    def get_result(self, run_id: str, owner_id: str):
+        reader = getattr(self.infrastructure, "get_run_result", None)
+        return reader(run_id, owner_id) if callable(reader) else None
+
 
 def run_snapshot_payload(snapshot: Dict[str, Any]) -> str:
     return json.dumps(snapshot, ensure_ascii=False)

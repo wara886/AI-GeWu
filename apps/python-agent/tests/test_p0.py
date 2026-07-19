@@ -1671,12 +1671,13 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("请通过 http://127.0.0.1:8080 打开应用", html)
         self.assertIn("document.getElementById('uploadZone').classList.add('disabled')", html)
 
-    def test_frontend_prefers_stream_chat_with_post_fallback(self):
+    def test_frontend_does_not_repost_after_stream_failure_with_task_id(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
         self.assertIn("async function streamChat", html)
         self.assertIn("fetch(apiUrl('/api/chat/stream')", html)
-        self.assertIn("data = await postChat(body, chatAbortCtrl.signal)", html)
+        self.assertIn("if (streamErr && streamErr.taskId) throw streamErr", html)
+        self.assertNotIn("data = await postChat(body, chatAbortCtrl.signal)", html)
         self.assertIn("parseSSE", html)
         self.assertIn("streaming-answer", html)
         self.assertIn("event === 'sources'", html)

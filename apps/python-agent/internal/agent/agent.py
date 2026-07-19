@@ -4197,6 +4197,7 @@ class UnifiedAgent:
                 snapshot["tool_call"] = resp.tool_call
             if resp.task and isinstance(resp.task, dict) and "steps" in resp.task:
                 snapshot["steps"] = resp.task["steps"]
+            snapshot["response"] = self._runtime_response_payload(resp)
         repository = getattr(self, "snapshot_repository", None)
         if repository is not None and callable(getattr(repository, "save", None)):
             repository.save(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
@@ -4206,6 +4207,21 @@ class UnifiedAgent:
             self.run_repository.shadow_write(snapshot, self.user_id)
         except Exception as exc:
             logger.warning("运行记录影子写入被忽略: %s", exc)
+
+    @staticmethod
+    def _runtime_response_payload(resp: Response) -> Dict[str, Any]:
+        return {
+            "query": resp.query, "answer": resp.answer, "mode": resp.mode,
+            "steps": [{"type": s.type, "content": s.content, "tool": s.tool, "params": s.params} for s in resp.steps],
+            "tool_call": resp.tool_call, "search_results": resp.search_results,
+            "rag_diagnostics": resp.rag_diagnostics, "task": resp.task,
+            "extracted_info": resp.extracted_info, "short_term_count": resp.short_term_count,
+            "long_term_count": resp.long_term_count, "preferences": resp.preferences,
+            "conversation_summary": resp.conversation_summary,
+            "conversation_compressed": resp.conversation_compressed,
+            "intent_result": resp.intent_result, "skill_traces": resp.skill_traces,
+            "usage": resp.usage, "interrupted": resp.interrupted, "success": resp.success,
+        }
 
     # ── 异步记忆维护 ────────────────────────────────────────────────────────
 

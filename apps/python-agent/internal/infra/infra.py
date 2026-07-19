@@ -938,6 +938,22 @@ class Infrastructure:
                            "created_at": created_at.isoformat() if created_at else None})
         return result
 
+    def get_run_result(self, run_id: str, owner_id: str) -> Optional[Dict[str, Any]]:
+        if not self._pg:
+            return None
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute("SELECT snapshot FROM agent_runs WHERE run_id = %s AND user_id = %s", (run_id, owner_id or "default_user"))
+                row = cur.fetchone()
+        except Exception as e:
+            logger.warning("⚠️  Agent run 结果读取失败: %s", e)
+            return None
+        if not row:
+            return None
+        snapshot = row[0] if isinstance(row[0], dict) else json.loads(row[0] or "{}")
+        result = snapshot.get("response") if isinstance(snapshot, dict) else None
+        return result if isinstance(result, dict) else None
+
     def enqueue_background_run(self, run_id: str, kind: str, user_id: str, payload: Dict[str, Any]) -> None:
         if not self._pg:
             raise RuntimeError("PostgreSQL 未连接，无法入队")

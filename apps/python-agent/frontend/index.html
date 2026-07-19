@@ -4760,6 +4760,7 @@ async function streamChat(body, typingRow, signal) {
   let streamedDiagnostics = {};
   let renderedEventSignature = '';
   let renderedSourcesHtml = '';
+  let taskId = '';
   const stageEl = typingRow.querySelector('.typing-stage');
   const dotsEl = typingRow.querySelector('.typing');
 
@@ -4796,7 +4797,9 @@ async function streamChat(body, typingRow, signal) {
   };
 
   const handleEvent = (event, payload) => {
-    if (event === 'stage' || event === 'heartbeat') {
+    if (event === 'start') {
+      taskId = String(payload?.task_id || '');
+    } else if (event === 'stage' || event === 'heartbeat') {
       if (stageEl && payload.message) {
         pushStreamEvent(event, payload.message, payload);
         if (stageEl.classList.contains('streaming-answer') && (streamedSources || streamedAnswer || streamedEvents.length)) {
@@ -4835,11 +4838,16 @@ async function streamChat(body, typingRow, signal) {
     }
   };
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    buffer = parseSSE(buffer, handleEvent);
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      buffer = parseSSE(buffer, handleEvent);
+    }
+  } catch (error) {
+    if (taskId && error?.name !== 'AbortError') error.taskId = taskId;
+    throw error;
   }
   if (buffer.trim()) parseSSE(buffer + '\n\n', handleEvent);
   if (!finalData) throw new Error('stream ended without final payload');
@@ -5017,8 +5025,9 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
         pushMessage('ai', stopped);
         return;
       }
-      console.warn('stream fallback', streamErr);
-      data = await postChat(body, chatAbortCtrl.signal);
+      if (streamErr && streamErr.taskId) throw streamErr;
+      console.warn('stream failed without stable task id', streamErr);
+      throw streamErr;
     }
 
     typingRow.remove();

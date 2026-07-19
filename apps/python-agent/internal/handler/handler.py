@@ -1922,6 +1922,14 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "last_seq": int(events[-1]["seq"]) if events else bounded_after,
         }
 
+    @app.get("/api/tasks/{task_id}/result")
+    async def task_result(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, user_id)
+        result = await asyncio.to_thread(agent.run_repository.get_result, task_id, owner)
+        if not result:
+            raise HTTPException(status_code=404, detail="任务结果暂不可恢复")
+        return {**result, "success": bool(result.get("success", True))}
+
     @app.post("/api/snapshots/{task_id}/resume")
     async def snapshot_resume(task_id: str, req: ResumeRequest, authorization: Optional[str] = Header(default=None)):
         snapshot = snapshot_repository.get(task_id)
