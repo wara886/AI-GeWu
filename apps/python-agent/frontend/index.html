@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI-Saber 助手</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260718-paper-retry">
+<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260722-s1-auth3">
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1463,6 +1463,20 @@ body {
   font-size: 12px;
   line-height: 1.5;
 }
+.paper-task-diagnostics {
+  margin-top: 7px;
+  color: var(--text3);
+  font-size: 11px;
+  line-height: 1.55;
+}
+.paper-task-diagnostics summary {
+  cursor: pointer;
+  color: var(--primary);
+  font-weight: 700;
+}
+.paper-task-diagnostics div {
+  overflow-wrap: anywhere;
+}
 .paper-task-progress {
   height: 6px;
   margin-top: 9px;
@@ -2196,9 +2210,9 @@ body {
           <button class="auth-btn" onclick="registerUser()">注册</button>
           <button class="auth-btn" onclick="logoutUser()">退出</button>
         </div>
-        <div class="auth-status" id="authStatus">免登录：default_user</div>
+        <div class="auth-status" id="authStatus">免登录：独立临时会话</div>
         <div class="account-label">当前身份</div>
-        <input class="user-input" id="userIdInput" value="default_user" maxlength="64" readonly aria-readonly="true">
+        <input class="user-input" id="userIdInput" value="anonymous" maxlength="64" readonly aria-readonly="true">
       </div>
     </div>
   </div>
@@ -2261,7 +2275,20 @@ let readonlyRecoveryOn = false;
 let readonlyRecoveryDelayMs = 30000;
 let selectedTools = [];   // names of checked tools
 let availableTools = [];  // [{name, desc}]
-const ANONYMOUS_USER_ID = 'default_user';
+const ANONYMOUS_SESSION_KEY = 'agi_anonymous_session';
+
+function getAnonymousSessionId() {
+  let value = sessionStorage.getItem(ANONYMOUS_SESSION_KEY) || '';
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(value)) {
+    value = window.crypto?.randomUUID?.().replace(/-/g, '')
+      || `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+    sessionStorage.setItem(ANONYMOUS_SESSION_KEY, value);
+  }
+  return value;
+}
+
+const anonymousSessionId = getAnonymousSessionId();
+const ANONYMOUS_USER_ID = `anon_${anonymousSessionId}`.slice(0, 64);
 let authToken = localStorage.getItem('agi_auth_token') || '';
 let authUsername = localStorage.getItem('agi_auth_username') || '';
 let currentUserId = authToken ? (localStorage.getItem('agi_user_id') || ANONYMOUS_USER_ID) : ANONYMOUS_USER_ID;
@@ -2270,16 +2297,13 @@ function sessionStorageKey(userId = currentUserId) {
   return `ai_sessions:${normalizeUserId(userId)}`;
 }
 
+function sessionStoreForUser(userId = currentUserId) {
+  return normalizeUserId(userId) === ANONYMOUS_USER_ID ? sessionStorage : localStorage;
+}
+
 function readSessionsForUser(userId = currentUserId) {
   const key = sessionStorageKey(userId);
-  let raw = localStorage.getItem(key);
-  if (raw === null && normalizeUserId(userId) === ANONYMOUS_USER_ID) {
-    raw = localStorage.getItem('ai_sessions');
-    if (raw !== null) {
-      localStorage.setItem(key, raw);
-      localStorage.removeItem('ai_sessions');
-    }
-  }
+  const raw = sessionStoreForUser(userId).getItem(key);
   try {
     const value = JSON.parse(raw || '[]');
     return Array.isArray(value) ? value : [];
@@ -2414,14 +2438,21 @@ function apiUrl(path) {
   return isFileMode ? appOrigin + path : path;
 }
 
+function clientOperationError(error, fallback = '操作失败') {
+  if (error instanceof TypeError && /fetch|network|load/i.test(String(error.message || ''))) {
+    return '服务连接已断开，任务状态未知；请等待后端恢复，客户端会继续查询原任务。';
+  }
+  return String(error?.message || fallback);
+}
+
 function normalizeUserId(value) {
-  return String(value || 'default_user').trim().replace(/[^A-Za-z0-9_.@-]/g, '_').slice(0, 64) || 'default_user';
+  return String(value || ANONYMOUS_USER_ID).trim().replace(/[^A-Za-z0-9_.@-]/g, '_').slice(0, 64) || ANONYMOUS_USER_ID;
 }
 
 function setUserId(value) {
   const nextUserId = authToken ? normalizeUserId(value) : ANONYMOUS_USER_ID;
   if (nextUserId !== currentUserId) {
-    localStorage.setItem(sessionStorageKey(currentUserId), JSON.stringify(sessions));
+    sessionStoreForUser(currentUserId).setItem(sessionStorageKey(currentUserId), JSON.stringify(sessions));
     currentUserId = nextUserId;
     sessions = readSessionsForUser(currentUserId);
     currentId = null;
@@ -2430,7 +2461,8 @@ function setUserId(value) {
   } else {
     currentUserId = nextUserId;
   }
-  localStorage.setItem('agi_user_id', currentUserId);
+  if (authToken) localStorage.setItem('agi_user_id', currentUserId);
+  else localStorage.removeItem('agi_user_id');
   const input = document.getElementById('userIdInput');
   if (input) input.value = currentUserId;
   renderAuthStatus();
@@ -2438,7 +2470,17 @@ function setUserId(value) {
 }
 
 function authHeaders(extra = {}) {
-  return authToken ? { ...extra, 'Authorization': `Bearer ${authToken}` } : extra;
+  return authToken
+    ? { ...extra, 'Authorization': `Bearer ${authToken}` }
+    : { ...extra, 'X-Anonymous-Session': anonymousSessionId };
+}
+
+function ensureAuthenticated(action = '执行该操作') {
+  if (authToken) return true;
+  appendBubble('ai', `${escHtml(action)}需要登录。匿名模式仅保留当前浏览器会话中的临时对话，不会写入记忆、任务或文件。`, true);
+  const panel = document.getElementById('accountPanel');
+  if (panel) setPanelOpen(panel, true);
+  return false;
 }
 
 function renderAuthStatus(message = '') {
@@ -2600,7 +2642,7 @@ function switchSession(id) {
 }
 
 function saveSessions() {
-  localStorage.setItem(sessionStorageKey(currentUserId), JSON.stringify(sessions));
+  sessionStoreForUser(currentUserId).setItem(sessionStorageKey(currentUserId), JSON.stringify(sessions));
   window.dispatchEvent(new CustomEvent('agi:sessions-changed'));
 }
 
@@ -2744,6 +2786,7 @@ zone.addEventListener('drop', async e => {
 });
 
 async function uploadFile(file) {
+  if (!ensureAuthenticated('上传资料')) return;
   const zone = document.getElementById('uploadZone');
   try {
     zone.classList.add('busy');
@@ -2781,6 +2824,11 @@ async function loadDocuments() {
     renderDocs('请通过 http://127.0.0.1:8080 打开应用');
     return;
   }
+  if (!authToken) {
+    uploadedDocs = [];
+    renderDocs('登录后可上传并管理个人资料');
+    return;
+  }
   try {
     const data = await fetch(apiUrl('/api/uploaded-documents'), { headers: authHeaders() }).then(r => r.json());
     uploadedDocs = Array.isArray(data) ? data : (data.documents || []);
@@ -2794,6 +2842,7 @@ async function loadDocuments() {
 
 async function deleteDocument(e, docId) {
   e.stopPropagation();
+  if (!ensureAuthenticated('删除文档')) return;
   if (!docId) return;
   const button = e.currentTarget;
   if (button?.disabled) return;
@@ -2915,6 +2964,7 @@ async function viewLibraryDocument(docId) {
 
 async function ingestLibraryDocument(e, docId, versionId = '') {
   e.stopPropagation();
+  if (!ensureAuthenticated('重建知识库索引')) return;
   if (!docId || isFileMode) return;
   try {
     const data = await fetch(apiUrl(`/api/documents/${encodeURIComponent(docId)}/ingest`), {
@@ -2937,6 +2987,11 @@ async function loadSnapshots() {
   if (isFileMode) {
     snapshots = [];
     renderSnapshots('请通过 http://127.0.0.1:8080 打开应用');
+    return;
+  }
+  if (!authToken) {
+    snapshots = [];
+    renderSnapshots();
     return;
   }
   try {
@@ -3168,10 +3223,11 @@ async function loadSkillHub() {
   }
   skillHubStatus = 'loading';
   try {
-    const [installed, marketplace] = await Promise.all([
-      fetch(apiUrl(`/api/skills/installed?user_id=${encodeURIComponent(currentUserId)}`), { headers: authHeaders() }).then(r => r.json()),
-      fetch(apiUrl(`/api/skills/marketplace?user_id=${encodeURIComponent(currentUserId)}`), { headers: authHeaders() }).then(r => r.json()),
-    ]);
+    const marketplacePromise = fetch(apiUrl(`/api/skills/marketplace?user_id=${encodeURIComponent(currentUserId)}`), { headers: authHeaders() }).then(r => r.json());
+    const installedPromise = authToken
+      ? fetch(apiUrl(`/api/skills/installed?user_id=${encodeURIComponent(currentUserId)}`), { headers: authHeaders() }).then(r => r.json())
+      : Promise.resolve({ skills: [] });
+    const [installed, marketplace] = await Promise.all([installedPromise, marketplacePromise]);
     skillHubInstalled = Array.isArray(installed.skills) ? installed.skills : [];
     skillHubMarketplace = marketplace || null;
     skillHubStatus = marketplace?.hub_status || 'ok';
@@ -3593,6 +3649,23 @@ function paperDigestTaskPayload(data = {}) {
   return payload.task_id ? payload : null;
 }
 
+function paperDigestDiagnosticsHtml(task = {}) {
+  const funnels = task.discovery_funnel && typeof task.discovery_funnel === 'object' ? task.discovery_funnel : {};
+  const statuses = task.source_status && typeof task.source_status === 'object' ? task.source_status : {};
+  const errors = Array.isArray(task.discovery_errors) ? task.discovery_errors.slice(-3) : [];
+  if (!Object.keys(funnels).length && !Object.keys(statuses).length && !errors.length) return '';
+  const providerRows = Object.entries(statuses).map(([name, row = {}]) =>
+    `${name}: ${row.status || 'unknown'} · 候选 ${Number(row.candidate_count || 0)} · 错误 ${Number(row.error_count || 0)}`
+  );
+  const trackNames = { 'non-imaging-optics': '非成像光学', 'ai-agent': 'Agent' };
+  const funnelRows = Object.entries(funnels).map(([track, row = {}]) => {
+    const failures = Object.entries(row.download_failures || {}).map(([kind, count]) => `${kind} ${count}`).join('、') || '0';
+    return `${trackNames[track] || track}: 合并 ${Number(row.merged_unique || 0)} → 合格 ${Number(row.topically_eligible || 0)} → 下载 ${Number(row.download_succeeded || 0)}/${Number(row.download_attempted || 0)} → 入选 ${Number(row.selected || 0)}/${Number(row.requested || 0)}；下载失败 ${failures}`;
+  });
+  const lines = [...providerRows, ...funnelRows, ...errors.map(item => `最近错误: ${item}`)];
+  return `<details class="paper-task-diagnostics"><summary>检索诊断</summary>${lines.map(line => `<div>${escHtml(line)}</div>`).join('')}</details>`;
+}
+
 function paperDigestTaskCardInnerHtml(task = {}) {
   const taskId = String(task.task_id || '');
   const status = String(task.status || 'queued').toLowerCase();
@@ -3601,12 +3674,14 @@ function paperDigestTaskCardInnerHtml(task = {}) {
   const labels = {
     queued: '等待执行', running: '执行中', completed: '已完成',
     failed: '失败', cancelled: '已取消', cancel_requested: '正在取消', cancelling: '取消中',
+    interrupted: '连接中断', degraded: '来源降级', partial: '部分完成',
   };
   const stages = {
     discovery: '正在检索并下载开放论文', analysis: '正在阅读全文并提取实验结果',
     report: '正在生成 Word 日报', completed: '论文日报已经生成',
+    service_disconnected: '服务连接已断开，任务状态未知；恢复连接后将继续查询原任务。',
   };
-  const statusClass = status === 'completed' ? '' : (status === 'failed' ? ' failed' : (status === 'cancelled' ? ' interrupted' : ' running'));
+  const statusClass = status === 'completed' ? '' : (status === 'failed' ? ' failed' : (['cancelled', 'interrupted'].includes(status) ? ' interrupted' : ' running'));
   const message = String(task.message || stages[stage] || (status === 'queued' ? '任务已进入队列，即将开始检索。' : '正在处理论文日报。'));
   const reportReady = status === 'completed' && Boolean(task.artifacts?.report);
   const perTrack = Math.max(1, Number(task.papers_per_track || 2));
@@ -3617,11 +3692,13 @@ function paperDigestTaskCardInnerHtml(task = {}) {
     : (status === 'failed' || status === 'cancelled')
       ? `<button class="resume-btn" type="button" onclick="retryPaperDigestTask('${escJs(taskId)}')">重新执行</button>`
       : `<button class="resume-btn" type="button" onclick="cancelPaperDigestTask('${escJs(taskId)}')">取消任务</button>`;
+  const diagnostics = paperDigestDiagnosticsHtml(task);
   return `<div class="paper-task-head">
       <span class="paper-task-title">论文前沿日报</span>
       <span class="task-status${statusClass}">${escHtml(labels[status] || status)}</span>
     </div>
     <div class="paper-task-message">${escHtml(status === 'failed' ? (task.error || message) : message)}</div>
+    ${diagnostics}
     <div class="paper-task-progress" aria-label="任务进度 ${progress}%"><span style="width:${progress}%"></span></div>
     <div class="paper-task-actions"><span class="skill-meta">${progress}% · ${escHtml(countLabel)} · 共 ${paperCount} 篇</span>${actions}</div>`;
 }
@@ -3642,6 +3719,7 @@ function updatePaperDigestTaskCards(task = {}) {
 }
 
 async function runPaperDigest(mode, button) {
+  if (!ensureAuthenticated('运行论文前沿日报')) return;
   const oldText = button?.textContent || '';
   if (button) {
     button.disabled = true;
@@ -3667,7 +3745,7 @@ async function runPaperDigest(mode, button) {
     appendBubble('ai', `<div class="answer-text"><p>论文日报任务已启动，完成后可以直接下载 Word。</p></div>${paperDigestTaskCardHtml(data)}`, true);
     pollPaperDigestTask(data.task_id);
   } catch(e) {
-    appendBubble('ai', `论文日报启动失败：${escHtml(e.message || '未知错误')}`, true);
+    appendBubble('ai', `论文日报启动失败：${escHtml(clientOperationError(e, '未知错误'))}`, true);
   } finally {
     if (button) {
       button.disabled = false;
@@ -3699,7 +3777,10 @@ async function pollPaperDigestTask(taskId, attempts = 0) {
       return;
     }
   } catch(e) {
-    if (attempts > 2) return;
+    updatePaperDigestTaskCards({
+      task_id: taskId, status: 'interrupted', stage: 'service_disconnected', progress: 0,
+      message: clientOperationError(e), paper_count: 4, papers_per_track: 2,
+    });
   }
   setTimeout(() => pollPaperDigestTask(taskId, attempts + 1), 2000);
 }
@@ -3714,7 +3795,7 @@ async function paperDigestTaskAction(taskId, action) {
     if (action === 'retry' && data.task_id) pollPaperDigestTask(data.task_id);
     appendBubble('ai', action === 'cancel' ? '已发送论文日报取消请求。' : `论文日报已重新入队：<code>${escHtml(data.task_id || '')}</code>`, true);
   } catch(e) {
-    appendBubble('ai', `论文日报操作失败：${escHtml(e.message || '未知错误')}`, true);
+    appendBubble('ai', `论文日报操作失败：${escHtml(clientOperationError(e, '未知错误'))}`, true);
   }
 }
 
@@ -3739,6 +3820,7 @@ async function downloadPaperArtifact(taskId, artifactKey) {
 }
 
 async function setPaperDigestSchedule(enabled, button) {
+  if (!ensureAuthenticated('设置论文日报定时任务')) return;
   const oldText = button?.textContent || '';
   if (button) {
     button.disabled = true;
@@ -3896,13 +3978,24 @@ function renderAnswerHtml(text) {
 
 function normalizeScientificMath(text) {
   let source = String(text ?? '');
+  // Some models emit a display formula using one dollar sign on each of two
+  // separate lines. Markdown does not define that form, but treating it as
+  // two inline delimiters leaves raw "$" paragraphs in the UI. Normalize the
+  // conservative, formula-looking variant before protecting valid math.
+  source = source.replace(
+    /(^|\n)[ \t]*\$(?:[ \t]*\n)+([^\n$]*(?:\\[A-Za-z]+|[_^{}])[^\n$]*)(?:\n[ \t]*)+\$(?=\n|$)/g,
+    (_, prefix, expression) => `${prefix}$$\n${expression.trim()}\n$$`
+  );
   const protectedParts = [];
   const protect = value => {
     const key = String.fromCharCode(0xe500 + protectedParts.length);
     protectedParts.push([key, value]);
     return key;
   };
-  source = source.replace(/`[^`\n]+`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$/g, value => protect(value));
+  source = source.replace(
+    /`[^`\n]+`|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^$\n]+\$|\\\([^\n]*?\\\)/g,
+    value => protect(value)
+  );
   source = source.replace(
     /\bC\s*_?\s*max\s*=\s*1\s*\/\s*sin\s*\(\s*theta\s*_?\s*a\s*\)\s*\^\s*2\b/gi,
     () => protect('$C_{\\max}=\\frac{1}{\\sin^2\\theta_a}$')
@@ -3938,7 +4031,14 @@ function renderTextSegment(text) {
 function renderMarkdownBlock(block) {
   const source = String(block || '').trim();
   if (!source) return '';
+  const standaloneInlineMath = source.match(/^\$([^$\n]+)\$$/);
+  if (standaloneInlineMath && /(?:\\[A-Za-z]+|[_^{}=])/.test(standaloneInlineMath[1])) {
+    return renderMathExpression(standaloneInlineMath[1].trim(), true);
+  }
   if (/^\$\$[\s\S]*\$\$$/.test(source)) {
+    return renderMathExpression(source.slice(2, -2).trim(), true);
+  }
+  if (/^\\\[[\s\S]*\\\]$/.test(source)) {
     return renderMathExpression(source.slice(2, -2).trim(), true);
   }
   if (isMarkdownDivider(source)) {
@@ -4019,6 +4119,7 @@ function renderInlineMarkdown(text) {
   };
   let source = String(text ?? '');
   source = source.replace(/`([^`\n]+)`/g, (_, code) => hold(`<code class="inline-code">${escRawHtml(code)}</code>`));
+  source = source.replace(/\\\(([^\n]*?)\\\)/g, (_, expression) => hold(renderMathExpression(expression, false)));
   source = source.replace(/\$([^$\n]+)\$/g, (_, expression) => hold(renderMathExpression(expression, false)));
   source = source.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
     try {
@@ -5182,6 +5283,7 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
 
 async function sendMultimodalAttachment(file, prompt = '') {
   if (!file || isLoading) return;
+  if (!ensureAuthenticated('分析图片或音频')) return;
   if (!currentId) newSession();
   const requestText = String(prompt || '').trim() || (String(file.type || '').startsWith('audio/') ? '请转写为 Markdown 文档。' : '请解析这张图片。');
   const webRequested = Boolean(webOn && String(file.type || '').startsWith('image/'));
@@ -5316,6 +5418,6 @@ if (sessions.length > 0) {
   // don't auto-switch, just show sessions in sidebar
 }
 </script>
-<script type="module" src="/assets/vue-tools/app.js?v=20260718-multimodal-v1"></script>
+<script type="module" src="/assets/vue-tools/app.js?v=20260722-s1-auth3"></script>
 </body>
 </html>

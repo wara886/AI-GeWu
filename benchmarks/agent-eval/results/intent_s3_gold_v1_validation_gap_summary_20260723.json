@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "suite": "s3-intent-gold-v1-validation",
+  "baseline": "intent_s3_gold_v1_validation_baseline_20260723.json",
+  "dataset_sha256": "8ac2b478e1106e166ae75cff0bfa9ceaf93d035af4349e22c01b6da381886031",
+  "case_count": 30,
+  "passed_case_ids": ["intent-s3a-045", "intent-s3a-099"],
+  "failed_case_count": 28,
+  "failure_counts": {
+    "route_exact": 23,
+    "intent_count": 17,
+    "dependency_exact": 15,
+    "compound_detection": 8,
+    "constraint_exact": 7,
+    "confirmation_exact": 6,
+    "intent_constraint_exact": 5,
+    "clarification": 2,
+    "guard_exact": 0
+  },
+  "priority": [
+    {
+      "priority": "P0",
+      "area": "task_split_and_route",
+      "evidence": "17/30 intent-count failures and 23/30 route-exact failures"
+    },
+    {
+      "priority": "P0",
+      "area": "dependency_graph",
+      "evidence": "15/30 dependency-exact failures; edge recall 0.2143"
+    },
+    {
+      "priority": "P1",
+      "area": "global_and_node_constraints",
+      "evidence": "global constraint recall 0.1 and node constraint recall 0.0"
+    },
+    {
+      "priority": "P1",
+      "area": "side_effect_confirmation",
+      "evidence": "6/30 confirmation-exact failures"
+    },
+    {
+      "priority": "P2",
+      "area": "clarification",
+      "evidence": "2/30 clarification failures; accuracy 0.9333"
+    }
+  ],
+  "guard_metric_note": "Validation contains no Guard case because intent-s3a-090 was pinned to tune after it drove the Guard Schema change. guard_f1=1.0 is therefore vacuous and does not demonstrate Planner Guard support.",
+  "final_suite_executed": false
+}

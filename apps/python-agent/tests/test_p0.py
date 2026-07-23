@@ -38,6 +38,7 @@ from internal.skills import PaperDailyDigestRunner, SkillHubService
 from internal.tools.tools import (
     ToolExecutor,
     ToolResult,
+    _call_tavily,
     _expand_web_search_query,
     _filter_web_results,
     default_tools,
@@ -97,6 +98,16 @@ class P0BaselineTests(unittest.TestCase):
         with patch.dict(os.environ, {"AGI_LLM_TIMEOUT_S": "75"}, clear=False):
             cfg = default_config()
         self.assertEqual(cfg.llm_timeout_s, 75)
+
+    def test_llm_reasoning_effort_can_be_overridden_by_env(self):
+        with patch.dict(os.environ, {"AGI_LLM_REASONING_EFFORT": "HIGH"}, clear=False):
+            cfg = default_config()
+        self.assertEqual(cfg.llm_reasoning_effort, "high")
+
+    def test_invalid_llm_reasoning_effort_is_omitted(self):
+        with patch.dict(os.environ, {"AGI_LLM_REASONING_EFFORT": "extreme"}, clear=False):
+            cfg = default_config()
+        self.assertEqual(cfg.llm_reasoning_effort, "")
 
     def test_local_config_enables_graphrag_with_practical_timeout(self):
         cfg = default_config()
@@ -1509,7 +1520,9 @@ class P0BaselineTests(unittest.TestCase):
 
         app = compose["services"]["app"]
         self.assertEqual(str(config["server"]["port"]), "8080")
-        self.assertIn("8080:8080", app["ports"])
+        self.assertIn("${AGI_APP_HOST_PORT:-8080}:8080", app["ports"])
+        self.assertEqual(compose["name"], "${COMPOSE_PROJECT_NAME:-agi-saber-1x}")
+        self.assertTrue(all("container_name" not in service for service in compose["services"].values()))
         self.assertEqual(app["environment"]["AGI_PG_HOST"], "postgres")
         self.assertEqual(app["environment"]["AGI_ES_ADDRESSES"], "http://elasticsearch:9200")
         self.assertEqual(app["environment"]["AGI_MILVUS_HOST"], "milvus")
@@ -1987,6 +2000,16 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("Docker", prompts[-1])
         self.assertIn("K8s", prompts[-1])
         self.assertIn("Docker", resp.answer)
+        self.assertIn("K8s", resp.answer)
+
+    def test_learning_plan_preserves_inherited_topic_when_model_paraphrases_it(self):
+        answer = UnifiedAgent._ensure_inherited_learning_topic(
+            "Docker 和 K8s 怎么学？\n\n用户后续要求：帮我制定一个学习计划",
+            "目标：掌握容器与 Kubernetes 编排。",
+        )
+
+        self.assertIn("Docker 和 K8s 怎么学？", answer)
+        self.assertIn("目标：掌握容器与 Kubernetes 编排。", answer)
 
     def test_pronoun_learning_followup_is_contextualized_before_retrieval(self):
         from internal.memory.memory import ShortTerm
@@ -2197,7 +2220,13 @@ class P0BaselineTests(unittest.TestCase):
         class FakeExecutor:
             def call_structured(self, tool_name, args):
                 calls.append((tool_name, args))
-                return ToolResult(success=True, payload="Tavily 搜索结果：FastAPI\n摘要：FastAPI 最新资料")
+                return ToolResult(
+                    success=True,
+                    payload=(
+                        "Tavily 搜索结果：FastAPI\n\n"
+                        "1. FastAPI 官方发布说明\nhttps://fastapi.tiangolo.com/release-notes/\nFastAPI 最新版本变化"
+                    ),
+                )
 
         class FakeLLM:
             def chat(self, messages, system_prompt=""):
@@ -2217,7 +2246,7 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual(calls[0][0], "search_web")
         self.assertIn("FastAPI 最新版本有什么变化？", calls[0][1]["query"])
-        self.assertIn("Tavily 搜索结果", answer)
+        self.assertIn("FastAPI 官方发布说明", answer)
         self.assertTrue(tool_call["success"])
 
     def test_contextual_web_query_resolves_image_reference(self):
@@ -2513,7 +2542,7 @@ class P0BaselineTests(unittest.TestCase):
             "answer": "不要使用这个自动摘要",
             "results": [
                 {"title": "社交传闻", "url": "https://www.instagram.com/p/rumor", "content": "传闻"},
-                {"title": "官方资料", "url": "https://www.fifa.com/story", "content": "官方说明"},
+                {"title": "梅西世界杯官方资料", "url": "https://www.fifa.com/story", "content": "梅西世界杯官方说明"},
             ],
         }
         with patch("internal.tools.tools._call_tavily", return_value=response) as mocked:
@@ -2530,12 +2559,37 @@ class P0BaselineTests(unittest.TestCase):
             [
                 {"url": "https://facebook.com/post/1"},
                 {"url": "https://www.bilibili.com/video/BV123"},
+                {"url": "https://www.threads.com/@someone/post/1"},
                 {"url": "https://example.com/a"},
                 {"url": "https://example.com/a"},
             ],
             limit=4,
         )
         self.assertEqual([item["url"] for item in rows], ["https://example.com/a"])
+
+    def test_web_result_filter_canonicalizes_tracking_urls_before_deduplication(self):
+        rows = _filter_web_results(
+            [
+                {"title": "人物丙研究报告", "url": "https://example.com/report?utm_source=a", "content": "人物丙研究"},
+                {"title": "人物丙研究报告", "url": "https://example.com/report?utm_source=b#top", "content": "人物丙研究"},
+            ],
+            limit=4,
+            query="人物丙研究报告",
+        )
+
+        self.assertEqual([item["url"] for item in rows], ["https://example.com/report"])
+
+    def test_web_result_filter_uses_generic_relevance_for_unseen_entities(self):
+        rows = _filter_web_results(
+            [
+                {"title": "无关城市旅游", "url": "https://example.com/travel", "content": "酒店和景点"},
+                {"title": "运动员丙赛事名单", "url": "https://sports.example.org/squad", "content": "运动员丙参加国际赛事"},
+            ],
+            limit=4,
+            query="运动员丙是否参加国际赛事",
+        )
+
+        self.assertEqual([item["url"] for item in rows], ["https://sports.example.org/squad"])
 
     def test_web_result_filter_rejects_old_music_pages_for_latest_query(self):
         rows = _filter_web_results(
@@ -2565,25 +2619,54 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("没有找到可核验", result)
         self.assertNotIn("bilibili", result)
 
-    def test_web_search_query_adds_bilingual_dynamic_context(self):
+    def test_dynamic_web_search_retries_with_advanced_depth_on_low_coverage(self):
+        cfg = SimpleNamespace(search_api_key="key", search_api_url="https://api.tavily.com/search")
+        with patch(
+            "internal.tools.tools._call_tavily",
+            side_effect=[
+                {"results": [{"title": "人物甲参赛状态", "url": "https://example.com/one", "content": "人物甲目前参赛状态"}]},
+                {"results": [{"title": "人物甲最新名单", "url": "https://example.org/two", "content": "人物甲参赛状态最新信息"}]},
+            ],
+        ) as mocked:
+            result = search_web({"query": "人物甲目前参赛状态是什么？", "max_results": "4"}, cfg)
+
+        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(mocked.call_args_list[0].args[2]["search_depth"], "basic")
+        self.assertEqual(mocked.call_args_list[1].args[2]["search_depth"], "advanced")
+        self.assertIn("example.com/one", result)
+        self.assertIn("example.org/two", result)
+
+    def test_tavily_429_uses_bounded_retry_without_exposing_key(self):
+        throttled = MagicMock(status_code=429, headers={"Retry-After": "0"})
+        recovered = MagicMock(status_code=200, headers={})
+        recovered.json.return_value = {"results": []}
+        with patch("internal.tools.tools.requests.post", side_effect=[throttled, recovered]) as post, patch(
+            "internal.tools.tools.time.sleep"
+        ) as sleep:
+            result = _call_tavily("https://api.tavily.com/search", "secret-key", {"query": "通用问题"})
+
+        self.assertEqual(result, {"results": []})
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(0.0)
+
+    def test_web_search_query_adds_only_generic_dynamic_context(self):
         expanded = _expand_web_search_query("梅西现在还在26年世界杯踢球吗？")
 
-        self.assertIn("Lionel Messi", expanded)
-        self.assertIn("FIFA World Cup", expanded)
         self.assertIn(time.strftime("%Y"), expanded)
         self.assertIn("official latest", expanded)
+        self.assertNotIn("Lionel Messi", expanded)
 
-    def test_web_search_query_adds_domain_context_for_ambiguous_entities(self):
+    def test_web_search_query_does_not_inject_entity_specific_answers(self):
         song_query = _expand_web_search_query("爱琴海是哪首专辑的歌，谁唱的？")
         sports_query = _expand_web_search_query("亚马尔进世界杯决赛了吗？今年多大年龄？")
         agent_query = _expand_web_search_query("Agent 现在最先进的架构或范式是什么？")
 
-        self.assertIn("JVR Music", song_query)
-        self.assertIn("太阳之子", song_query)
-        self.assertIn("Lamine Yamal", sports_query)
-        self.assertIn("FIFA World Cup final", sports_query)
-        self.assertIn("date of birth FC Barcelona official", sports_query)
-        self.assertIn("agent loop ReAct", agent_query)
+        self.assertEqual(song_query, "爱琴海是哪首专辑的歌，谁唱的？")
+        self.assertNotIn("Lamine Yamal", sports_query)
+        self.assertNotIn("FC Barcelona", sports_query)
+        self.assertNotIn("ReAct", agent_query)
+        self.assertIn(time.strftime("%Y"), sports_query)
+        self.assertIn(time.strftime("%Y"), agent_query)
 
     def test_web_search_result_filter_removes_unrelated_entity_pages(self):
         rows = _filter_web_results(
@@ -2597,7 +2680,7 @@ class P0BaselineTests(unittest.TestCase):
 
         self.assertEqual([item["url"] for item in rows], ["https://www.fifa.com/yamal"])
 
-    def test_web_fact_guardrails_correct_only_explicit_song_sports_and_agent_facts(self):
+    def test_web_fact_guardrails_do_not_inject_domain_specific_facts(self):
         answer = (
             "### 2. 进决赛了吗？\n目前无法确认。\n\n"
             "### 5. 爱琴海是哪首专辑的歌？\n目前无法确认具体专辑。\n\n"
@@ -2620,10 +2703,7 @@ class P0BaselineTests(unittest.TestCase):
 
         grounded = UnifiedAgent._apply_web_fact_guardrails("复合问题", answer, evidence)
 
-        self.assertIn("已经进入 2026 年世界杯决赛", grounded)
-        self.assertIn("收录于专辑《太阳之子》", grounded)
-        self.assertIn("核心范式仍是 Agent Loop", grounded)
-        self.assertNotIn("目前无法确认具体专辑", grounded)
+        self.assertEqual(grounded, answer)
 
         plain_answer = (
             "### 亚马尔进决赛了吗？\n目前无法确认。\n\n"
@@ -2631,11 +2711,9 @@ class P0BaselineTests(unittest.TestCase):
             "### Agent 最先进的架构是什么？\n可以选择 LangChain。"
         )
         plain_grounded = UnifiedAgent._apply_web_fact_guardrails("复合问题", plain_answer, evidence)
-        self.assertIn("已经进入 2026 年世界杯决赛", plain_grounded)
-        self.assertIn("收录于专辑《太阳之子》", plain_grounded)
-        self.assertIn("核心范式仍是 Agent Loop", plain_grounded)
+        self.assertEqual(plain_grounded, plain_answer)
 
-    def test_web_fact_guardrails_replace_bold_numbered_heading_with_spacing(self):
+    def test_web_fact_guardrails_leave_grounded_numbered_answer_to_model(self):
         answer = (
             "1.  **爱琴海是哪首专辑的歌，谁唱的？**\n"
             "    目前无法从提供的证据中确认。\n\n"
@@ -2650,11 +2728,9 @@ class P0BaselineTests(unittest.TestCase):
 
         grounded = UnifiedAgent._apply_web_fact_guardrails("复合问题", answer, evidence)
 
-        self.assertIn("《爱琴海》（Aegean Sea）由周杰伦（Jay Chou）演唱", grounded)
-        self.assertIn("收录于专辑《太阳之子》", grounded)
-        self.assertNotIn("目前无法从提供的证据中确认", grounded)
+        self.assertEqual(grounded, answer)
 
-    def test_web_fact_guardrails_match_reordered_answers_by_title(self):
+    def test_web_fact_guardrails_do_not_rewrite_reordered_grounded_answers(self):
         answer = (
             "1. **亚马尔进世界杯决赛了吗？**\n目前无法确认。\n\n"
             "2. **爱琴海是哪首专辑的歌，谁唱的？**\n目前无法确认。\n\n"
@@ -2672,20 +2748,32 @@ class P0BaselineTests(unittest.TestCase):
 
         grounded = UnifiedAgent._apply_web_fact_guardrails("复合问题", answer, evidence)
 
-        self.assertIn("《爱琴海》（Aegean Sea）由周杰伦（Jay Chou）演唱", grounded)
-        self.assertIn("已经进入 2026 年世界杯决赛", grounded)
-        self.assertIn("核心范式仍是 Agent Loop", grounded)
+        self.assertEqual(grounded, answer)
+
+    def test_web_fact_guardrails_force_no_evidence_per_atomic_question(self):
+        answer = "1. **人物甲参赛了吗？**\n已经参赛。\n\n2. **歌曲乙谁唱的？**\n歌手丙。"
+        evidence = (
+            "## 子问题：人物甲参赛了吗？\n没有找到可核验来源。\n\n"
+            "## 子问题：歌曲乙谁唱的？\n"
+            "1. 正式作品页\nhttps://example.com/song\n歌曲乙由歌手丙演唱。"
+        )
+
+        guarded = UnifiedAgent._apply_web_fact_guardrails("复合问题", answer, evidence)
+
+        self.assertIn("人物甲参赛了吗？\n目前无法从可核验来源确认", guarded)
+        self.assertIn("歌手丙", guarded)
+        self.assertNotIn("人物甲参赛了吗？**\n已经参赛", guarded)
 
     def test_web_search_disambiguates_optical_cpc_and_filters_other_acronyms(self):
         expanded = _expand_web_search_query("CPC 在非成像光学中是什么意思？")
-        self.assertIn("Compound Parabolic Concentrator", expanded)
+        self.assertEqual(expanded, "CPC 在非成像光学中是什么意思？")
         rows = _filter_web_results(
             [
                 {"title": "Comprehensive Primary Care Initiative", "url": "https://cms.gov/cpc", "content": "health care"},
                 {"title": "Compound parabolic concentrator review", "url": "https://opg.optica.org/cpc", "content": "nonimaging optical concentrator"},
             ],
             limit=4,
-            query="CPC 在非成像光学中是什么意思？",
+            query="CPC 在非成像光学中是什么意思？ Compound Parabolic Concentrator nonimaging optics",
         )
         self.assertEqual([item["url"] for item in rows], ["https://opg.optica.org/cpc"])
 
@@ -2699,7 +2787,7 @@ class P0BaselineTests(unittest.TestCase):
         parts = UnifiedAgent._split_web_queries(query)
 
         self.assertEqual(len(parts), 6)
-        self.assertIn("Lamine", _expand_web_search_query(parts[0]))
+        self.assertEqual(_expand_web_search_query(parts[0]), parts[0])
         self.assertIn("亚马尔 世界杯 进决赛了没有", parts[1])
         self.assertIn("亚马尔 世界杯 他是哪个国家", parts[2])
         self.assertIn("亚马尔 世界杯 今年多大年龄", parts[3])
@@ -7893,10 +7981,41 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("Tavily 搜索未配置", result.error.message)
 
     def test_web_search_prefers_official_domains_for_known_technologies(self):
-        from internal.tools.tools import _official_search_domains
+        from internal.tools.tools import _official_docs_query_variant, _official_search_domains
 
         self.assertIn("docs.python.org", _official_search_domains("Python 3.14 最新变化"))
         self.assertEqual(_official_search_domains("杭州周末去哪玩"), [])
+        variant = _official_docs_query_variant("FastAPI 官方文档中 Depends 的作用")
+        self.assertIn("FastAPI Depends", variant)
+        self.assertIn("site:fastapi.tiangolo.com", variant)
+        self.assertEqual(_official_docs_query_variant("杭州周末去哪玩"), "")
+
+    def test_web_search_merges_generic_official_document_variant(self):
+        cfg = SimpleNamespace(search_api_key="key", search_api_url="https://api.tavily.com/search")
+        homepage = {
+            "results": [{
+                "title": "FastAPI",
+                "url": "https://fastapi.tiangolo.com/",
+                "content": "FastAPI framework home page",
+            }]
+        }
+        dependency_page = {
+            "results": [{
+                "title": "Dependencies - Depends() and Security() - FastAPI",
+                "url": "https://fastapi.tiangolo.com/reference/dependencies/",
+                "content": "Depends declares a FastAPI dependency callable.",
+            }]
+        }
+        with patch("internal.tools.tools._call_tavily", side_effect=[homepage, dependency_page]) as mocked:
+            result = search_web({
+                "query": "FastAPI 官方文档中 Depends 的作用",
+                "max_results": "2",
+                "allow_advanced": "false",
+            }, cfg)
+
+        self.assertEqual(mocked.call_count, 2)
+        self.assertIn("reference/dependencies", result)
+        self.assertIn("site:fastapi.tiangolo.com", mocked.call_args_list[1].args[2]["query"])
 
     def test_skill_uninstall_removes_local_instruction_files(self):
         with tempfile.TemporaryDirectory() as tmp:

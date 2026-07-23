@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { fetchJson, postJson } from '../api'
+import { fetchJson, hasAuthToken, postJson } from '../api'
 
 export const useSkillStore = defineStore('skills', {
   state: () => ({ installed: [], marketplace: null, loading: false, error: '' }),
@@ -10,7 +10,7 @@ export const useSkillStore = defineStore('skills', {
       this.error = ''
       try {
         const [installed, marketplace] = await Promise.all([
-          fetchJson('/api/skills/installed'),
+          hasAuthToken() ? fetchJson('/api/skills/installed') : Promise.resolve({ skills: [] }),
           fetchJson('/api/skills/marketplace'),
         ])
         this.installed = Array.isArray(installed.skills) ? installed.skills : []

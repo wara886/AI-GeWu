@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.ai-saber/schemas/intent-review-v1.json",
+  "title": "AI-Saber Intent Independent Review",
+  "type": "object",
+  "required": [
+    "review_schema_version",
+    "case_id",
+    "candidate_sha256",
+    "reviewer",
+    "reviewed_at",
+    "decision",
+    "confidence",
+    "issues",
+    "reviewed_labels"
+  ],
+  "properties": {
+    "review_schema_version": {"const": 1},
+    "case_id": {"type": "string", "pattern": "^intent-[a-z0-9-]+$"},
+    "candidate_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "reviewer": {
+      "type": "object",
+      "required": ["lane", "identity", "model", "independence_note"],
+      "properties": {
+        "lane": {"enum": ["A", "B", "adjudicator"]},
+        "identity": {"type": "string", "minLength": 1},
+        "model": {"type": "string", "minLength": 1},
+        "independence_note": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "reviewed_at": {"type": "string", "format": "date-time"},
+    "decision": {"enum": ["accept", "revise", "reject", "abstain"]},
+    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["field", "code", "rationale"],
+        "properties": {
+          "field": {"type": "string", "minLength": 1},
+          "code": {"type": "string", "minLength": 1},
+          "rationale": {"type": "string", "minLength": 1}
+        },
+        "additionalProperties": false
+      }
+    },
+    "reviewed_labels": {
+      "type": "object",
+      "required": [
+        "expected_count",
+        "expected_routes",
+        "expected_dependencies",
+        "expected_constraints",
+        "expected_intent_constraints",
+        "expected_confirmation_ids",
+        "expected_clarification"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

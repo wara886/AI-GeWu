@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { fetchJson, postJson } from '../api'
+import { fetchJson, hasAuthToken, postJson } from '../api'
 
 const ACTIVE = new Set(['queued', 'running', 'cancel_requested'])
 
@@ -13,6 +13,12 @@ export const useBackgroundTaskStore = defineStore('backgroundTasks', {
   actions: {
     async load() {
       if (this.loading) return
+      if (!hasAuthToken()) {
+        this.tasks = []
+        this.eventsByTask = {}
+        this.error = ''
+        return
+      }
       this.loading = true
       this.error = ''
       try {
@@ -49,7 +55,7 @@ export const useBackgroundTaskStore = defineStore('backgroundTasks', {
     startPolling() {
       if (this.timer) return
       this.load()
-      this.timer = window.setInterval(() => this.load(), 1200)
+      if (hasAuthToken()) this.timer = window.setInterval(() => this.load(), 1200)
     },
     stopPolling() {
       if (this.timer) window.clearInterval(this.timer)

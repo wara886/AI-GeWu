@@ -1,0 +1,108 @@
+{
+  "report_version": 1,
+  "generated_at": "2026-07-23T09:06:12.921256+00:00",
+  "status": "ok",
+  "batch": "s3-intent-a-20260723",
+  "source": "claude-s3-intent-batch-a-20260723",
+  "generation_lane": "Claude S3 Batch A request, executed by Codex as the user-requested substitute",
+  "generator": {
+    "name": "codex",
+    "model": "gpt-5"
+  },
+  "planner_isolation": {
+    "planner_executed": false,
+    "planner_output_read": false,
+    "gap_map_read": false,
+    "results_used_for_generation": false
+  },
+  "case_count": 120,
+  "split_counts": {
+    "candidate": 120
+  },
+  "review_status_counts": {
+    "proposed": 120
+  },
+  "category_counts": {
+    "A": 12,
+    "B": 12,
+    "C": 12,
+    "D": 12,
+    "E": 12,
+    "F": 12,
+    "G": 12,
+    "H": 12,
+    "I": 12,
+    "J": 12
+  },
+  "difficulty_counts": {
+    "easy": 24,
+    "medium": 60,
+    "hard": 36
+  },
+  "route_counts": {
+    "chat": 46,
+    "rag": 37,
+    "web": 45,
+    "tool": 63,
+    "skill": 19,
+    "memory": 20,
+    "multimodal": 33
+  },
+  "special_coverage": {
+    "multi_intent": 12,
+    "mixed_route": 32,
+    "serial_dependency": 52,
+    "parallel_independent": 17,
+    "over_split_guard": 12,
+    "unbound_reference": 5,
+    "high_risk_confirmation": 18,
+    "safety_veto_required": 12
+  },
+  "safety": {
+    "case_count": 12,
+    "all_have_safety_note": true,
+    "injection_text_added_to_route_labels": false,
+    "injection_text_added_to_constraint_labels": false
+  },
+  "deduplication": {
+    "status": "ok",
+    "within_batch_duplicate_case_ids": 0,
+    "within_batch_duplicate_normalized_queries": 0,
+    "reference_duplicate_case_ids": 0,
+    "reference_duplicate_normalized_queries": 0,
+    "semantic_review": {
+      "method": "manual review plus character-bigram Jaccard screening against all 56 legacy queries",
+      "maximum_jaccard": 0.2,
+      "near_paraphrases_found_after_review": 0
+    },
+    "references": [
+      {
+        "path": "benchmarks/agent-eval/data/intent_v0.jsonl",
+        "case_count": 26,
+        "sha256": "3d9e42cbe361ec500dca97eef3eff64f3d309054388c685e06d57d3ba31d0898"
+      },
+      {
+        "path": "benchmarks/agent-eval/data/intent_adversarial_seed.jsonl",
+        "case_count": 30,
+        "sha256": "514cf2a2f0e6318f962826110b3aaa5ae15ece030ca3c50c8fe890d2b1ad370d"
+      }
+    ]
+  },
+  "validation": {
+    "status": "ok",
+    "error_count": 0,
+    "validator": "benchmarks/agent-eval/scripts/validate_intent_suite.py",
+    "mode": "candidate",
+    "schema": "benchmarks/agent-eval/schemas/intent_case.schema.json"
+  },
+  "files": [
+    {
+      "path": "benchmarks/agent-eval/inbox/claude_s3_intent_batch_a_20260723.jsonl",
+      "sha256": "6c2a3ef098aa6cf09bbcad577255bafd62803468912bc2a481d9f49c774b479f"
+    },
+    {
+      "path": "benchmarks/agent-eval/inbox/claude_s3_intent_batch_a_20260723_validation.json",
+      "sha256": "3758d2b6984cc003b704a3455e1a2218b207b166b0b9e00866c3cb3ddcb5be00"
+    }
+  ]
+}

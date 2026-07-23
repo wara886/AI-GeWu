@@ -11,13 +11,14 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
+from contextvars import ContextVar
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import requests
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -55,6 +56,25 @@ from internal.tools.tools import ToolError, ToolResult
 logger = logging.getLogger(__name__)
 
 _DEPENDENCY_NAMES = ("postgresql", "milvus", "elasticsearch", "kafka", "neo4j")
+_ANONYMOUS_SESSION_HEADER = "x-anonymous-session"
+_ANONYMOUS_SESSION_COOKIE = "agi_anon_session"
+_ANONYMOUS_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_anonymous_session_context: ContextVar[str] = ContextVar("anonymous_session", default="")
+
+
+def _normalize_anonymous_session(value: str) -> str:
+    candidate = str(value or "").strip()
+    return candidate if _ANONYMOUS_SESSION_RE.fullmatch(candidate) else ""
+
+
+def _anonymous_owner_id() -> str:
+    """Return a server-owned, non-guessable scope for the current guest session."""
+    session_id = _normalize_anonymous_session(_anonymous_session_context.get())
+    if not session_id:
+        # Direct callers without HTTP context receive an isolated one-request
+        # owner. They can never fall back to the shared legacy default_user.
+        session_id = uuid.uuid4().hex
+    return "anon_" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
 
 
 def _dependency_health(inf: Infrastructure, cfg: APIConfig) -> Dict[str, Any]:
@@ -180,7 +200,7 @@ try:
     _HAS_PDF = True
 except ImportError:
     _HAS_PDF = False
-    logger.warning("⚠️  PyPDF2 未安装，PDF 解析不可用")
+    logger.warning("⚠️  pypdf 未安装，PDF 解析不可用")
 
 
 # ─── 请求 / 响应 模型 ──────────────────────────────────────────────────────
@@ -315,7 +335,7 @@ def extract_text_from_file(file: UploadFile, content: bytes) -> str:
     filename = file.filename or ""
     if filename.lower().endswith(".pdf"):
         if not _HAS_PDF:
-            raise HTTPException(status_code=500, detail="PyPDF2 未安装，无法解析 PDF")
+            raise HTTPException(status_code=500, detail="pypdf 未安装，无法解析 PDF")
         try:
             reader = PdfReader(BytesIO(content))
             text = ""
@@ -471,9 +491,10 @@ def _resolve_user_scope(
                 status_code=401,
                 detail={"code": "missing_token", "error": "缺少 Authorization 头"},
             )
-        # Anonymous browser data always belongs to the local anonymous scope.
-        # Never trust a query/body user_id without an authenticated token.
-        return "default_user"
+        # Never trust query/body user_id without an authenticated token. The
+        # browser session is resolved by middleware from a random session
+        # header/cookie and is therefore isolated from other anonymous users.
+        return _anonymous_owner_id()
     if not authorization.lower().startswith("bearer "):
         raise HTTPException(
             status_code=401,
@@ -859,6 +880,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         )
     paper_daily_runner = PaperDailyDigestRunner(
         llm=agent.llm, skillhub=skillhub,
+        output_root=os.environ.get("AGI_PAPER_OUTPUT_ROOT", ""),
         usage_recorder=getattr(inf, "record_usage_event", None),
         run_queue=paper_run_queue,
     )
@@ -900,11 +922,34 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     rate_limit = max(1, int(getattr(cfg, "chat_rate_limit_per_minute", 60) or 60))
 
     @app.middleware("http")
+    async def isolate_anonymous_session(request: Request, call_next):
+        supplied = request.headers.get(_ANONYMOUS_SESSION_HEADER) or request.cookies.get(_ANONYMOUS_SESSION_COOKIE) or ""
+        session_id = _normalize_anonymous_session(supplied)
+        generated = not bool(session_id)
+        if generated:
+            session_id = uuid.uuid4().hex
+        context_token = _anonymous_session_context.set(session_id)
+        try:
+            response = await call_next(request)
+            if generated:
+                response.set_cookie(
+                    _ANONYMOUS_SESSION_COOKIE,
+                    session_id,
+                    httponly=True,
+                    secure=production,
+                    samesite="lax",
+                )
+            return response
+        finally:
+            _anonymous_session_context.reset(context_token)
+
+    @app.middleware("http")
     async def bounded_api_rate_limit(request, call_next):
         if request.method == "POST" and request.url.path in {"/api/chat", "/api/chat/stream", "/api/upload", "/api/multimodal/analyze", "/api/skills/paper-daily-digest/run"}:
             auth_header = str(request.headers.get("authorization") or "")
+            anonymous_session = _normalize_anonymous_session(request.headers.get(_ANONYMOUS_SESSION_HEADER) or request.cookies.get(_ANONYMOUS_SESSION_COOKIE) or "")
             remote = str(getattr(request.client, "host", "unknown") or "unknown")
-            identity = hashlib.sha256((auth_header or remote).encode("utf-8")).hexdigest()[:24]
+            identity = hashlib.sha256((auth_header or anonymous_session or remote).encode("utf-8")).hexdigest()[:24]
             now = time.monotonic()
             with rate_lock:
                 bucket = rate_buckets[identity]
@@ -941,12 +986,17 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def api_sandbox_status():
         return {"success": True, "sandbox": sandbox_status(cfg)}
 
-    def _user_id_from_auth(authorization: Optional[str], fallback: str = "default_user") -> str:
+    def _user_id_from_auth(
+        authorization: Optional[str],
+        fallback: str = "default_user",
+        *,
+        require_auth: bool = False,
+    ) -> str:
         return _resolve_user_scope(
             auth,
             authorization,
             fallback,
-            auth_required=bool(getattr(cfg, "auth_required", False)),
+            auth_required=require_auth or bool(getattr(cfg, "auth_required", False)),
         )
 
     def _check_token_quota(user_id: str) -> Dict[str, Any]:
@@ -958,6 +1008,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return usage
 
     def _record_chat_usage(user_id: str, data: Dict[str, Any]) -> None:
+        if str(user_id or "").startswith("anon_"):
+            return
         usage = dict(data.get("usage") or {})
         if hasattr(inf, "record_usage_event"):
             inf.record_usage_event(
@@ -1000,6 +1052,16 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def _maybe_submit_background_chat(req: ChatRequest, user_id: str) -> Optional[Dict[str, Any]]:
         compact = re.sub(r"\s+", "", str(req.message or "").lower())
         research_markers = ("生成研究报告", "多agent研究报告", "多智能体研究报告", "深度研究报告", "后台研究")
+        sandbox_markers = ("后台执行命令", "后台运行命令", "长耗时沙箱")
+        if str(user_id or "").startswith("anon_") and any(
+            marker in compact for marker in (*research_markers, *sandbox_markers)
+        ):
+            return {
+                "success": False,
+                "mode": "auth_required",
+                "answer": "该操作会创建可恢复的后台任务和产物，请先登录后再运行。匿名会话不会持久化任务或文件。",
+                "error_code": "authentication_required",
+            }
         if research_report_service is not None and any(marker in compact for marker in research_markers):
             task = await asyncio.to_thread(research_report_service.submit, req.message, user_id)
             return {
@@ -1009,7 +1071,6 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 "background_task": task,
                 "task": {"task_id": task["task_id"], "status": "queued", "mode": "research_report"},
             }
-        sandbox_markers = ("后台执行命令", "后台运行命令", "长耗时沙箱")
         if sandbox_task_service is not None and any(marker in compact for marker in sandbox_markers):
             params = agent._parse_tool_params("exec_command", req.message)
             task = await asyncio.to_thread(
@@ -1069,6 +1130,29 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "success": True,
         }
 
+    @app.delete("/api/auth/me")
+    async def auth_delete_me(authorization: Optional[str] = Header(default=None)):
+        payload = _payload_from_auth(authorization)
+        owner = str(payload.get("sub") or "")
+        if hasattr(inf, "list_background_runs"):
+            rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
+            active = [row for row in rows if str(row.get("status") or "") in {"queued", "running", "cancel_requested"}]
+            if active:
+                raise HTTPException(status_code=409, detail="仍有后台任务正在运行，请先取消或等待完成")
+        if workspace_repository.enabled:
+            rows = await asyncio.to_thread(workspace_repository.list, owner_id=owner, limit=200)
+            for row in rows:
+                await asyncio.to_thread(workspace_repository.delete, str(row.get("file_id") or ""), owner_id=owner)
+        await asyncio.to_thread(paper_daily_runner.purge_user, owner)
+        await asyncio.to_thread(skillhub.purge_user, owner)
+        deleted = await asyncio.to_thread(inf.delete_user_account, owner)
+        if not deleted:
+            raise HTTPException(status_code=500, detail="账号删除失败，数据未确认清理完成")
+        with getattr(agent, "_profile_lock", threading.RLock()):
+            getattr(agent, "_profiles", {}).pop(owner, None)
+            getattr(agent, "_user_locks", {}).pop(owner, None)
+        return {"success": True, "deleted": True}
+
     @app.post("/api/chat")
     async def chat(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
         try:
@@ -1116,6 +1200,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 "cancelled_count": cancelled_count,
                 "message": "已发送取消信号" if cancelled_count else "当前没有正在执行的任务",
             }
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error("取消聊天失败: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
@@ -1241,7 +1327,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         workspace_file: Optional[Dict[str, Any]] = None
         user_id = "default_user"
         try:
-            user_id = _user_id_from_auth(authorization, "default_user")
+            user_id = _user_id_from_auth(authorization, "default_user", require_auth=True)
             filename = str(file.filename or "Uploaded Document")
             if Path(filename).suffix.lower() not in {".txt", ".md", ".pdf"}:
                 raise HTTPException(status_code=415, detail="仅支持 .txt、.md 和 .pdf")
@@ -1364,8 +1450,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/uploaded-documents")
     async def uploaded_documents(limit: int = 50, authorization: Optional[str] = Header(default=None)):
+        user_id = _user_id_from_auth(authorization, "default_user", require_auth=True)
         try:
-            user_id = _user_id_from_auth(authorization, "default_user")
             return {
                 "documents": inf.list_uploaded_documents(limit=limit, owner_id=user_id),
                 "success": True,
@@ -1381,7 +1467,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     ):
         if not workspace_repository.enabled:
             raise HTTPException(status_code=404, detail="文件工作区未启用")
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         rows = await asyncio.to_thread(workspace_repository.list, owner_id=owner, limit=limit)
         return {"success": True, "files": [_workspace_file_public(row) for row in rows]}
 
@@ -1392,7 +1478,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     ):
         if not workspace_repository.enabled:
             raise HTTPException(status_code=404, detail="文件工作区未启用")
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         row = await asyncio.to_thread(workspace_repository.get, file_id, owner_id=owner)
         if not row:
             raise HTTPException(status_code=404, detail="工作区文件不存在")
@@ -1405,7 +1491,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     ):
         if not workspace_repository.enabled:
             raise HTTPException(status_code=404, detail="文件工作区未启用")
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         row = await asyncio.to_thread(workspace_repository.get, file_id, owner_id=owner)
         path = await asyncio.to_thread(workspace_repository.path_for, file_id, owner_id=owner)
         if not row or path is None:
@@ -1436,7 +1522,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     ):
         if not workspace_repository.enabled:
             raise HTTPException(status_code=404, detail="文件工作区未启用")
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         row = await asyncio.to_thread(workspace_repository.get, file_id, owner_id=owner)
         if not row:
             raise HTTPException(status_code=404, detail="工作区文件不存在")
@@ -1459,7 +1545,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     ):
         if document_ingest_service is None:
             raise HTTPException(status_code=404, detail="大文档后台入库未启用")
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         row = await asyncio.to_thread(workspace_repository.get, file_id, owner_id=owner)
         if not row or str(row.get("kind") or "") != "upload":
             raise HTTPException(status_code=404, detail="可重试的上传原文件不存在")
@@ -1471,7 +1557,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def workspace_cleanup(authorization: Optional[str] = Header(default=None)):
         if not workspace_repository.enabled or not bool(getattr(cfg, "file_workspace_cleanup_enabled", False)):
             raise HTTPException(status_code=404, detail="文件工作区自动清理未启用")
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         result = await asyncio.to_thread(
             workspace_repository.cleanup_expired,
             owner_id=owner,
@@ -1506,7 +1592,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     ):
         if research_report_service is None:
             raise HTTPException(status_code=404, detail="多 Agent 研究报告后台任务未启用")
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         _check_token_quota(owner)
         return await asyncio.to_thread(research_report_service.submit, req.query, owner)
 
@@ -1517,7 +1603,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     ):
         if sandbox_task_service is None:
             raise HTTPException(status_code=404, detail="长耗时沙箱后台任务未启用")
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         return await asyncio.to_thread(
             sandbox_task_service.submit,
             req.command,
@@ -1531,7 +1617,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         limit: int = 50,
         authorization: Optional[str] = Header(default=None),
     ):
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         rows = await asyncio.to_thread(
             inf.list_background_runs, owner, limit=max(1, min(int(limit or 50), 200)),
         ) if hasattr(inf, "list_background_runs") else []
@@ -1542,7 +1628,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         task_id: str,
         authorization: Optional[str] = Header(default=None),
     ):
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
         row = next((item for item in rows if str(item.get("run_id") or "") == task_id), None)
         if not row:
@@ -1555,7 +1641,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         after_seq: int = 0,
         authorization: Optional[str] = Header(default=None),
     ):
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
         row = next((item for item in rows if str(item.get("run_id") or "") == task_id), None)
         if not row:
@@ -1574,7 +1660,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         task_id: str,
         authorization: Optional[str] = Header(default=None),
     ):
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
         row = next((item for item in rows if str(item.get("run_id") or "") == task_id), None)
         if not row:
@@ -1595,7 +1681,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         task_id: str,
         authorization: Optional[str] = Header(default=None),
     ):
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
         row = next((item for item in rows if str(item.get("run_id") or "") == task_id), None)
         if not row:
@@ -1629,7 +1715,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     ):
         if document_ingest_service is None:
             raise HTTPException(status_code=404, detail="大文档后台入库未启用")
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         try:
             result = await asyncio.to_thread(document_ingest_service.status, task_id, owner)
         except KeyError as exc:
@@ -1651,7 +1737,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     ):
         if document_ingest_service is None:
             raise HTTPException(status_code=404, detail="大文档后台入库未启用")
-        owner = _user_id_from_auth(authorization, "default_user")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         try:
             result = await asyncio.to_thread(document_ingest_service.cancel, task_id, owner)
         except KeyError as exc:
@@ -1666,7 +1752,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         use_web: bool = Form(default=False),
         authorization: Optional[str] = Header(default=None),
     ):
-        user_id = _user_id_from_auth(authorization, "default_user")
+        user_id = _user_id_from_auth(authorization, "default_user", require_auth=True)
         _check_token_quota(user_id)
         max_bytes = max(1, int(getattr(cfg, "upload_max_mb", 20))) * 1024 * 1024
         content = await file.read(max_bytes + 1)
@@ -1707,7 +1793,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         artifact_id: str,
         authorization: Optional[str] = Header(default=None),
     ):
-        user_id = _user_id_from_auth(authorization, "default_user")
+        user_id = _user_id_from_auth(authorization, "default_user", require_auth=True)
         path = multimodal_service.artifact_for_user(user_id, artifact_id)
         if path is None:
             raise HTTPException(status_code=404, detail="多模态产物不存在或无权访问")
@@ -1715,8 +1801,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.delete("/api/documents/{doc_id}")
     async def delete_document(doc_id: str, authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, "default_user")
             if hasattr(inf, "delete_uploaded_document_status"):
                 result = await asyncio.to_thread(inf.delete_uploaded_document_status, doc_id, owner_id=owner)
                 return {**result, "success": result.get("status") == "completed", "accepted": True}
@@ -1728,8 +1814,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/documents/delete")
     async def delete_document_post(req: DocumentDeleteRequest, authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, "default_user")
             if hasattr(inf, "delete_uploaded_document_status"):
                 result = await asyncio.to_thread(inf.delete_uploaded_document_status, req.doc_id, owner_id=owner)
                 return {**result, "success": result.get("status") == "completed", "accepted": True}
@@ -1741,8 +1827,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/docs/delete")
     async def delete_docs_post(req: DocumentHashDeleteRequest, authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, "default_user")
             if hasattr(inf, "delete_uploaded_document_status"):
                 result = await asyncio.to_thread(inf.delete_uploaded_document_status, req.doc_hash, owner_id=owner)
                 return {"ok": result.get("status") == "completed", "doc_hash": req.doc_hash, **result, "success": result.get("status") == "completed"}
@@ -1758,7 +1844,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         limit: int = 5000,
         authorization: Optional[str] = Header(default=None),
     ):
-        _user_id_from_auth(authorization, "default_user")
+        _user_id_from_auth(authorization, "default_user", require_auth=bool(repair_orphans))
         try:
             if repair_orphans and str(os.environ.get("AGI_ALLOW_RAG_REPAIR") or "").lower() not in {"1", "true", "yes", "on"}:
                 raise HTTPException(status_code=403, detail="修复操作需显式开启 AGI_ALLOW_RAG_REPAIR")
@@ -1770,7 +1856,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/rag/consistency/retry")
     async def rag_consistency_retry(authorization: Optional[str] = Header(default=None)):
-        _user_id_from_auth(authorization, "default_user")
+        _user_id_from_auth(authorization, "default_user", require_auth=True)
         return await asyncio.to_thread(inf.retry_rag_consistency_jobs, limit=50)
 
     @app.get("/api/documents")
@@ -1824,7 +1910,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return {"documents": docs, "success": True}
 
     @app.post("/api/documents")
-    async def documents_create(req: DocumentCreateRequest):
+    async def documents_create(req: DocumentCreateRequest, authorization: Optional[str] = Header(default=None)):
+        _user_id_from_auth(authorization, "default_user", require_auth=True)
         if hasattr(inf, "write_document"):
             data = await asyncio.to_thread(
                 inf.write_document,
@@ -1897,7 +1984,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         }
 
     @app.post("/api/documents/{document_id}/ingest")
-    async def document_ingest(document_id: str, req: DocumentIngestRequest):
+    async def document_ingest(
+        document_id: str,
+        req: DocumentIngestRequest,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        _user_id_from_auth(authorization, "default_user", require_auth=True)
         if hasattr(inf, "get_document") or hasattr(inf, "get_document_version"):
             result = await asyncio.to_thread(agent._tool_ingest_document, {
                 "document_id": document_id,
@@ -1923,7 +2015,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return data
 
     @app.patch("/api/documents/{document_id}/metadata")
-    async def document_metadata_update(document_id: str, req: DocumentMetadataUpdateRequest):
+    async def document_metadata_update(
+        document_id: str,
+        req: DocumentMetadataUpdateRequest,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        _user_id_from_auth(authorization, "default_user", require_auth=True)
         updates = req.model_dump(exclude_none=True)
         try:
             result = await asyncio.to_thread(inf.update_rag_document_metadata, document_id, updates)
@@ -1954,8 +2051,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             agent._release_request_runtime()
 
     @app.post("/api/rag/query")
-    async def rag_query(req: RAGQueryRequest):
+    async def rag_query(req: RAGQueryRequest, authorization: Optional[str] = Header(default=None)):
         try:
+            req.user_id = _user_id_from_auth(authorization, req.user_id)
             if req.retrieve_only:
                 results, context, diagnostics = await asyncio.to_thread(
                     _rag_retrieve_request,
@@ -1982,8 +2080,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/tools/mcp")
-    async def register_mcp_tool(req: MCPRegisterRequest):
+    async def register_mcp_tool(req: MCPRegisterRequest, authorization: Optional[str] = Header(default=None)):
         try:
+            _user_id_from_auth(authorization, "default_user", require_auth=True)
             name = req.name.strip()
             description = req.description.strip()
             endpoint = req.endpoint.strip()
@@ -2006,7 +2105,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.post("/api/tools/mcp/test")
-    async def test_mcp_tool(req: MCPTestRequest):
+    async def test_mcp_tool(req: MCPTestRequest, authorization: Optional[str] = Header(default=None)):
+        _user_id_from_auth(authorization, "default_user", require_auth=True)
         result = await asyncio.to_thread(_call_mcp_endpoint, req.endpoint.strip(), {})
         return {
             "success": result.success,
@@ -2074,8 +2174,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/skills/installed")
     async def skills_installed(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             return await asyncio.to_thread(skillhub.installed, owner)
         except Exception as e:
             logger.error("SkillHub installed 接口错误: %s", e)
@@ -2083,8 +2183,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/skills/marketplace")
     async def skills_marketplace(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, user_id)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             return await asyncio.to_thread(skillhub.marketplace_payload, owner)
         except Exception as e:
             logger.error("SkillHub marketplace 接口错误: %s", e)
@@ -2092,8 +2192,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/skills/install")
     async def skills_install(req: SkillInstallRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             return await asyncio.to_thread(skillhub.install, req.skill_id, owner)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -2103,8 +2203,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/skills/uninstall")
     async def skills_uninstall(req: SkillInstallRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             return await asyncio.to_thread(skillhub.uninstall, req.skill_id, owner)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -2114,8 +2214,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/skills/toggle")
     async def skills_toggle(req: SkillToggleRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             return await asyncio.to_thread(skillhub.toggle, req.skill_id, req.enabled, owner)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -2129,8 +2229,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id: str = "default_user",
         authorization: Optional[str] = Header(default=None),
     ):
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             mode = str(req.mode or "dry-run").strip().lower()
             if mode in {"dry-run", "dry_run", "plan"}:
                 return await asyncio.to_thread(
@@ -2163,8 +2263,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id: str = "default_user",
         authorization: Optional[str] = Header(default=None),
     ):
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             return await asyncio.to_thread(paper_daily_runner.status, task_id, user_id=owner)
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e))
@@ -2179,8 +2279,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id: str = "default_user",
         authorization: Optional[str] = Header(default=None),
     ):
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             task = await asyncio.to_thread(paper_daily_runner.status, task_id, user_id=owner)
             artifacts = dict(task.get("artifacts") or {})
             if artifact_key.startswith("pdf-"):
@@ -2206,8 +2306,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id: str = "default_user",
         authorization: Optional[str] = Header(default=None),
     ):
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             return await asyncio.to_thread(paper_daily_runner.cancel, task_id, user_id=owner)
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e))
@@ -2218,8 +2318,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id: str = "default_user",
         authorization: Optional[str] = Header(default=None),
     ):
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             return await asyncio.to_thread(paper_daily_runner.retry, task_id, user_id=owner)
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e))
@@ -2231,7 +2331,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id: str = "default_user",
         authorization: Optional[str] = Header(default=None),
     ):
-        owner = _user_id_from_auth(authorization, user_id)
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         return await asyncio.to_thread(paper_daily_runner.get_schedule, user_id=owner)
 
     @app.post("/api/skills/paper-daily-digest/schedule")
@@ -2240,8 +2340,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id: str = "default_user",
         authorization: Optional[str] = Header(default=None),
     ):
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
-            owner = _user_id_from_auth(authorization, user_id)
             return await asyncio.to_thread(
                 paper_daily_runner.set_schedule,
                 user_id=owner,
@@ -2262,7 +2362,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id: str = "default_user",
         authorization: Optional[str] = Header(default=None),
     ):
-        owner = _user_id_from_auth(authorization, user_id)
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         bounded = max(1, min(int(limit or 100), 200))
 
         documents: List[Dict[str, Any]] = []
@@ -2342,7 +2442,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/memory")
     async def memory(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        user_id = _user_id_from_auth(authorization, user_id)
+        user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
         with agent.request_lock(user_id):
             agent._ensure_user_context(user_id)
             return {
@@ -2354,7 +2454,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/memory/superseded")
     async def memory_superseded(limit: int = 50, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        user_id = _user_id_from_auth(authorization, user_id)
+        user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
         with agent.request_lock(user_id):
             agent._ensure_user_context(user_id)
             items = []
@@ -2377,7 +2477,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/memory/quarantined")
     async def memory_quarantined(limit: int = 50, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        user_id = _user_id_from_auth(authorization, user_id)
+        user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
         with agent.request_lock(user_id):
             agent._ensure_user_context(user_id)
             items = []
@@ -2392,7 +2492,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/memory/quarantine")
     async def memory_quarantine(req: MemoryQuarantineRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        user_id = _user_id_from_auth(authorization, user_id)
+        user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
         with agent.request_lock(user_id):
             agent._ensure_user_context(user_id)
             ok = agent.ltm.quarantine(req.id, req.reason)
@@ -2402,7 +2502,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/memory/unquarantine")
     async def memory_unquarantine(req: MemoryQuarantineRequest, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        user_id = _user_id_from_auth(authorization, user_id)
+        user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
         with agent.request_lock(user_id):
             agent._ensure_user_context(user_id)
             ok = agent.ltm.unquarantine(req.id)
@@ -2413,7 +2513,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     @app.get("/api/snapshots")
     async def snapshots(limit: int = 50, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         try:
-            scoped_user_id = _user_id_from_auth(authorization, user_id)
+            scoped_user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
             requested = max(1, min(int(limit or 50), 200))
             raw = snapshot_repository.list(limit=max(requested * 3, 50), owner_id=scoped_user_id)
             visible = [
@@ -2422,13 +2522,15 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 if _is_user_visible_snapshot(item)
             ]
             return {"snapshots": visible[:requested], "success": True}
+        except HTTPException:
+            raise
         except Exception as e:
             logger.error("加载快照失败: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.get("/api/snapshots/{task_id}")
     async def snapshot_detail(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        scoped_user_id = _user_id_from_auth(authorization, user_id)
+        scoped_user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
         snapshot = snapshot_repository.get(task_id, owner_id=scoped_user_id)
         if not snapshot:
             raise HTTPException(status_code=404, detail="任务快照不存在")
@@ -2436,7 +2538,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/snapshots/{task_id}/replay")
     async def snapshot_replay(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        scoped_user_id = _user_id_from_auth(authorization, user_id)
+        scoped_user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
         snapshot = snapshot_repository.get(task_id, owner_id=scoped_user_id)
         if not snapshot:
             raise HTTPException(status_code=404, detail="任务快照不存在")
@@ -2444,7 +2546,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/tasks/{task_id}/trace")
     async def task_trace(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        scoped_user_id = _user_id_from_auth(authorization, user_id)
+        scoped_user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
         snapshot = snapshot_repository.get(task_id, owner_id=scoped_user_id)
         if not snapshot:
             raise HTTPException(status_code=404, detail="任务轨迹不存在")
@@ -2458,7 +2560,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         user_id: str = "default_user",
         authorization: Optional[str] = Header(default=None),
     ):
-        owner = _user_id_from_auth(authorization, user_id)
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         bounded_after = max(0, int(after_seq or 0))
         events = await asyncio.to_thread(
             agent.run_repository.list_events,
@@ -2477,7 +2579,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.get("/api/tasks/{task_id}/result")
     async def task_result(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
-        owner = _user_id_from_auth(authorization, user_id)
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         result = await asyncio.to_thread(agent.run_repository.get_result, task_id, owner)
         if not result:
             raise HTTPException(status_code=404, detail="任务结果暂不可恢复")
@@ -2492,7 +2594,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def task_resume_readonly(task_id: str, user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
         if not bool(getattr(cfg, "graph_readonly_resume_enabled", False)):
             raise HTTPException(status_code=404, detail="只读图恢复试点未启用")
-        owner = _user_id_from_auth(authorization, user_id)
+        owner = _user_id_from_auth(authorization, user_id, require_auth=True)
         try:
             return await asyncio.to_thread(recovery_service.resume, task_id, owner)
         except RecoveryCheckpointNotFound as exc:
@@ -2507,7 +2609,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         snapshot = snapshot_repository.get(task_id)
         if not snapshot:
             raise HTTPException(status_code=404, detail="任务快照不存在")
-        user_id = _user_id_from_auth(authorization, req.user_id)
+        user_id = _user_id_from_auth(authorization, req.user_id, require_auth=True)
         if not _snapshot_owned_by(snapshot, user_id):
             raise HTTPException(status_code=404, detail="任务快照不存在")
         opts = ChatOptions(

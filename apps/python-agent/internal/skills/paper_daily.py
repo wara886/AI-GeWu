@@ -150,7 +150,6 @@ class PaperDailyDigestRunner:
                     (
                         task for task in matching
                         if task.get("status") in {"failed", "cancelled", "interrupted"}
-                        and self._retry_manifest_from_task(task, int(plan["paper_count"])) is not None
                     ),
                     None,
                 )
@@ -212,6 +211,21 @@ class PaperDailyDigestRunner:
                 "stage_timings_ms": {},
             }
             self._tasks[task_id] = task
+            if retry_of:
+                retry_source_task = self._tasks.get(str(retry_of))
+                if retry_source_task and retry_source_task.get("user_id") == owner:
+                    retry_source_task.update({
+                        "success": False,
+                        "status": "superseded",
+                        "stage": "superseded",
+                        "superseded_by": task_id,
+                        "updated_at": now,
+                        "finished_at": str(retry_source_task.get("finished_at") or now),
+                    })
+                    retry_source_task.setdefault("trace", []).append({
+                        "stage": "superseded", "at": now,
+                        "message": f"重试任务已由不可变任务 {task_id} 接替",
+                    })
             for previous in invalid_completed:
                 previous.update({
                     "success": False,
@@ -328,6 +342,10 @@ class PaperDailyDigestRunner:
             ),
             None,
         )
+        if source is None:
+            source = next((task for task in candidates if self._has_partial_retry_manifest(task)), None)
+        if source is None:
+            source = candidates[0] if candidates else None
         if source is None:
             raise ValueError("没有可恢复的论文日报失败任务；请运行今日任务")
         return self.retry(str(source.get("task_id") or ""), user_id=owner)
@@ -478,9 +496,30 @@ class PaperDailyDigestRunner:
                     raise RuntimeError(f"论文清单未生成：{self._command_error(fetch)}")
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             papers = list(manifest.get("papers") or [])
+            track_counts = {
+                track: sum(1 for item in papers if item.get("track") == track)
+                for track in TRACK_LABELS
+            }
+            discovery_progress = min(45, 5 + int(len(papers) / max(1, expected_count) * 40))
+            discovery_message = (
+                f"已取得 {len(papers)}/{expected_count} 篇合法开放 PDF："
+                f"非成像光学 {track_counts['non-imaging-optics']}/{per_track}，"
+                f"Agent {track_counts['ai-agent']}/{per_track}"
+            )
+            self._update(
+                task_id,
+                progress=discovery_progress,
+                source_status=dict(manifest.get("source_status") or {}),
+                source_candidate_counts=dict(manifest.get("source_candidate_counts") or {}),
+                discovery_funnel=dict(manifest.get("discovery_funnel") or {}),
+                deduplication=dict(manifest.get("deduplication") or {}),
+                track_counts=track_counts,
+                discovery_errors=list(manifest.get("errors") or [])[-20:],
+                message=discovery_message,
+            )
             if not manifest.get("complete") or len(papers) != expected_count:
                 raise RuntimeError(
-                    f"只获得 {len(papers)}/{expected_count} 篇合法开放 PDF；请查看 manifest.json。"
+                    f"{discovery_message}；请查看来源状态和 manifest.json。"
                 )
 
             self._update(task_id, stage="analysis", progress=45, message=f"{expected_count} 篇 PDF 已下载，正在阅读全文并提取创新点与实验结果")
@@ -846,7 +885,7 @@ JSON 字段：
                     table_pages.append(page_index + 1)
             page_texts.append(text)
         diagnostics = {
-            "engine": "PyPDF2 + pdfplumber + OCR fallback",
+            "engine": "pypdf + pdfplumber + OCR fallback",
             "page_count": len(page_texts),
             "ocr_pages": ocr_pages,
             "table_pages": table_pages,
@@ -1046,11 +1085,76 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
             return None
         manifest = self._retry_manifest_from_task(source, expected_count)
         if manifest is None:
+            manifest = self._partial_retry_manifest_from_task(source, task, expected_count)
+        if manifest is None:
             return None
         reused = dict(manifest)
         reused["retry_of"] = retry_of
         reused["reused_downloads"] = True
         return reused
+
+    def _partial_retry_manifest_from_task(
+        self,
+        source: Dict[str, Any],
+        target_task: Dict[str, Any],
+        expected_count: int,
+    ) -> Optional[Dict[str, Any]]:
+        source_path = Path(str(source.get("run_dir") or "")).expanduser().resolve() / "manifest.json"
+        try:
+            manifest = json.loads(source_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        raw_papers = [item for item in (manifest.get("papers") or []) if isinstance(item, dict)]
+        if not raw_papers or len(raw_papers) >= expected_count:
+            return None
+        per_track = int(target_task.get("papers_per_track") or 2)
+        target_run_dir = Path(str(target_task.get("run_dir") or "")).expanduser().resolve()
+        copied: list[Dict[str, Any]] = []
+        counts = {track: 0 for track in TRACK_LABELS}
+        for raw in raw_papers:
+            track = str(raw.get("track") or "")
+            if track not in counts or counts[track] >= per_track:
+                continue
+            source_pdf = Path(str(raw.get("pdf_path") or "")).expanduser().resolve()
+            if not self._valid_pdf(source_pdf):
+                continue
+            sha256 = str(raw.get("sha256") or "").strip().lower() or self._sha256_file(source_pdf)
+            if sha256 != self._sha256_file(source_pdf):
+                continue
+            target_dir = target_run_dir / track
+            target_dir.mkdir(parents=True, exist_ok=True)
+            target_pdf = target_dir / f"{sha256}.pdf"
+            if not target_pdf.exists():
+                try:
+                    os.link(source_pdf, target_pdf)
+                except OSError:
+                    shutil.copy2(source_pdf, target_pdf)
+            item = dict(raw)
+            item.update({"pdf_path": str(target_pdf), "sha256": sha256, "reused_existing": True})
+            copied.append(item)
+            counts[track] += 1
+        if not copied:
+            return None
+        reused = dict(manifest)
+        reused.update({
+            "papers": copied,
+            "complete": False,
+            "partial_retry": True,
+            "partial_reused_count": len(copied),
+        })
+        return reused
+
+    def _has_partial_retry_manifest(self, source: Dict[str, Any]) -> bool:
+        path = Path(str(source.get("run_dir") or "")).expanduser().resolve() / "manifest.json"
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        return any(
+            isinstance(item, dict)
+            and self._valid_pdf(Path(str(item.get("pdf_path") or "")).expanduser().resolve())
+            for item in (manifest.get("papers") or [])
+        )
 
     def _retry_manifest_from_task(self, source: Dict[str, Any], expected_count: int) -> Optional[Dict[str, Any]]:
         path = Path(str(source.get("run_dir") or "")).expanduser().resolve() / "manifest.json"
@@ -1385,6 +1489,13 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
             recorded_sha256 = str(paper.get("sha256") or "").strip().lower()
             if recorded_sha256 and self._sha256_file(path) != recorded_sha256:
                 return False
+            validation = paper.get("pdf_validation") if isinstance(paper.get("pdf_validation"), dict) else {}
+            if validation and (
+                not bool(validation.get("valid"))
+                or int(validation.get("page_count") or 0) < 1
+                or not str(validation.get("parser") or "").strip()
+            ):
+                return False
         counts = {
             track: sum(1 for paper in papers if str(paper.get("track") or "") == track)
             for track in TRACK_LABELS
@@ -1574,6 +1685,29 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
                 self._persist_tasks_locked()
         return removed
 
+    def purge_user(self, user_id: str) -> None:
+        """Remove completed local task metadata and artifacts for one owner."""
+        owner = str(user_id or "")
+        if not owner:
+            return
+        with self._lock:
+            active = [
+                task_id
+                for task_id, task in self._tasks.items()
+                if self._owns(task, owner) and task.get("status") in {"queued", "running", "cancel_requested"}
+            ]
+            if active:
+                raise RuntimeError("仍有论文任务正在运行，暂不能删除账号")
+            for task_id in [task_id for task_id, task in self._tasks.items() if self._owns(task, owner)]:
+                self._tasks.pop(task_id, None)
+                self._cancel_events.pop(task_id, None)
+            self._schedules.pop(owner, None)
+            self._persist_tasks_locked()
+            self._persist_schedules_locked()
+        user_root = self._user_root(owner).resolve()
+        if user_root.is_relative_to(self.output_root.resolve()):
+            shutil.rmtree(user_root, ignore_errors=True)
+
     def _persist_tasks_locked(self) -> None:
         self._write_json(self._tasks_path, self._tasks)
 
@@ -1627,6 +1761,7 @@ baselines 最多 6 项；limitations 最多 5 项；results 最多 10 项；每�
             task.update(values)
             task["updated_at"] = now
             if message:
+                task["message"] = message
                 task.setdefault("trace", []).append({"stage": task.get("stage"), "at": task["updated_at"], "message": message})
             snapshot = dict(task)
             self._persist_tasks_locked()

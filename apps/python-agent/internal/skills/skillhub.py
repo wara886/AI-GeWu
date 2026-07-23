@@ -166,6 +166,13 @@ class SkillHubService:
         self._write_state(state, user_id)
         return {"ok": True, "success": True, "skill_id": clean_id, "enabled": bool(enabled)}
 
+    def purge_user(self, user_id: str) -> None:
+        """Remove filesystem state after an authenticated account deletion."""
+        target = os.path.realpath(self._user_root(user_id))
+        root = os.path.realpath(self.data_dir)
+        if target != root and os.path.commonpath([root, target]) == root:
+            shutil.rmtree(target, ignore_errors=True)
+
     def active_instructions(
         self,
         query: str,

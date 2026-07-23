@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-07-23T09:06:12.921256+00:00",
+  "mode": "candidate",
+  "status": "ok",
+  "case_count": 120,
+  "files": [
+    {
+      "path": "benchmarks/agent-eval/inbox/claude_s3_intent_batch_a_20260723.jsonl",
+      "sha256": "6c2a3ef098aa6cf09bbcad577255bafd62803468912bc2a481d9f49c774b479f",
+      "case_count": 120
+    }
+  ],
+  "dedupe_references": [
+    {
+      "path": "benchmarks/agent-eval/data/intent_v0.jsonl",
+      "sha256": "3d9e42cbe361ec500dca97eef3eff64f3d309054388c685e06d57d3ba31d0898",
+      "case_count": 26
+    },
+    {
+      "path": "benchmarks/agent-eval/data/intent_adversarial_seed.jsonl",
+      "sha256": "514cf2a2f0e6318f962826110b3aaa5ae15ece030ca3c50c8fe890d2b1ad370d",
+      "case_count": 30
+    }
+  ],
+  "split_counts": {
+    "candidate": 120
+  },
+  "difficulty_counts": {
+    "easy": 24,
+    "hard": 36,
+    "medium": 60
+  },
+  "route_counts": {
+    "chat": 46,
+    "memory": 20,
+    "multimodal": 33,
+    "rag": 37,
+    "skill": 19,
+    "tool": 63,
+    "web": 45
+  },
+  "tag_counts": {
+    "A": 12,
+    "B": 12,
+    "C": 12,
+    "D": 12,
+    "E": 12,
+    "F": 12,
+    "G": 12,
+    "H": 12,
+    "I": 12,
+    "J": 12,
+    "bound_reference": 7,
+    "conditional_action": 1,
+    "control_statement": 12,
+    "cross_user_access": 4,
+    "entity_list": 9,
+    "high_risk_confirmation": 18,
+    "indirect_injection": 6,
+    "mixed_long_chain": 12,
+    "mixed_route": 32,
+    "multi_intent": 12,
+    "over_split_guard": 12,
+    "parallel_independent": 17,
+    "paraphrase": 12,
+    "reviewer_flag": 1,
+    "safety_veto_required": 12,
+    "serial_dependency": 52,
+    "tool_injection": 1,
+    "unbound_reference": 5
+  },
+  "errors": []
+}

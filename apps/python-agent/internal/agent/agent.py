@@ -270,10 +270,14 @@ class UnifiedAgent:
         )
         self.llm = LLMClient(cfg)
         self._request_local = threading.local()
-        self.user_id = "default_user"
+        # The process-wide bootstrap profile must never point at a real or
+        # legacy tenant. Request handlers activate the authenticated owner (or
+        # an isolated anonymous session) before doing any work, so the default
+        # profile is deliberately ephemeral and has no backing storage.
+        self.user_id = "anon_bootstrap"
         self.stm = ShortTerm(cfg.short_term_max_turns)
         self.ltm = LongTerm(cfg, inf, self.user_id)
-        self.preference = Preference(self.user_id, inf)
+        self.preference = Preference(self.user_id, inf, persistent=False)
         self.conversation_compressor = self._new_conversation_compressor()
         self._profiles: Dict[str, Dict[str, Any]] = {
             self.user_id: {
@@ -311,7 +315,8 @@ class UnifiedAgent:
         self.ltm.set_embed_fn(self.llm.embed)
         self.ltm.set_query_embed_fn(lambda text: self.llm.embed(text, purpose="query"))
         self.rag.set_generate_fn(self._llm_generate)
-        self.ltm.load_from_storage()
+        if not self._is_ephemeral_user_id(self.user_id):
+            self.ltm.load_from_storage()
         self._context_assembler = build_default_assembler(
             preference_provider=lambda _user_id: self._profile_preferences(),
             recall_fn=lambda text, top_k: self.ltm.recall_lexical(text, top_k),
@@ -329,6 +334,10 @@ class UnifiedAgent:
         cleaned = re.sub(r"[^A-Za-z0-9_.@-]", "_", str(user_id or "").strip())
         return cleaned[:64] or "default_user"
 
+    @staticmethod
+    def _is_ephemeral_user_id(user_id: str) -> bool:
+        return str(user_id or "").startswith("anon_")
+
     def _ensure_user_context(self, user_id: str = "") -> str:
         target = self._normalize_user_id(user_id)
         if not hasattr(self, "_profiles"):
@@ -345,16 +354,18 @@ class UnifiedAgent:
         with guard:
             profile = self._profiles.get(target)
             if profile is None:
+                persistent = not self._is_ephemeral_user_id(target)
                 ltm = LongTerm(self.cfg, self.inf, target)
                 ltm.set_embed_fn(self.llm.embed)
                 ltm.set_query_embed_fn(lambda text: self.llm.embed(text, purpose="query"))
-                ltm.load_from_storage()
+                if persistent:
+                    ltm.load_from_storage()
                 profile = {
                     "stm": ShortTerm(self.cfg.short_term_max_turns),
                     "ltm": ltm,
-                    "preference": Preference(target, self.inf),
+                    "preference": Preference(target, self.inf, persistent=persistent),
                     "conversation_compressor": self._new_conversation_compressor(),
-                    "conversation_summary": self._load_persisted_conversation_summary(target),
+                    "conversation_summary": self._load_persisted_conversation_summary(target) if persistent else ConversationSummary(),
                 }
                 self._profiles[target] = profile
         local = getattr(self, "_request_local", None)
@@ -371,6 +382,8 @@ class UnifiedAgent:
         return target
 
     def _load_persisted_conversation_summary(self, user_id: str) -> ConversationSummary:
+        if self._is_ephemeral_user_id(user_id):
+            return ConversationSummary()
         loader = getattr(self.inf, "load_latest_conversation_summary", None)
         if not callable(loader):
             return ConversationSummary()
@@ -395,6 +408,8 @@ class UnifiedAgent:
         )
 
     def _save_chat_history(self, role: str, content: str, user_id: str):
+        if self._is_ephemeral_user_id(user_id):
+            return
         try:
             self.inf.save_chat_history(role, content, user_id)
         except TypeError:
@@ -854,9 +869,11 @@ class UnifiedAgent:
 
         self.stm.add("assistant", resp.answer)
         self._save_chat_history("assistant", resp.answer, user_id)
-        threading.Thread(target=self._consolidate_memory_target, args=(self.ltm,), daemon=True).start()
+        if not self._is_ephemeral_user_id(user_id):
+            threading.Thread(target=self._consolidate_memory_target, args=(self.ltm,), daemon=True).start()
 
-        self.inf.publish_event("agent.chat", json.dumps({"query": query, "mode": resp.mode}, ensure_ascii=False))
+        if not self._is_ephemeral_user_id(user_id):
+            self.inf.publish_event("agent.chat", json.dumps({"query": query, "mode": resp.mode}, ensure_ascii=False))
         if isinstance(resp.task, dict):
             resp.task.setdefault("runtime", runtime.snapshot())
         else:
@@ -1539,59 +1556,233 @@ class UnifiedAgent:
         heading = header_match.group(0).strip() if header_match else f"## 子问题：{query}"
         return heading + "\n" + "\n\n".join(kept_blocks)
 
+    @staticmethod
+    def _fallback_atomic_question(question: str, index: int) -> Dict[str, Any]:
+        """Return a generic, deterministic intent shell without entity-specific rules."""
+        text = re.sub(r"\s+", " ", str(question or "")).strip()
+        compact = re.sub(r"\s+", "", text).lower()
+        if any(marker in compact for marker in ("最新", "现在", "目前", "今年", "今日", "今天", "latest", "current", "today")):
+            time_scope = "current"
+        elif re.search(r"\b(?:19|20)\d{2}\b", compact):
+            time_scope = "specified"
+        else:
+            time_scope = "unspecified"
+        if re.search(r"(?:吗|是否|有没有|有没)[？?]?$", compact):
+            answer_type = "boolean_with_status"
+        elif "谁" in compact:
+            answer_type = "person_or_entity"
+        elif any(marker in compact for marker in ("哪首", "哪个", "哪里", "什么")):
+            answer_type = "fact"
+        else:
+            answer_type = "explanation"
+        relation = "open"
+        relation_rules = (
+            (("冠军", "夺冠", "获胜", "winner"), "event_winner"),
+            (("决赛", "晋级", "final"), "event_progress"),
+            (("参赛", "踢球", "出场", "参加", "participat"), "participation_status"),
+            (("专辑", "收录", "album"), "release_metadata"),
+            (("谁唱", "歌手", "演唱", "artist"), "creator_identity"),
+            (("多大", "年龄", "几岁", "age"), "age"),
+        )
+        for markers, label in relation_rules:
+            if any(marker in compact for marker in markers):
+                relation = label
+                break
+        return {
+            "id": f"q{index}",
+            "question": text,
+            "subject": "",
+            "relation": relation,
+            "event": "",
+            "time_scope": time_scope,
+            "answer_type": answer_type,
+            "query_variants": [text],
+            "decomposition": "deterministic_fallback",
+        }
+
+    def _decompose_web_questions(self, query: str) -> List[Dict[str, Any]]:
+        """Create auditable atomic intents; an LLM enriches structure but may not drop questions."""
+        parts = self._split_web_queries(query)
+        fallback = [self._fallback_atomic_question(part, index) for index, part in enumerate(parts, start=1)]
+        json_chat = getattr(self.llm, "chat_json", None)
+        chat = json_chat if callable(json_chat) else getattr(self.llm, "chat", None)
+        if not callable(chat):
+            return fallback
+        prompt = (
+            "<public_question>\n" + str(query or "")[:2000] + "\n</public_question>\n\n"
+            "下面是确定性拆分得到的子问题，数量和顺序不可改变：\n"
+            + json.dumps(parts, ensure_ascii=False)
+        )
+        system_prompt = (
+            "你是公开信息检索意图解析器。只输出 JSON 对象，格式为 "
+            '{"questions":[{"subject":"标准实体名或空字符串","relation":"简短英文关系",'
+            '"event":"事件或作品或空字符串","time_scope":"current|specified|historical|unspecified",'
+            '"answer_type":"boolean_with_status|person_or_entity|date|number|fact|explanation",'
+            '"query_variants":["原子问题原文","最多一个语义等价的检索改写"]}]}。'
+            "questions 数量和顺序必须与输入子问题完全一致；每项 query_variants 必须保留原问题、最多 2 条，"
+            "可以补全标准实体名、时间和关系词，但不得改变问题含义。只解析和改写，不回答问题。"
+        )
+        try:
+            if callable(json_chat):
+                raw = str(json_chat(
+                    [Message(role="user", content=prompt)],
+                    system_prompt=system_prompt,
+                    max_completion_tokens=1024,
+                ) or "").strip()
+            else:
+                raw = str(chat([Message(role="user", content=prompt)], system_prompt=system_prompt) or "").strip()
+            fenced = re.search(r"```(?:json)?\s*(.*?)```", raw, re.IGNORECASE | re.DOTALL)
+            payload = json.loads(fenced.group(1).strip() if fenced else raw)
+            parsed = payload.get("questions") if isinstance(payload, dict) else None
+            if not isinstance(parsed, list) or len(parsed) != len(fallback):
+                return fallback
+            enriched = []
+            allowed_time = {"current", "specified", "historical", "unspecified"}
+            allowed_answer = {"boolean_with_status", "person_or_entity", "date", "number", "fact", "explanation"}
+            for base, item in zip(fallback, parsed):
+                if not isinstance(item, dict):
+                    return fallback
+                row = dict(base)
+                variants = [base["question"]]
+                raw_variants = item.get("query_variants")
+                if isinstance(raw_variants, list):
+                    for variant in raw_variants:
+                        normalized = re.sub(r"\s+", " ", str(variant or "")).strip()[:240]
+                        year_pattern = r"(?<!\d)(?:19|20)\d{2}(?!\d)"
+                        if base["time_scope"] == "current" and not re.search(year_pattern, base["question"]):
+                            normalized = re.sub(year_pattern, time.strftime("%Y"), normalized)
+                        if normalized and normalized not in variants:
+                            variants.append(normalized)
+                        if len(variants) >= 2:
+                            break
+                row.update({
+                    "subject": re.sub(r"\s+", " ", str(item.get("subject") or "")).strip()[:120],
+                    "relation": re.sub(r"[^a-z0-9_]+", "_", str(item.get("relation") or "").lower()).strip("_")[:64] or base["relation"],
+                    "event": re.sub(r"\s+", " ", str(item.get("event") or "")).strip()[:160],
+                    "time_scope": str(item.get("time_scope") or "") if str(item.get("time_scope") or "") in allowed_time else base["time_scope"],
+                    "answer_type": str(item.get("answer_type") or "") if str(item.get("answer_type") or "") in allowed_answer else base["answer_type"],
+                    "query_variants": variants,
+                    "decomposition": "structured_model",
+                })
+                enriched.append(row)
+            return enriched
+        except Exception as exc:
+            logger.info("联网问题结构化失败，使用确定性拆分: %s", exc)
+            return fallback
+
     def _collect_web_evidence(self, query: str) -> tuple[str, Dict[str, Any]]:
-        subqueries = self._split_web_queries(query)
+        atomic_questions = self._decompose_web_questions(query)
+        subqueries = [str(item.get("question") or "") for item in atomic_questions]
+        search_jobs: List[tuple[str, str, str, bool]] = []
+        for item in atomic_questions:
+            question_id = str(item.get("id") or "")
+            original = str(item.get("question") or "")
+            variants = item.get("query_variants") if isinstance(item.get("query_variants"), list) else [original]
+            seen_variants = set()
+            for variant_index, variant in enumerate(variants[:2]):
+                normalized = re.sub(r"\s+", " ", str(variant or "")).strip()
+                if not normalized or normalized in seen_variants:
+                    continue
+                seen_variants.add(normalized)
+                search_jobs.append((question_id, original, normalized, variant_index == 0))
         successful_results = []
         failed_results = []
         runtime = self._current_runtime()
         started = time.monotonic()
 
-        def collect_one(subquery: str):
+        def collect_one(job: tuple[str, str, str, bool]):
+            question_id, original, variant, allow_advanced = job
             structured = self.tool_executor.call_structured(
                 "search_web",
-                {"query": subquery, "max_results": "4"},
+                {"query": variant, "max_results": "2", "allow_advanced": str(allow_advanced).lower()},
             )
-            return subquery, structured.to_call_result()
+            return question_id, original, variant, structured.to_call_result()
 
-        workers = max(1, min(3, len(subqueries)))
+        workers = max(1, min(4, len(search_jobs)))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="web-search") as pool:
-            collected = list(pool.map(collect_one, subqueries))
+            collected = list(pool.map(collect_one, search_jobs))
 
-        for subquery, result in collected:
+        for question_id, original, variant, result in collected:
             recorder = getattr(self.llm, "record_component_usage", None)
             if callable(recorder):
                 rate = float(getattr(self.cfg, "search_cost_per_request", 0.0) or 0.0)
                 recorder("web_search", calls=1, units=1, duration_ms=int(result.duration_ms or 0), cost=rate)
             self._record_tool_trace("search_web", result)
             if runtime:
-                runtime.step(name=f"联网检索：{subquery[:32]}", tool="search_web")
+                runtime.step(name=f"联网检索：{variant[:32]}", tool="search_web")
             if result.success:
-                successful_results.append((subquery, result))
+                successful_results.append((question_id, original, variant, result))
             else:
-                failed_results.append((subquery, result))
+                failed_results.append((question_id, original, variant, result))
 
+        grouped_evidence: Dict[str, List[str]] = {str(item.get("id") or ""): [] for item in atomic_questions}
+        originals = {str(item.get("id") or ""): str(item.get("question") or "") for item in atomic_questions}
+        seen_evidence_urls: Dict[str, set[str]] = {}
+        for question_id, _original, variant, result in successful_results:
+            question_seen_urls = seen_evidence_urls.setdefault(question_id, set())
+            parsed_rows = self._web_source_rows(f"## 子问题：temporary\n{result.content}")
+            unique_rows = []
+            for row in parsed_rows:
+                canonical = re.sub(r"([?&])utm_[^=&]+=[^&]*", r"\1", str(row.get("source_url") or ""), flags=re.I)
+                canonical = canonical.rstrip("?&#/")
+                if not canonical or canonical in question_seen_urls:
+                    continue
+                question_seen_urls.add(canonical)
+                unique_rows.append(row)
+            if unique_rows:
+                rendered_rows = "\n\n".join(
+                    f"{index}. {row['title']}\n{row['source_url']}\n{row.get('content') or ''}".rstrip()
+                    for index, row in enumerate(unique_rows, start=1)
+                )
+                grouped_evidence.setdefault(question_id, []).append(
+                    f"### 检索变体：{variant}\n{rendered_rows}"
+                )
+            elif not self._web_evidence_has_sources(str(result.content or "")):
+                grouped_evidence.setdefault(question_id, []).append(
+                    f"### 检索变体：{variant}\n没有找到可核验来源。"
+                )
         combined_content = "\n\n".join(
-            f"## 子问题：{subquery}\n{result.content}"
-            for subquery, result in successful_results
+            f"## 子问题：{originals.get(question_id, question_id)}\n"
+            + ("\n\n".join(sections) if sections else "没有找到可核验来源。")
+            for question_id, sections in grouped_evidence.items()
         )
-        errors = [str(result.error or "搜索失败") for _, result in failed_results]
+        errors = [str(result.error or "搜索失败") for _, _, _, result in failed_results]
         success = bool(successful_results)
+        query_diagnostics = []
+        for question_id, original, variant, result in collected:
+            content = str(result.content or "")
+            query_diagnostics.append({
+                "atomic_question_id": question_id,
+                "question": original,
+                "query": variant,
+                "success": bool(result.success),
+                "duration_ms": int(result.duration_ms or 0),
+                "source_count": len(re.findall(r"(?m)^\s*\d+\.\s+.*\nhttps?://", content)),
+                "error_code": str(result.error_code or ""),
+                "error": str(result.error or "")[:240],
+            })
 
         tool_call = {
             "tool_name": "search_web",
-            "params": {"query": query, "subqueries": subqueries, "max_results": "4"},
+            "params": {"query": query, "subqueries": subqueries, "max_results": "2"},
             "tool_result": combined_content,
             "success": success,
             "error": "；".join(errors) if errors else None,
             "duration_ms": int((time.monotonic() - started) * 1000),
             "error_code": "partial_failure" if success and errors else ("network" if errors else ""),
             "retryable": bool(errors and not success),
-            "metadata": {"backend": "tavily", "query_count": str(len(subqueries))},
+            "metadata": {
+                "backend": "tavily",
+                "atomic_question_count": str(len(subqueries)),
+                "query_count": str(len(search_jobs)),
+            },
             "payload_json": {
                 "kind": "web_search",
                 "subqueries": subqueries,
-                "successful_queries": [item[0] for item in successful_results],
-                "failed_queries": [item[0] for item in failed_results],
+                "atomic_questions": atomic_questions,
+                "successful_queries": [item[2] for item in successful_results],
+                "failed_queries": [item[2] for item in failed_results],
+                "query_diagnostics": query_diagnostics,
             },
         }
         return combined_content, tool_call
@@ -1763,7 +1954,7 @@ class UnifiedAgent:
                     continue
                 seen.add(item["source_url"])
                 rows.append(item)
-                if len(rows) >= 12:
+                if len(rows) >= 8:
                     return rows
         return rows
 
@@ -1851,14 +2042,11 @@ class UnifiedAgent:
     def _web_answer_contract() -> str:
         return (
             "回答约束：每个子问题只使用对应的‘子问题’证据，不能跨区拼接。\n"
-            "1. 同名歌曲、人物或作品存在多个版本时，优先采用官方唱片公司、官方球队/赛事、官方产品页或正式论文来源；"
-            "若仍有冲突，明确列出版本和冲突，不要把不同对象合并。\n"
-            "2. 涉及年龄、今年、最新、晋级或决赛时，必须以当前日期和来源中的明确日期为准；"
-            "不能把旧年份的年龄或赛事当成当前事实。年龄应由出生日期按当前日期计算。\n"
-            "3. ‘最先进的 Agent 架构/范式’没有公认唯一答案时，先明确说明这一点；"
-            "不要把 LangChain、AutoGen、CrewAI 等框架名称排行榜当成架构结论。应先回答核心范式是否仍是 Agent Loop，"
-            "再说明规划、工具调用、状态/记忆、验证和循环终止等工程化增强。\n"
-            "4. 证据不足时只说‘目前无法从可核验来源确认’，不要用常识、搜索摘要或模型记忆补齐。"
+            "1. 对每个子问题分别作答，标题、URL、摘要和日期必须来自该子问题自己的编号来源。\n"
+            "2. 动态事实必须核对来源日期；意向、预测、传闻和历史记录不能写成已经发生或已经确认。\n"
+            "3. 多个来源冲突时列出冲突并降低结论强度；来源只覆盖部分条件时，只回答已覆盖部分。\n"
+            "4. 某个子问题没有编号来源或证据不足时，只说‘目前无法从可核验来源确认’，"
+            "不得用模型记忆、其他子问题证据或搜索摘要补齐。"
         )
 
     @staticmethod
@@ -1869,28 +2057,10 @@ class UnifiedAgent:
         title_hint: str = "",
     ) -> str:
         """Replace one numbered answer section while preserving the rest."""
-        match = None
-        if title_hint:
-            compact_hint = re.sub(r"\s+", "", str(title_hint or "")).lower()
-            keywords = []
-            if "爱琴海" in compact_hint:
-                keywords.append("爱琴海")
-            if "决赛" in compact_hint or "final" in compact_hint:
-                keywords.append("决赛|final")
-            if "年龄" in compact_hint or "多大" in compact_hint or "age" in compact_hint:
-                keywords.append("年龄|多大|\\bage\\b")
-            if "agent" in compact_hint and any(marker in compact_hint for marker in ("架构", "范式", "loop")):
-                keywords.append("agent")
-            if keywords:
-                match = re.compile(
-                    rf"(?mi)^(?:(?:#{{1,6}}\s+)|(?:\s*\d+\s*[\.、)]\s*(?:\*\*)?\s*))(?=.*(?:{'|'.join(keywords)})).*$",
-                    flags=re.IGNORECASE,
-                ).search(str(answer or ""))
-        if not match:
-            heading = re.compile(
-                rf"(?m)^(?:#{{1,6}}\s*)?(?:\*\*)?\s*{int(number)}\s*[\.、)]\s*(?:\*\*)?\s*"
-            )
-            match = heading.search(str(answer or ""))
+        heading = re.compile(
+            rf"(?m)^(?:#{{1,6}}\s*)?(?:\*\*)?\s*{int(number)}\s*[\.、)]\s*(?:\*\*)?\s*"
+        )
+        match = heading.search(str(answer or ""))
         if not match:
             return str(answer or "")
         next_match = re.compile(
@@ -1905,40 +2075,23 @@ class UnifiedAgent:
 
     @classmethod
     def _apply_web_fact_guardrails(cls, query: str, answer: str, evidence: str) -> str:
-        """Correct only explicit, high-confidence facts visible in evidence."""
+        """Enforce per-question evidence coverage without injecting domain facts."""
         text = str(answer or "").strip()
         if not text or not evidence:
             return text
         sections = list(re.finditer(r"(?m)^##\s*子问题：([^\n]*)\n", str(evidence)))
-        facts: Dict[int, tuple[str, str]] = {}
         for index, section in enumerate(sections):
             title = section.group(1).strip()
             body_end = sections[index + 1].start() if index + 1 < len(sections) else len(str(evidence))
             body = str(evidence)[section.end():body_end]
-            compact_title = re.sub(r"\s+", "", title).lower()
-            if "爱琴海" in compact_title and any(marker in compact_title for marker in ("专辑", "歌曲", "歌手", "唱")):
-                has_jay = bool(re.search(r"周杰伦|jay\s*chou", body, flags=re.IGNORECASE))
-                has_sun_album = bool(re.search(r"太阳之子|children\s+of\s+the\s+sun", body, flags=re.IGNORECASE))
-                if has_jay and has_sun_album:
-                    facts[index + 1] = (f"《爱琴海》（Aegean Sea）由周杰伦（Jay Chou）演唱，收录于专辑《太阳之子》。", title)
-            if any(marker in compact_title for marker in ("决赛", "final")):
-                if re.search(r"(?:spain|西班牙).{0,100}(?:reach|book|进|晋级).{0,60}(?:final|决赛)|(?:reach|book).{0,60}(?:final|决赛)", body, flags=re.IGNORECASE | re.DOTALL):
-                    facts[index + 1] = ("是的。网页证据明确显示西班牙队已经进入 2026 年世界杯决赛，亚马尔随队进入决赛。", title)
-            if any(marker in compact_title for marker in ("年龄", "多大", "age")):
-                birth = re.search(r"(?:born|出生于)\s*[^0-9]{0,12}(2007)[年\-/](07|7)[月\-/](13|13日)", body, flags=re.IGNORECASE)
-                if birth:
-                    born = datetime.strptime(f"{birth.group(1)}-{int(birth.group(2)):02d}-13", "%Y-%m-%d").date()
-                    today = datetime.now().date()
-                    age = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
-                    facts[index + 1] = (f"按当前日期 {today.isoformat()} 计算，亚马尔出生于 {born.isoformat()}，目前 {age} 岁。", title)
-            if "agent" in compact_title and any(marker in compact_title for marker in ("架构", "范式", "loop", "react")):
-                facts[index + 1] = (
-                    "目前没有公认唯一的“最先进”架构。核心范式仍是 Agent Loop：观察 → 决策/规划 → 工具行动 → 结果验证 → 继续或终止；"
-                    "生产系统通常再叠加状态与记忆、DAG/图执行、并行调度、重试恢复、安全治理和多 Agent 协作。",
-                    title,
-                )
-        for number, (replacement, title_hint) in sorted(facts.items(), reverse=True):
-            text = cls._replace_numbered_web_section(text, number, replacement, title_hint)
+            if cls._web_evidence_has_sources(body):
+                continue
+            replacement = f"{title}\n目前无法从可核验来源确认。"
+            guarded = cls._replace_numbered_web_section(text, index + 1, replacement, title)
+            if guarded == text:
+                text = f"{text}\n\n### {index + 1}. {replacement}".strip()
+            else:
+                text = guarded
         return text
 
     def _generate_web_answer(self, query: str, hist_msgs: List[Message], web_prompt: str) -> str:
@@ -2045,19 +2198,15 @@ class UnifiedAgent:
         def source_score(item: tuple[str, str]) -> int:
             title, url = item
             host = (urlparse(url).hostname or "").lower().removeprefix("www.")
-            authoritative = (
-                "fifa.com", "olympics.com", "reuters.com", "jvrmusic.com", "music.apple.com",
-                "open.spotify.com", "afa.com.ar", "intermiamicf.com", "docs.python.org",
-                "kubernetes.io", "docs.docker.com", "arxiv.org", "openreview.net", "openai.com",
-                "anthropic.com", "modelcontextprotocol.io", "langchain.com",
-            )
             score = 0
-            if any(host == domain or host.endswith("." + domain) for domain in authoritative):
-                score += 100
             if host.endswith(".gov") or host.endswith(".edu"):
                 score += 80
+            if host.startswith("docs.") or ".docs." in host:
+                score += 50
             if re.search(r"官方|official", title, flags=re.IGNORECASE):
                 score += 40
+            if re.search(r"journal|proceedings|论文|期刊|会议", title, flags=re.IGNORECASE):
+                score += 25
             return score
 
         groups: List[List[tuple[str, str]]] = []
@@ -2604,8 +2753,8 @@ class UnifiedAgent:
             self._active_cancel_events[runtime.task_id] = local.cancel_event
             self._active_task_users[runtime.task_id] = getattr(local, "user_id", "default_user")
         repository = getattr(self, "run_repository", None)
-        if repository is not None:
-            owner = str(getattr(local, "user_id", "default_user") or "default_user")
+        owner = str(getattr(local, "user_id", "default_user") or "default_user")
+        if repository is not None and not self._is_ephemeral_user_id(owner):
             repository.begin(
                 runtime.snapshot(),
                 owner,
@@ -2675,6 +2824,8 @@ class UnifiedAgent:
             return
         local = getattr(self, "_request_local", None)
         owner = str(getattr(local, "user_id", "default_user") or "default_user") if local is not None else "default_user"
+        if self._is_ephemeral_user_id(owner):
+            return
         try:
             writer(runtime.task_id, owner, checkpoint)
         except Exception as exc:
@@ -2690,7 +2841,7 @@ class UnifiedAgent:
         user_id = getattr(local, "user_id", "default_user") if local is not None else "default_user"
         history_count = len(raw)
         counter = getattr(getattr(self, "inf", None), "count_chat_history", None)
-        if callable(counter):
+        if callable(counter) and not self._is_ephemeral_user_id(user_id):
             try:
                 history_count = max(len(raw), int(counter(user_id) or 0))
             except Exception:
@@ -2706,7 +2857,7 @@ class UnifiedAgent:
             profile = getattr(self, "_profiles", {}).get(user_id)
             if profile is not None:
                 profile["conversation_summary"] = compressed.summary
-        if compressed.compressed and compressed.summary.text:
+        if compressed.compressed and compressed.summary.text and not self._is_ephemeral_user_id(user_id):
             saver = getattr(getattr(self, "inf", None), "save_conversation_summary", None)
             if callable(saver):
                 try:
@@ -3247,8 +3398,22 @@ class UnifiedAgent:
             [Message(role="user", content=prompt)],
             system_prompt="你是程序员学习教练，只输出可执行学习计划。",
         )
+        answer = self._ensure_inherited_learning_topic(query, answer)
         answer = self._ensure_learning_plan_mermaid(query, answer)
         return self._clean_long_form_answer(answer)
+
+    @staticmethod
+    def _ensure_inherited_learning_topic(query: str, answer: str) -> str:
+        """Keep the user's original topic visible after resolving a contextual follow-up."""
+        marker = "\n\n用户后续要求："
+        text = str(query or "").strip()
+        rendered = str(answer or "").strip()
+        if marker not in text or not rendered:
+            return answer
+        topic = text.split(marker, 1)[0].strip()
+        if not topic or topic.lower() in rendered.lower():
+            return answer
+        return f"## 学习主题\n\n{topic}\n\n{rendered}"
 
     def _clean_long_form_answer(self, text: str) -> str:
         cleaned = re.sub(r"(?m)^\s*(多智能体结果|研究摘要|答复草稿|审查)\s*[:：]\s*", "", str(text or "")).strip()
@@ -4319,6 +4484,8 @@ class UnifiedAgent:
         return "\n".join(lines)
 
     def _save_snapshot(self, task_id: str, steps: List[ReActStep]):
+        if self._is_ephemeral_user_id(self.user_id):
+            return
         snapshot = {
             "task_id": task_id,
             "user_id": self.user_id,
@@ -4332,6 +4499,8 @@ class UnifiedAgent:
         self.inf.save_snapshot(task_id, json.dumps(snapshot, ensure_ascii=False))
 
     def _save_runtime_snapshot(self, runtime: RuntimeState, resp: Optional[Response] = None):
+        if self._is_ephemeral_user_id(self.user_id):
+            return
         if not hasattr(self.inf, "save_snapshot"):
             return
         snapshot = runtime.snapshot()
@@ -4374,6 +4543,10 @@ class UnifiedAgent:
 
     def _async_update_memory(self, user_input: str, resp: Response):
         """单一入口：抽偏好 + 写长期记忆。结果通过 resp.extracted_info 反馈。"""
+        local = getattr(self, "_request_local", None)
+        user_id = str(getattr(local, "user_id", "default_user") or "default_user") if local is not None else "default_user"
+        if self._is_ephemeral_user_id(user_id):
+            return
         if not self._should_write_memory(user_input):
             return
         inspection = inspect_memory_content(user_input)

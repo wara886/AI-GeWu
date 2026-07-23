@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { createSSEParser, currentUserId, parseSSEBlock, withUser } from '../src/api.js'
+import { ApiError, authHeaders, createSSEParser, currentUserId, parseSSEBlock, request, withUser } from '../src/api.js'
 import { attachmentError, imageFromClipboard, MAX_ATTACHMENT_BYTES } from '../src/attachments.js'
 
 test('parseSSEBlock parses JSON and multiline payloads', () => {
@@ -29,6 +29,7 @@ test('withUser does not append duplicate user id', () => {
 })
 
 test('anonymous browser cannot reuse a stored authenticated user id', () => {
+  const session = new Map([['agi_anonymous_session', 'anonymous-session-1234567890']])
   globalThis.localStorage = {
     getItem(key) {
       if (key === 'agi_auth_token') return ''
@@ -36,8 +37,16 @@ test('anonymous browser cannot reuse a stored authenticated user id', () => {
       return ''
     },
   }
-  assert.equal(currentUserId(), 'default_user')
+  globalThis.sessionStorage = {
+    getItem: key => session.get(key) || '',
+    setItem: (key, value) => session.set(key, value),
+  }
+  assert.equal(currentUserId(), 'anon_anonymous-session-1234567890')
+  const headers = authHeaders()
+  assert.equal(headers.get('X-Anonymous-Session'), 'anonymous-session-1234567890')
+  assert.equal(headers.has('Authorization'), false)
   delete globalThis.localStorage
+  delete globalThis.sessionStorage
 })
 
 test('clipboard image uses the same attachment validation path as file selection', () => {
@@ -49,4 +58,26 @@ test('clipboard image uses the same attachment validation path as file selection
   assert.equal(attachmentError(image), '')
   assert.equal(attachmentError({ type: 'application/pdf', size: 1024 }), '仅支持 JPEG/PNG/GIF/WebP/BMP 图片和 MP3/WAV 音频')
   assert.equal(attachmentError({ type: 'image/png', size: MAX_ATTACHMENT_BYTES + 1 }), '附件不能超过 20 MB')
+})
+
+test('network disconnect is not reported as a task failure', async () => {
+  globalThis.localStorage = { getItem: () => '' }
+  globalThis.sessionStorage = {
+    getItem: () => 'anonymous-session-1234567890',
+    setItem: () => {},
+  }
+  globalThis.window = { location: { protocol: 'http:' } }
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch') }
+
+  await assert.rejects(
+    request('/api/background/tasks'),
+    error => error instanceof ApiError
+      && error.payload?.error_code === 'service_disconnected'
+      && error.message.includes('任务状态未知'),
+  )
+
+  delete globalThis.fetch
+  delete globalThis.window
+  delete globalThis.localStorage
+  delete globalThis.sessionStorage
 })

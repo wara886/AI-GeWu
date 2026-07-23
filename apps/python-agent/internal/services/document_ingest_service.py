@@ -7,7 +7,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict
 
-from PyPDF2 import PdfReader
+from pypdf import PdfReader
 
 
 DOCUMENT_INGEST_KIND = "document_ingest"

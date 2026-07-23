@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+from urllib import request
 from pathlib import Path
 from typing import List
 
@@ -27,6 +28,31 @@ def _run(name: str, command: List[str], cwd: Path) -> str:
     if completed.returncode:
         raise RuntimeError(f"{name} failed with exit code {completed.returncode}")
     return completed.stdout
+
+
+def _probe_llm_provider(base_url: str) -> None:
+    payload = json.dumps({
+        "message": "不用知识库，用一句话解释 Python 生成器的作用。",
+        "explicit": True,
+        "use_rag": False,
+    }, ensure_ascii=False).encode("utf-8")
+    req = request.Request(
+        base_url.rstrip("/") + "/api/chat",
+        data=payload,
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "X-Anonymous-Session": "release-gate-provider-probe",
+        },
+        method="POST",
+    )
+    with request.urlopen(req, timeout=90) as response:
+        data = json.loads(response.read().decode("utf-8") or "{}")
+    answer = str(data.get("answer") or "")
+    if "模型服务暂时不可用" in answer or "模拟 LLM 回复" in answer:
+        raise RuntimeError("LLM provider unavailable; stop before expensive live gates")
+    if not answer.strip():
+        raise RuntimeError("LLM provider returned an empty preflight answer")
 
 
 def main() -> int:
@@ -52,6 +78,8 @@ def main() -> int:
         _run("release-baseline", [python, "scripts/verify_release_baseline.py"], APP_ROOT)
         _run("whitespace", ["git", "diff", "--check"], REPO_ROOT)
         if args.base_url:
+            print("[release-gate] provider-preflight")
+            _probe_llm_provider(args.base_url)
             _run("client-smoke", [python, "scripts/client_smoke.py", "--base-url", args.base_url], APP_ROOT)
             trace_smoke = APP_ROOT / "scripts" / "trace_recovery_smoke.py"
             if trace_smoke.exists():

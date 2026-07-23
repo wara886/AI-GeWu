@@ -37,6 +37,9 @@ class Client:
         self._local_embedder: Optional[LocalBGEEmbedder] = None
         self._usage_local = threading.local()
         self._usage_lock = threading.RLock()
+        self._provider_state_lock = threading.RLock()
+        self._provider_blocked_until = 0.0
+        self._provider_block_reason = ""
         self._usage_totals = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -59,7 +62,17 @@ class Client:
             answer = self._mock(messages)
             self._record_usage(self._estimate_input(messages, system_prompt), self._estimate_tokens(answer), estimated=True)
             return answer
+        if self._provider_is_blocked():
+            return MODEL_UNAVAILABLE_MESSAGE
         try:
+            # Reasoning gateways may terminate a long non-streaming request
+            # before the model produces its first byte (for example HTTP 524).
+            # Aggregate SSE internally for ordinary chat while keeping the
+            # strict JSON path non-streaming.
+            if str(getattr(self.cfg, "llm_reasoning_effort", "") or "").strip():
+                streamed = "".join(self._call_chat_stream(system_prompt, messages))
+                if streamed.strip():
+                    return streamed
             return self._call_chat(system_prompt, messages)
         except Exception as e:
             logger.error("LLM API 调用失败: %s", e)
@@ -92,6 +105,9 @@ class Client:
             self._record_usage(self._estimate_input(messages, system_prompt), self._estimate_tokens(answer), estimated=True)
             yield from _chunk_text(answer)
             return
+        if self._provider_is_blocked():
+            yield from _chunk_text(MODEL_UNAVAILABLE_MESSAGE)
+            return
         try:
             yielded = False
             for chunk in self._call_chat_stream(system_prompt, messages):
@@ -101,6 +117,9 @@ class Client:
                 return
         except Exception as e:
             logger.warning("LLM 流式 API 调用失败，回退到普通生成: %s", e)
+            if self._provider_is_blocked():
+                yield from _chunk_text(MODEL_UNAVAILABLE_MESSAGE)
+                return
 
         try:
             answer = self._call_chat(system_prompt, messages)
@@ -181,12 +200,14 @@ class Client:
         return self._post_content_payload(payload, usage_text=usage_text, system_prompt=system_prompt)
 
     def _post_content_payload(self, payload: Dict[str, Any], *, usage_text: str, system_prompt: str = "") -> str:
+        self._raise_if_provider_blocked()
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.cfg.llm_api_key}",
         }
         resp = requests.post(self.cfg.llm_api_url, headers=headers, json=payload, timeout=self._timeout)
         if resp.status_code != 200:
+            self._remember_terminal_provider_failure(resp.status_code, resp.text)
             raise RuntimeError(f"多模态 API 返回错误状态 {resp.status_code}, body: {resp.text[:1000]}")
         data = resp.json()
         if data.get("error"):
@@ -214,6 +235,7 @@ class Client:
         max_completion_tokens: Optional[int] = None,
         disable_thinking: bool = False,
     ) -> str:
+        self._raise_if_provider_blocked()
         msgs: List[Dict[str, str]] = []
         if system_prompt:
             msgs.append({"role": "system", "content": system_prompt})
@@ -224,6 +246,7 @@ class Client:
             "messages": msgs,
             "temperature": self.cfg.temperature,
         }
+        self._apply_reasoning_effort(payload)
         if response_format:
             payload["response_format"] = response_format
         if max_completion_tokens:
@@ -236,6 +259,7 @@ class Client:
         }
         resp = requests.post(self.cfg.llm_api_url, headers=headers, json=payload, timeout=self._timeout)
         if resp.status_code != 200:
+            self._remember_terminal_provider_failure(resp.status_code, resp.text)
             raise RuntimeError(f"API 返回错误状态 {resp.status_code}, body: {resp.text}")
         data = resp.json()
         if data.get("error"):
@@ -248,6 +272,7 @@ class Client:
         return answer
 
     def _call_chat_stream(self, system_prompt: str, messages: List[Message]) -> Iterator[str]:
+        self._raise_if_provider_blocked()
         msgs: List[Dict[str, str]] = []
         if system_prompt:
             msgs.append({"role": "system", "content": system_prompt})
@@ -260,6 +285,7 @@ class Client:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        self._apply_reasoning_effort(payload)
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.cfg.llm_api_key}",
@@ -272,6 +298,7 @@ class Client:
             stream=True,
         ) as resp:
             if resp.status_code != 200:
+                self._remember_terminal_provider_failure(resp.status_code, resp.text)
                 raise RuntimeError(f"API 返回错误状态 {resp.status_code}, body: {resp.text}")
             pending = ""
             collected: List[str] = []
@@ -308,7 +335,44 @@ class Client:
                         text = str(content)
                         collected.append(text)
                         yield text
-            self._record_api_usage(final_usage, messages, system_prompt, "".join(collected))
+        self._record_api_usage(final_usage, messages, system_prompt, "".join(collected))
+
+    def _apply_reasoning_effort(self, payload: Dict[str, Any]) -> None:
+        """Attach an OpenAI-compatible reasoning level only when explicitly configured."""
+        effort = str(getattr(self.cfg, "llm_reasoning_effort", "") or "").strip().lower()
+        if effort in {"low", "medium", "high"}:
+            payload["reasoning_effort"] = effort
+
+    def _provider_is_blocked(self) -> bool:
+        with self._provider_state_lock:
+            return time.monotonic() < float(self._provider_blocked_until or 0.0)
+
+    def _raise_if_provider_blocked(self) -> None:
+        with self._provider_state_lock:
+            remaining = float(self._provider_blocked_until or 0.0) - time.monotonic()
+            reason = self._provider_block_reason or "provider unavailable"
+        if remaining > 0:
+            raise RuntimeError(f"LLM provider circuit open ({reason}); retry after {remaining:.0f}s")
+
+    def _remember_terminal_provider_failure(self, status_code: int, body: str = "") -> None:
+        """Short-circuit repeated calls for credentials/balance failures.
+
+        401/402/403 are not transient transport errors. A bounded circuit keeps
+        one failed user turn or release gate from issuing many doomed calls,
+        while automatically allowing a retry after account configuration is
+        corrected without restarting the process.
+        """
+        status = int(status_code or 0)
+        if status not in {401, 402, 403}:
+            return
+        reason = {
+            401: "authentication rejected",
+            402: "insufficient account balance",
+            403: "provider access forbidden",
+        }[status]
+        with self._provider_state_lock:
+            self._provider_block_reason = reason
+            self._provider_blocked_until = max(self._provider_blocked_until, time.monotonic() + 60.0)
 
     def begin_usage(self) -> None:
         self._usage_local.current = {

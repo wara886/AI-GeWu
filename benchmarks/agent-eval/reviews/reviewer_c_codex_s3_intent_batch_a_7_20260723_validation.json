@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "status": "ok",
+  "review": "benchmarks/agent-eval/reviews/reviewer_c_codex_s3_intent_batch_a_7_20260723.json",
+  "review_sha256": "fba1c2acfa011cbcabe9a82096cc1860e1801880b54d65df879793b1be9a7256",
+  "reviewer_model": "GPT-5",
+  "same_family_reviewer": true,
+  "same_family_override_applied": true,
+  "review_count": 7,
+  "decision_counts": {
+    "abstain": 1,
+    "resolve": 6
+  },
+  "all_cases_resolved": false,
+  "errors": []
+}

@@ -2,12 +2,13 @@
 import json
 import logging
 import os
+import random
 import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import requests
 from internal.sandbox import ExecResult, exec_command_sandbox, sandbox_status
@@ -274,7 +275,7 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
 
     requested_results = max(1, min(int(args.get("max_results", 3) or 3), 8))
     expanded_query = _expand_web_search_query(query)
-    payload = {
+    payload: Dict[str, Any] = {
         "query": expanded_query,
         "search_depth": "basic",
         # Tavily's generated answer can merge unrelated claims. The product
@@ -287,14 +288,33 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
         payload["include_domains"] = official_domains
     try:
         data = _call_tavily(api_url, api_key, payload)
-        if official_domains and not (data.get("results") or []):
+        raw_results = data.get("results") or []
+        official_variant = _official_docs_query_variant(query, official_domains)
+        if official_variant and official_variant.lower() != expanded_query.lower():
+            official_payload = dict(payload)
+            official_payload["query"] = official_variant
+            official_payload["max_results"] = min(10, max(6, requested_results * 2))
+            official_data = _call_tavily(api_url, api_key, official_payload)
+            raw_results = _merge_web_results(raw_results, official_data.get("results") or [])
+        results = _filter_web_results(raw_results, limit=requested_results, query=expanded_query)
+        if official_domains and not results:
             payload.pop("include_domains", None)
             data = _call_tavily(api_url, api_key, payload)
+            results = _filter_web_results(data.get("results") or [], limit=requested_results, query=expanded_query)
+        low_coverage_threshold = min(2, requested_results)
+        allow_advanced = str(args.get("allow_advanced", "true")).strip().lower() not in {"0", "false", "no"}
+        if allow_advanced and _is_dynamic_web_query(query) and len(results) < low_coverage_threshold:
+            advanced_payload = dict(payload)
+            advanced_payload.pop("include_domains", None)
+            advanced_payload["search_depth"] = "advanced"
+            advanced_payload["max_results"] = min(12, max(8, requested_results * 3))
+            advanced = _call_tavily(api_url, api_key, advanced_payload)
+            merged = _merge_web_results(data.get("results") or [], advanced.get("results") or [])
+            results = _filter_web_results(merged, limit=requested_results, query=expanded_query)
     except Exception as e:
         logger.warning("Tavily 搜索失败: %s", e)
         return f"Tavily 搜索失败：{e}"
 
-    results = _filter_web_results(data.get("results") or [], limit=requested_results, query=expanded_query)
     lines = [f"Tavily 搜索结果：{query}"]
     if not results:
         lines.append("没有找到可核验的非社交媒体来源。")
@@ -307,17 +327,64 @@ def search_web(args: Dict[str, str], cfg: Optional[Any] = None) -> str:
 
 
 def _call_tavily(api_url: str, api_key: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    resp = requests.post(
-        api_url,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        json=payload,
-        timeout=20,
-    )
-    resp.raise_for_status()
-    return resp.json()
+    retry_statuses = {429, 500, 502, 503, 504}
+    last_error: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            resp = requests.post(
+                api_url,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=12,
+            )
+            if resp.status_code in retry_statuses and attempt < 2:
+                retry_after = str(resp.headers.get("Retry-After") or "").strip()
+                try:
+                    delay = min(4.0, max(0.0, float(retry_after)))
+                except ValueError:
+                    delay = min(4.0, (0.5 * (2 ** attempt)) + random.uniform(0.0, 0.25))
+                logger.warning("Tavily 返回 %s，%.2fs 后重试（%s/3）", resp.status_code, delay, attempt + 2)
+                time.sleep(delay)
+                continue
+            resp.raise_for_status()
+            return resp.json()
+        except requests.RequestException as exc:
+            last_error = exc
+            if attempt >= 2:
+                raise
+            delay = min(4.0, (0.5 * (2 ** attempt)) + random.uniform(0.0, 0.25))
+            logger.warning("Tavily 请求异常，%.2fs 后重试（%s/3）: %s", delay, attempt + 2, exc)
+            time.sleep(delay)
+    if last_error:
+        raise last_error
+    raise RuntimeError("Tavily 搜索未返回结果")
+
+
+def _merge_web_results(*groups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    merged: List[Dict[str, Any]] = []
+    seen = set()
+    for group in groups:
+        for item in group or []:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "").strip()
+            key = url or json.dumps(item, ensure_ascii=False, sort_keys=True)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(item)
+    return merged
+
+
+def _is_dynamic_web_query(query: str) -> bool:
+    text = str(query or "").lower()
+    return any(marker in text for marker in (
+        "最新", "现在", "目前", "今年", "今日", "今天", "实时", "参赛", "决赛", "冠军",
+        "latest", "current", "today", "live", "status", "winner", "final",
+    ))
 
 
 def _official_search_domains(query: str) -> List[str]:
@@ -330,11 +397,6 @@ def _official_search_domains(query: str) -> List[str]:
         (r"\bpostgres(?:ql)?\b", ["postgresql.org"]),
         (r"\bmilvus\b", ["milvus.io"]),
         (r"\bneo4j\b|\bcypher\b", ["neo4j.com"]),
-        (r"周杰伦|jay\s*chou", ["jvrmusic.com", "youtube.com", "music.apple.com", "open.spotify.com"]),
-        (r"梅西|lionel\s*messi|世界杯|world\s*cup", ["fifa.com", "afa.com.ar", "intermiamicf.com", "reuters.com", "espn.com"]),
-        (r"亚马尔|lamine\s*yamal", ["fifa.com", "fcbarcelona.com", "espn.com"]),
-        (r"爱琴海.*(?:专辑|歌曲|歌手|唱)|(?:专辑|歌曲|歌手|唱).{0,12}爱琴海", ["jvrmusic.com", "music.apple.com", "youtube.com"]),
-        (r"\bagent\b|智能体", ["arxiv.org", "openreview.net", "openai.com", "anthropic.com", "modelcontextprotocol.io"]),
     ]
     domains: List[str] = []
     for pattern, candidates in rules:
@@ -343,39 +405,48 @@ def _official_search_domains(query: str) -> List[str]:
     return list(dict.fromkeys(domains))[:6]
 
 
+def _official_docs_query_variant(query: str, domains: Optional[List[str]] = None) -> str:
+    """Build a generic official-document query without injecting an answer.
+
+    Mixed Chinese/English requests often rank a product homepage above the
+    requested API symbol. Keeping code-like identifiers and adding common
+    documentation facets gives the provider a second, inspectable retrieval
+    route while the original query remains part of the merged candidates.
+    """
+    text = str(query or "").strip()
+    selected_domains = list(domains or _official_search_domains(text))
+    if not selected_domains:
+        return ""
+    lowered = text.lower()
+    if not any(marker in lowered for marker in (
+        "官方", "文档", "来源", "链接", "official", "documentation", "docs", "reference", "tutorial",
+    )):
+        return ""
+    ignored = {"official", "source", "documentation", "docs", "reference", "tutorial", "link"}
+    identifiers: List[str] = []
+    for token in re.findall(r"\b[A-Za-z][A-Za-z0-9_.+-]{1,}\b", text):
+        if token.lower() in ignored or token.lower() in {item.lower() for item in identifiers}:
+            continue
+        identifiers.append(token)
+    if not identifiers:
+        return ""
+    return " ".join([
+        *identifiers[:6],
+        "documentation",
+        "tutorial",
+        "reference",
+        f"site:{selected_domains[0]}",
+    ])
+
+
 def _expand_web_search_query(query: str) -> str:
     text = str(query or "").strip()
     lowered = text.lower()
     additions: List[str] = []
-    aliases = (
-        (("周杰伦", "jay chou"), "Jay Chou JVR Music"),
-        (("梅西", "lionel messi"), "Lionel Messi"),
-        (("亚马尔", "拉明·亚马尔", "lamine yamal"), "Lamine Yamal"),
-        (("世界杯", "world cup"), "FIFA World Cup"),
-    )
-    for markers, alias in aliases:
-        if any(marker in lowered for marker in markers) and alias.lower() not in lowered:
-            additions.append(alias)
-    if "爱琴海" in lowered and any(marker in lowered for marker in ("专辑", "歌曲", "歌手", "唱")):
-        additions.extend(["Jay Chou", "JVR Music", "太阳之子", "official song"])
-    if "亚马尔" in lowered or "lamine yamal" in lowered:
-        additions.append("Spain")
-        if any(marker in lowered for marker in ("决赛", "final")):
-            additions.append("FIFA World Cup final")
-        if any(marker in lowered for marker in ("年龄", "多大", "age")):
-            additions.append("date of birth FC Barcelona official")
-    if re.search(r"\bagent\b|智能体", lowered) and any(
-        marker in lowered for marker in ("架构", "范式", "loop", "react", "最先进", "latest")
-    ):
-        additions.extend(["agent loop ReAct planning tool use state research paper", "arXiv"])
-    if (
-        re.search(r"(?<![a-z0-9])cpc(?![a-z0-9])", lowered)
-        and any(marker in lowered for marker in ("非成像", "光学", "聚光", "non-imaging", "nonimaging", "optics", "concentrator"))
-    ):
-        additions.append("Compound Parabolic Concentrator non-imaging optics optical concentrator")
-    dynamic_markers = ("最新", "现在", "目前", "今年", "参赛", "还在", "latest", "current", "today")
-    if any(marker in lowered for marker in dynamic_markers):
+    if _is_dynamic_web_query(lowered):
         additions.extend([time.strftime("%Y"), "official latest"])
+    if any(marker in lowered for marker in ("官方", "权威", "来源", "链接", "official", "source")):
+        additions.append("official source")
     return " ".join([text, *dict.fromkeys(additions)]).strip()
 
 
@@ -385,6 +456,7 @@ def _filter_web_results(results: List[Dict[str, Any]], *, limit: int, query: str
         "instagram.com",
         "tiktok.com",
         "threads.net",
+        "threads.com",
         "x.com",
         "bilibili.com",
         "zhihu.com",
@@ -393,28 +465,14 @@ def _filter_web_results(results: List[Dict[str, Any]], *, limit: int, query: str
         "douyin.com",
     }
     query_text = str(query or "").lower()
-    strict_latest_music = bool(
-        re.search(r"周杰伦|jay\s*chou", query_text)
-        and re.search(r"最新|新歌|latest|new\s+(song|single|album)", query_text)
-    )
-    optical_cpc = bool(
-        re.search(r"(?<![a-z0-9])cpc(?![a-z0-9])", query_text)
-        and any(marker in query_text for marker in ("非成像", "光学", "聚光", "non-imaging", "nonimaging", "optics", "concentrator"))
-    )
-    optical_cpc_markers = (
-        "compound parabolic", "non-imaging", "nonimaging", "optical concentrator",
-        "solar concentrator", "复合抛物面", "非成像光学",
-    )
-    latest_title_markers = (
-        "最新", "新歌", "新专辑", "首发", "发行", "主打", "latest", "new song", "new single",
-        "new album", time.strftime("%Y"),
-    )
-    candidates: List[tuple[int, Dict[str, Any]]] = []
+    query_terms = _web_relevance_terms(query_text)
+    dynamic = _is_dynamic_web_query(query_text)
+    candidates: List[tuple[float, Dict[str, Any]]] = []
     seen_urls = set()
     for item in results:
         if not isinstance(item, dict):
             continue
-        url = str(item.get("url") or "").strip()
+        url = _canonical_web_url(item.get("url"))
         try:
             host = (urlparse(url).hostname or "").lower().removeprefix("www.")
         except ValueError:
@@ -423,53 +481,75 @@ def _filter_web_results(results: List[Dict[str, Any]], *, limit: int, query: str
             continue
         title = str(item.get("title") or "").lower()
         content = str(item.get("content") or "").lower()
-        searchable = f"{title} {content} {host}"
-        if strict_latest_music and not any(marker in title for marker in latest_title_markers):
-            continue
-        if optical_cpc and not any(marker in f"{title} {content}" for marker in optical_cpc_markers):
-            continue
-        if ("亚马尔" in query_text or "lamine yamal" in query_text) and not any(
-            marker in searchable for marker in ("亚马尔", "yamal", "spain", "fifa world cup")
-        ):
-            continue
-        if "爱琴海" in query_text and any(marker in query_text for marker in ("jay chou", "jvr music", "太阳之子")) and not any(
-            marker in searchable for marker in ("爱琴海", "egean", "jay chou", "周杰伦", "太阳之子", "jvr")
-        ):
-            continue
-        if re.search(r"\bagent\b|智能体", query_text) and not any(
-            marker in searchable for marker in ("agent", "agentic", "react", "loop", "mcp", "智能体", "multi-agent")
-        ):
+        path = urlparse(url).path.lower()
+        title_terms = _web_relevance_terms(title)
+        body_terms = _web_relevance_terms(f"{content} {host} {path}")
+        title_overlap = len(query_terms & title_terms)
+        body_overlap = len(query_terms & body_terms)
+        provider_score = max(0.0, min(float(item.get("score") or 0.0), 1.0))
+        if query_terms and title_overlap == 0 and body_overlap == 0 and provider_score < 0.25:
             continue
         if url in seen_urls:
             continue
         seen_urls.add(url)
-        score = 0
-        authoritative_hosts = (
-            "fifa.com", "fcbarcelona.com", "jvrmusic.com", "music.apple.com",
-            "arxiv.org", "openreview.net", "openai.com", "anthropic.com", "modelcontextprotocol.io",
-            "reuters.com", "espn.com", "docs.", ".gov", ".edu",
-        )
-        if any(host == value or host.endswith("." + value) or value in host for value in authoritative_hosts):
-            score += 100
-        if "爱琴海" in query_text and host == "youtube.com":
-            score += 100
-        if any(marker in title for marker in ("official", "官方", "fifa", "jvr", "arxiv")):
-            score += 30
+        score = (title_overlap * 18.0) + (body_overlap * 6.0) + (provider_score * 30.0)
+        if host.endswith(".gov") or ".gov." in host or host.endswith(".edu") or ".edu." in host:
+            score += 18.0
+        if host.startswith("docs.") or any(marker in title for marker in ("official", "官方", "documentation", "docs")):
+            score += 12.0
         if any(marker in host for marker in ("medium.com", "substack.com", "blog", "bixuebihui", "datasciencedojo")):
-            score -= 25
-        if any(marker in searchable for marker in ("2026", "latest", "最新", "final", "决赛")):
-            score += 8
-        if "爱琴海" in query_text:
-            if any(marker in title for marker in ("爱琴海", "egean sea")):
-                score += 90
-            if any(marker in title for marker in ("太阳之子", "children of the sun")):
-                score += 35
-        if any(marker in query_text for marker in ("决赛", "final")):
-            score += 60 if any(marker in searchable for marker in ("决赛", "final", "championship match")) else -20
-        candidates.append((score, item))
+            score -= 12.0
+        searchable = f"{title} {content} {path}"
+        if dynamic and any(marker in searchable for marker in (time.strftime("%Y"), "latest", "current", "最新", "目前")):
+            score += 8.0
+        normalized_item = dict(item)
+        normalized_item["url"] = url
+        normalized_item["retrieval_score"] = round(score, 4)
+        candidates.append((score, normalized_item))
 
     candidates.sort(key=lambda item: item[0], reverse=True)
+    if query_terms and candidates:
+        best_score = candidates[0][0]
+        relative_floor = max(6.0, best_score * 0.35)
+        candidates = [item for item in candidates if item[0] >= relative_floor]
     return [item for _score, item in candidates[:max(1, int(limit or 1))]]
+
+
+def _canonical_web_url(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return ""
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return ""
+    tracking = {"fbclid", "gclid", "mc_cid", "mc_eid", "ref", "source"}
+    query = urlencode([
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if not key.lower().startswith("utm_") and key.lower() not in tracking
+    ])
+    path = parsed.path or "/"
+    if path != "/":
+        path = path.rstrip("/")
+    return urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), path, "", query, ""))
+
+
+def _web_relevance_terms(value: Any) -> set[str]:
+    text = str(value or "").lower()
+    terms = {token for token in re.findall(r"[a-z0-9][a-z0-9._+-]{1,}", text) if len(token) >= 2}
+    stop_zh = {"什么", "怎么", "如何", "是否", "目前", "现在", "今年", "今天", "最新", "官方", "来源", "链接"}
+    for run in re.findall(r"[\u4e00-\u9fff]{2,}", text):
+        if run not in stop_zh:
+            terms.add(run)
+        for size in (2, 3):
+            for index in range(max(0, len(run) - size + 1)):
+                token = run[index:index + size]
+                if token not in stop_zh:
+                    terms.add(token)
+    return terms
 
 
 def _sanitize_web_snippet(value: Any) -> str:

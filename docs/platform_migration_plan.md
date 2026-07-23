@@ -448,7 +448,8 @@ P0 完成后设置第一个人工停止点，确认客户端无回归再进入 P
 | 2026-07-19 | P2.1 持久化原文件 staging | `3dbcbee` | 通过 | `532 passed`、5 Vue、build、Smoke；真实上传验证同用户去重、跨用户隔离、固定 `.source`、状态映射和内部路径隐藏 | 默认关闭；仅建立可恢复源文件与元数据边界，尚未启用大文档后台入库 |
 | 2026-07-19 | P1.5 大文档不可见 staging 门禁 | `4097148` | 通过 | `532 passed`；真实 PostgreSQL 验证 staging 不进入 allowed/list/recent，publish 后一次可见，失败 staging 可清理 | 同步入库默认 `visible=TRUE`；后台 chunk 在完整发布前保持不可见 |
 | 2026-07-19 | P1.5 可恢复大文档入库 Worker | `481beee` | 通过 | `538 passed`、5 Vue、build、Smoke；真实 202 成功、运行中取消、SIGKILL 后同 task 接管；恢复任务 attempts=2，175 chunks 无重复 | 文件工作区与 Worker 均默认关闭；客户端 UI 暂不启用后台上传路径 |
-| 2026-07-19 | P1.5 多 Agent 研究报告后台化 | 本地提交见 Git 历史 | 通过 | `542 passed`；新增统一后台事件/结果契约、租约守卫的 Markdown 报告发布、用户隔离与失租约禁写 | `AGI_RESEARCH_REPORT_WORKER_ENABLED=false`；普通聊天和普通多 Agent 短答不排队 |
-| 2026-07-19 | P1.5 长耗时沙箱后台化 | 本地提交见 Git 历史 | 通过 | 专用队列、最长 300 秒执行、进程级取消、结构化 JSON 产物、租约失效禁写 | `AGI_SANDBOX_TASK_WORKER_ENABLED=false`；快速沙箱命令仍走原同步路径 |
-| 2026-07-20 | P1.5 客户端后台任务中心 | 本地提交见 Git 历史 | 通过 | `544 passed`、5 Vue、build、Client Smoke；真实浏览器复查五列任务页无控制台错误；真实沙箱任务取消后 2 秒内无残留进程 | 按原 `task_id` 轮询事件与结果；刷新后恢复，支持取消和产物下载；后台开关默认关闭 |
-| 2026-07-20 | P2.1 文件工作区生命周期收口 | 本地提交见 Git 历史 | 通过 | 原子删除失败回滚、跨用户隔离、失败任务新 ID 重试、过期输出清理；真实 PostgreSQL 验证产物列表/删除/取消后重试 | 上传原文不自动过期；`AGI_FILE_WORKSPACE_CLEANUP_ENABLED=false`；活跃任务占用文件返回 409 |
+| 2026-07-19 | P1.5 多 Agent 研究报告后台化 | `01e799e` | 通过 | `542 passed`；新增统一后台事件/结果契约、租约守卫的 Markdown 报告发布、用户隔离与失租约禁写 | `AGI_RESEARCH_REPORT_WORKER_ENABLED=false`；普通聊天和普通多 Agent 短答不排队 |
+| 2026-07-19 | P1.5 长耗时沙箱后台化 | `456eb99` | 通过 | 专用队列、最长 300 秒执行、进程级取消、结构化 JSON 产物、租约失效禁写 | `AGI_SANDBOX_TASK_WORKER_ENABLED=false`；快速沙箱命令仍走原同步路径 |
+| 2026-07-20 | P1.5 客户端后台任务中心 | `737b46e` | 通过 | `544 passed`、5 Vue、build、Client Smoke；真实浏览器复查五列任务页无控制台错误；真实沙箱任务取消后 2 秒内无残留进程 | 按原 `task_id` 轮询事件与结果；刷新后恢复，支持取消和产物下载；后台开关默认关闭 |
+| 2026-07-20 | P2.1 文件工作区生命周期收口 | `71dfc68` | 通过 | 原子删除失败回滚、跨用户隔离、失败任务新 ID 重试、过期输出清理；真实 PostgreSQL 验证产物列表/删除/取消后重试 | 上传原文不自动过期；`AGI_FILE_WORKSPACE_CLEANUP_ENABLED=false`；活跃任务占用文件返回 409 |
+| 2026-07-20 | P1.5 后台 Worker 状态可观测 | `c309985` | 通过 | `548 passed`、5 Vue、production build、Client Smoke；健康检查暴露各后台 Worker 的启用状态 | P1 核心迁移收口；后台能力继续默认关闭，P2/P3 独立推进 |

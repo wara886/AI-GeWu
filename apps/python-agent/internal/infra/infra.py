@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import threading
+import warnings
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -436,7 +437,21 @@ except ImportError:
     _HAS_KAFKA = False
 
 try:
-    from pymilvus import MilvusClient
+    # pymilvus 2.4.0 is the client compatible with the frozen Milvus 2.4
+    # server. Its import path still touches two deprecated compatibility APIs;
+    # keep the versions locked and silence only those known upstream warnings.
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="pkg_resources is deprecated as an API.*",
+            category=UserWarning,
+        )
+        warnings.filterwarnings(
+            "ignore",
+            message="The '__version_info__' attribute is deprecated.*",
+            category=DeprecationWarning,
+        )
+        from pymilvus import MilvusClient
     _HAS_MILVUS = True
 except ImportError:
     _HAS_MILVUS = False
@@ -512,7 +527,13 @@ class Infrastructure:
             self.ready.postgresql = "connected"
             self._init_pg_schema()
             self._detect_pg_column_types()
-            logger.info("✅ PostgreSQL 已连接: %s", self.cfg.pg_dsn())
+            logger.info(
+                "✅ PostgreSQL 已连接: host=%s port=%s database=%s user=%s",
+                self.cfg.pg_host,
+                self.cfg.pg_port,
+                self.cfg.pg_database,
+                self.cfg.pg_user,
+            )
         except Exception as e:
             logger.warning("⚠️  PostgreSQL 连接失败: %s", e)
             self._pg = None
@@ -822,6 +843,36 @@ class Infrastructure:
                 cur.execute("UPDATE users SET last_login_at = NOW() WHERE id = %s", (user_id,))
         except Exception as e:
             logger.warning("⚠️  用户登录时间更新失败: %s", e)
+
+    def delete_user_account(self, user_id: str) -> bool:
+        """Delete one authenticated tenant and all rows scoped by its owner id."""
+        owner = str(user_id or "").strip()
+        if not self._pg or not owner:
+            return False
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM task_snapshots WHERE state->>'user_id' = %s OR state->>'user' = %s",
+                    (owner, owner),
+                )
+                cur.execute("DELETE FROM agent_runs WHERE user_id = %s", (owner,))
+                cur.execute("DELETE FROM background_run_queue WHERE user_id = %s", (owner,))
+                cur.execute("DELETE FROM workspace_files WHERE user_id = %s", (owner,))
+                cur.execute("DELETE FROM rag_chunks WHERE owner_id = %s", (owner,))
+                for table in (
+                    "user_preferences",
+                    "chat_history",
+                    "conversation_summaries",
+                    "usage_events",
+                    "user_skills",
+                    "long_term_memory",
+                ):
+                    cur.execute(f"DELETE FROM {table} WHERE user_id = %s", (owner,))
+                cur.execute("DELETE FROM users WHERE id::text = %s", (owner,))
+                return cur.rowcount > 0
+        except Exception as exc:
+            logger.warning("⚠️  删除用户账号失败: %s", exc)
+            return False
 
     def _user_row_to_dict(self, row) -> dict:
         user_id, username, password_hash, created_at, last_login_at = row

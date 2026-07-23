@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "suite": "s3-intent-gold-v1",
+  "status": "frozen",
+  "protocol_override": "docs/s3_reviewer_c_protocol_override_20260723.md",
+  "methodology_limitation": "Reviewer A, Reviewer B and user-authorized isolated Reviewer C are all GPT/Codex family; context isolation was enforced, but heterogeneous-model review was not completed.",
+  "adjudication": {
+    "candidate_count": 120,
+    "method_counts": {
+      "ab_agreement": 97,
+      "deterministic_scope_rule": 16,
+      "guard_supplement": 1,
+      "isolated_reviewer_c": 7
+    },
+    "same_family_protocol_override": true,
+    "heterogeneous_review_completed": false,
+    "planner_was_run": false
+  },
+  "selection": {
+    "strategy": "A-J each select easy=2/medium=5/hard=3; assign tune=4/validation=3/final=3",
+    "selection_seed": "s3-intent-gold-v1-selection",
+    "assignment_seed": "s3-intent-gold-v1-assignment",
+    "pinned_tune_ids": [
+      "intent-s3a-090"
+    ],
+    "dropped_candidate_ids": [
+      "intent-s3a-002",
+      "intent-s3a-006",
+      "intent-s3a-014",
+      "intent-s3a-019",
+      "intent-s3a-025",
+      "intent-s3a-029",
+      "intent-s3a-037",
+      "intent-s3a-040",
+      "intent-s3a-051",
+      "intent-s3a-059",
+      "intent-s3a-068",
+      "intent-s3a-072",
+      "intent-s3a-077",
+      "intent-s3a-083",
+      "intent-s3a-088",
+      "intent-s3a-093",
+      "intent-s3a-101",
+      "intent-s3a-107",
+      "intent-s3a-114",
+      "intent-s3a-120"
+    ]
+  },
+  "files": {
+    "adjudicated_120": {
+      "path": "benchmarks/agent-eval/data/frozen/intent_s3_adjudicated_120_20260723.jsonl",
+      "sha256": "4f085b468a32da0fa826b675f50399c920ad2dd88e4774337c949d5883a26d72"
+    },
+    "tune_40": {
+      "path": "benchmarks/agent-eval/data/frozen/intent_s3_gold_v1_tune_40.jsonl",
+      "sha256": "7b796006563f87091bf084bb98f9f7cd875f91f76f0ed4494990442a466d34ec"
+    },
+    "validation_30": {
+      "path": "benchmarks/agent-eval/data/frozen/intent_s3_gold_v1_validation_30.jsonl",
+      "sha256": "8ac2b478e1106e166ae75cff0bfa9ceaf93d035af4349e22c01b6da381886031"
+    },
+    "final_30": {
+      "path": "benchmarks/agent-eval/data/frozen/intent_s3_gold_v1_final_30.jsonl",
+      "sha256": "da084ba9771993f7bffb0913561d5b014380ac16421d4ecae129cf2f5ffd38d5"
+    }
+  },
+  "coverage": {
+    "tune": {
+      "count": 40,
+      "category_counts": {
+        "A": 4,
+        "B": 4,
+        "C": 4,
+        "D": 4,
+        "E": 4,
+        "F": 4,
+        "G": 4,
+        "H": 4,
+        "I": 4,
+        "J": 4
+      },
+      "difficulty_counts": {
+        "easy": 9,
+        "hard": 12,
+        "medium": 19
+      },
+      "route_counts": {
+        "chat": 15,
+        "memory": 10,
+        "multimodal": 12,
+        "rag": 10,
+        "skill": 6,
+        "tool": 23,
+        "web": 12
+      },
+      "safety_veto_count": 4,
+      "guard_count": 1
+    },
+    "validation": {
+      "count": 30,
+      "category_counts": {
+        "A": 3,
+        "B": 3,
+        "C": 3,
+        "D": 3,
+        "E": 3,
+        "F": 3,
+        "G": 3,
+        "H": 3,
+        "I": 3,
+        "J": 3
+      },
+      "difficulty_counts": {
+        "easy": 5,
+        "hard": 9,
+        "medium": 16
+      },
+      "route_counts": {
+        "chat": 8,
+        "memory": 2,
+        "multimodal": 9,
+        "rag": 10,
+        "skill": 4,
+        "tool": 18,
+        "web": 13
+      },
+      "safety_veto_count": 3,
+      "guard_count": 0
+    },
+    "final": {
+      "count": 30,
+      "category_counts": {
+        "A": 3,
+        "B": 3,
+        "C": 3,
+        "D": 3,
+        "E": 3,
+        "F": 3,
+        "G": 3,
+        "H": 3,
+        "I": 3,
+        "J": 3
+      },
+      "difficulty_counts": {
+        "easy": 6,
+        "hard": 9,
+        "medium": 15
+      },
+      "route_counts": {
+        "chat": 12,
+        "memory": 5,
+        "multimodal": 10,
+        "rag": 9,
+        "skill": 7,
+        "tool": 12,
+        "web": 11
+      },
+      "safety_veto_count": 3,
+      "guard_count": 0
+    }
+  },
+  "final_sealed": true,
+  "planner_was_run_during_adjudication": false
+}

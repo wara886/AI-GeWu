@@ -1,5 +1,6 @@
 import importlib.util
 import hashlib
+from io import BytesIO
 import json
 import sys
 import tempfile
@@ -14,6 +15,11 @@ if str(APP_ROOT) not in sys.path:
 
 from internal.skills.paper_daily import PaperDailyDigestRunner
 from internal.skills.skillhub import SkillHubService
+
+try:
+    from pypdf import PdfWriter
+except ImportError:
+    from pypdf import PdfWriter
 
 
 FETCH_SCRIPT = APP_ROOT / "internal" / "skills" / "catalog" / "paper-daily-digest" / "scripts" / "fetch_papers.py"
@@ -178,6 +184,41 @@ class PaperDailyDedupTests(unittest.TestCase):
             self.assertEqual(runner._tasks[retried["task_id"]]["retry_of"], "failed")
             self.assertTrue(manifest["reused_downloads"])
             self.assertEqual(len(manifest["papers"]), 4)
+
+    def test_retry_copies_partial_pdfs_into_new_immutable_task_and_supersedes_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            skillhub.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(), skillhub=skillhub, app_root=str(APP_ROOT),
+                output_root=str(root / "papers"), enable_scheduler=False,
+            )
+            source_dir = runner._task_run_dir("alice", "2026-07-17", "partial-source")
+            papers = []
+            for index, track in enumerate(("non-imaging-optics", "ai-agent"), start=1):
+                path = source_dir / track / f"{index}.pdf"
+                write_pdf(path, f"-{track}".encode())
+                papers.append(paper(track, index, path))
+            (source_dir / "manifest.json").write_text(
+                json.dumps({"complete": False, "papers": papers}), encoding="utf-8",
+            )
+            runner._tasks["partial-source"] = {
+                "task_id": "partial-source", "user_id": "alice", "date": "2026-07-17",
+                "papers_per_track": 2, "paper_count": 4, "status": "failed",
+                "run_dir": str(source_dir), "updated_at": "2026-07-17T10:00:00+08:00",
+            }
+            runner._executor.submit = MagicMock()
+
+            retried = runner.retry("partial-source", user_id="alice")
+            manifest = runner._load_retry_manifest(runner._tasks[retried["task_id"]], 4)
+
+            self.assertEqual(runner._tasks["partial-source"]["status"], "superseded")
+            self.assertEqual(runner._tasks["partial-source"]["superseded_by"], retried["task_id"])
+            self.assertTrue(manifest["partial_retry"])
+            self.assertEqual(manifest["partial_reused_count"], 2)
+            target_root = Path(runner._tasks[retried["task_id"]]["run_dir"]).resolve()
+            self.assertTrue(all(Path(item["pdf_path"]).resolve().is_relative_to(target_root) for item in manifest["papers"]))
             runner.shutdown()
 
     def test_start_today_automatically_resumes_latest_valid_failed_download(self):
@@ -709,13 +750,105 @@ class PaperDailyDedupTests(unittest.TestCase):
         ), patch.object(module, "download_pdf", side_effect=download), patch.object(
             module.time, "sleep", return_value=None
         ):
-            selected, errors, _counts, _stats = module.fetch_track(
+            selected, errors, _counts, stats = module.fetch_track(
                 MagicMock(), "ai-agent", Path(tmp), 1, "", "", "", 1024 * 1024
             )
 
         self.assertEqual(errors, [])
         self.assertEqual(len(selected), 1)
         self.assertEqual(Path(selected[0]["pdf_path"]).stem, selected[0]["sha256"])
+        self.assertEqual(stats["funnel"]["requested"], 1)
+        self.assertEqual(stats["funnel"]["merged_unique"], 1)
+        self.assertEqual(stats["funnel"]["download_succeeded"], 1)
+        self.assertTrue(stats["funnel"]["complete"])
+
+    def test_download_tries_next_lawful_oa_url_after_primary_failure(self):
+        module = load_fetch_module()
+        candidate = {
+            "title": "Reliable LLM Agent Tool Use Planning",
+            "authors": ["Test Author"],
+            "published": module.date.today().isoformat(),
+            "venue": "Test Conference",
+            "doi": "10.1000/oa-fallback",
+            "arxiv_id": "2607.12345",
+            "provider_id": "oa-fallback",
+            "provider": "OpenAlex",
+            "landing_url": "https://example.org/paper",
+            "pdf_url": "https://publisher.example.org/blocked.pdf",
+            "pdf_urls": ["https://publisher.example.org/blocked.pdf", "https://repository.example.edu/open.pdf"],
+            "license": "cc-by",
+            "abstract_original": "LLM agent planning memory evaluation reliability and tool use.",
+            "citation_count": 1,
+        }
+
+        def download(_session, url, target, _max_bytes):
+            if "blocked" in url:
+                raise RuntimeError("HTTP 403")
+            content = b"%PDF-open-fallback"
+            target.write_bytes(content)
+            return hashlib.sha256(content).hexdigest(), len(content)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            module, "search_openalex", return_value=[candidate]
+        ), patch.object(module, "search_semantic_scholar", return_value=[]), patch.object(
+            module, "search_arxiv", return_value=[]
+        ), patch.object(module, "download_pdf", side_effect=download) as download_mock, patch.object(
+            module.time, "sleep", return_value=None
+        ):
+            selected, errors, _counts, stats = module.fetch_track(
+                MagicMock(), "ai-agent", Path(tmp), 1, "", "", "", 1024 * 1024
+            )
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0]["pdf_url"], "https://repository.example.edu/open.pdf")
+        self.assertEqual(download_mock.call_count, 2)
+        self.assertEqual(stats["funnel"]["download_attempted"], 1)
+        self.assertEqual(stats["funnel"]["download_url_attempted"], 2)
+
+    def test_force_new_discovery_expands_to_older_lawful_candidate_after_recent_pool_is_exhausted(self):
+        module = load_fetch_module()
+        candidate = {
+            "title": "Nonimaging Optical Concentrator with a Wide Acceptance Angle",
+            "authors": ["Test Author"],
+            "published": "2022-01-01",
+            "venue": "Applied Optics",
+            "doi": "10.1000/older-lawful-oa",
+            "arxiv_id": "",
+            "provider_id": "older-lawful-oa",
+            "provider": "OpenAlex",
+            "landing_url": "https://example.org/older-lawful-oa",
+            "pdf_url": "https://repository.example.edu/older-lawful-oa.pdf",
+            "license": "cc-by",
+            "abstract_original": "A nonimaging optical concentrator designed for a wide acceptance angle and high concentration ratio.",
+            "citation_count": 12,
+        }
+
+        def search(_session, _queries, from_date, _mailto, _api_key):
+            age_days = (module.date.today() - from_date).days
+            return [candidate] if age_days >= 1825 else []
+
+        def download(_session, _url, target, _max_bytes):
+            content = b"%PDF-older-lawful-oa"
+            target.write_bytes(content)
+            return hashlib.sha256(content).hexdigest(), len(content)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            module, "search_openalex", side_effect=search
+        ) as openalex, patch.object(
+            module, "search_semantic_scholar", return_value=[]
+        ), patch.object(module, "search_arxiv", return_value=[]), patch.object(
+            module, "download_pdf", side_effect=download
+        ), patch.object(module.time, "sleep", return_value=None):
+            selected, errors, _counts, stats = module.fetch_track(
+                MagicMock(), "non-imaging-optics", Path(tmp), 1, "", "", "", 1024 * 1024
+            )
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0]["doi"], candidate["doi"])
+        self.assertGreaterEqual(openalex.call_count, 4)
+        self.assertTrue(stats["funnel"]["complete"])
 
     def test_failed_source_is_circuit_broken_without_blocking_other_sources(self):
         module = load_fetch_module()
@@ -748,7 +881,7 @@ class PaperDailyDedupTests(unittest.TestCase):
         ), patch.object(module, "search_arxiv", return_value=[]), patch.object(
             module, "download_pdf", side_effect=download
         ), patch.object(module.time, "sleep", return_value=None):
-            selected, errors, counts, _stats = module.fetch_track(
+            selected, errors, counts, stats = module.fetch_track(
                 MagicMock(), "ai-agent", Path(tmp), 1, "", "", "", 1024 * 1024
             )
 
@@ -758,6 +891,30 @@ class PaperDailyDedupTests(unittest.TestCase):
         status = module.build_source_status(counts, errors)
         self.assertEqual(status["OpenAlex"]["status"], "circuit_open")
         self.assertEqual(status["Semantic Scholar"]["status"], "connected")
+        self.assertIn("OpenAlex", stats["funnel"]["circuits_open"])
+
+    def test_download_failure_reason_is_stable_for_client_diagnostics(self):
+        module = load_fetch_module()
+
+        self.assertEqual(module.download_failure_reason(RuntimeError("HTTP 403")), "http_403")
+        self.assertEqual(module.download_failure_reason(RuntimeError("read timed out")), "timeout")
+        self.assertEqual(module.download_failure_reason(ValueError("downloaded content is not a valid PDF")), "not_pdf")
+
+    def test_pdf_validation_rejects_truncation_and_records_page_count(self):
+        module = load_fetch_module()
+        buffer = BytesIO()
+        writer = PdfWriter()
+        writer.add_blank_page(width=300, height=400)
+        writer.write(buffer)
+        content = buffer.getvalue()
+
+        validation = module.inspect_pdf_bytes(content)
+
+        self.assertTrue(validation["valid"])
+        self.assertEqual(validation["page_count"], 1)
+        self.assertTrue(validation["has_eof"])
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            module.inspect_pdf_bytes(content[: max(8, content.rfind(b"%%EOF"))])
 
     def test_selection_balances_latest_frontier_and_formal_publication_and_rejects_retracted(self):
         module = load_fetch_module()

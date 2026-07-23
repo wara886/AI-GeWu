@@ -91,6 +91,7 @@ class APIConfig:
         self.llm_provider = ""
         self.temperature = 0.7
         self.llm_timeout_s = 60
+        self.llm_reasoning_effort = ""
         self.embedding_api_url = ""
         self.embedding_api_key = ""
         self.embedding_model = ""
@@ -321,6 +322,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.llm_model = llm.get("model", "")
         c.temperature = llm.get("temperature", 0.7)
         c.llm_timeout_s = llm.get("timeout_s", c.llm_timeout_s)
+        c.llm_reasoning_effort = str(llm.get("reasoning_effort", c.llm_reasoning_effort) or "")
 
     if emb := data.get("embedding"):
         c.embedding_api_url = emb.get("api_url", "")
@@ -510,6 +512,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.llm_model = os.environ.get("AGI_LLM_MODEL", c.llm_model)
     c.llm_provider = os.environ.get("AGI_LLM_PROVIDER", c.llm_provider)
     c.llm_timeout_s = _env_int("AGI_LLM_TIMEOUT_S", c.llm_timeout_s)
+    c.llm_reasoning_effort = os.environ.get("AGI_LLM_REASONING_EFFORT", c.llm_reasoning_effort)
     c.llm_input_cost_per_million = _env_float("AGI_LLM_INPUT_COST_PER_MILLION", c.llm_input_cost_per_million)
     c.llm_output_cost_per_million = _env_float("AGI_LLM_OUTPUT_COST_PER_MILLION", c.llm_output_cost_per_million)
     c.embedding_cost_per_million_tokens = _env_float("AGI_EMBEDDING_COST_PER_MILLION_TOKENS", c.embedding_cost_per_million_tokens)
@@ -879,6 +882,10 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.conversation_summary_max_chars = 900
     c.skillhub_data_dir = os.path.abspath(os.path.expanduser(c.skillhub_data_dir or os.path.join(PROJECT_ROOT, "data", "skillhub")))
     c.llm_provider = (c.llm_provider or "").strip()
+    c.llm_reasoning_effort = (c.llm_reasoning_effort or "").strip().lower()
+    if c.llm_reasoning_effort not in {"", "low", "medium", "high"}:
+        logger.warning("忽略无效推理强度 AGI_LLM_REASONING_EFFORT=%r", c.llm_reasoning_effort)
+        c.llm_reasoning_effort = ""
     if not c.llm_provider:
         llm_url = (c.llm_api_url or "").lower()
         if "xiaomimimo" in llm_url or "mimo" in (c.llm_model or "").lower():

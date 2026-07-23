@@ -7,11 +7,13 @@ import argparse
 import json
 import sys
 import time
+import uuid
 from typing import Any, Dict, Iterable, List, Tuple
 from urllib import error, request
 
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8080"
+ANONYMOUS_SESSION = "client_smoke_" + uuid.uuid4().hex
 
 
 def _url(base_url: str, path: str) -> str:
@@ -27,7 +29,7 @@ def _request_json(
     timeout: float = 10.0,
 ) -> Tuple[int, Dict[str, Any]]:
     body = None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "X-Anonymous-Session": ANONYMOUS_SESSION}
     if payload is not None:
         body = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -53,7 +55,11 @@ def _stream_sse(
     req = request.Request(
         _url(base_url, path),
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Accept": "text/event-stream", "Content-Type": "application/json"},
+        headers={
+            "Accept": "text/event-stream",
+            "Content-Type": "application/json",
+            "X-Anonymous-Session": ANONYMOUS_SESSION,
+        },
         method="POST",
     )
     started = time.monotonic()

@@ -17,8 +17,9 @@ RUN apt-get update \
 WORKDIR /app
 
 # 先装依赖以便利用 Docker 层缓存
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements.lock ./
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -r requirements.lock
 
 # 拷贝源码
 COPY config/ ./config/

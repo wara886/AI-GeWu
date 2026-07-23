@@ -132,6 +132,11 @@ def run(base_url: str) -> Dict[str, Any]:
         "result_owner_isolated": foreign_result_code == 404,
     }
     _require(all(checks.values()), f"cancellation checks failed: {checks}")
+    cleanup = []
+    for token in (owner_token, foreign_token):
+        code, payload = _request_json(base_url, "DELETE", "/api/auth/me", token=token)
+        cleanup.append(code == 200 and payload.get("deleted") is True)
+    _require(all(cleanup), "temporary cancellation tenants were not cleaned")
     return {
         "status": "passed",
         "duration_ms": int((time.monotonic() - started) * 1000),
@@ -139,6 +144,7 @@ def run(base_url: str) -> Dict[str, Any]:
         "result_status": result_task.get("status"),
         "events": event_names,
         "checks": checks,
+        "temporary_tenants_cleaned": True,
     }
 
 

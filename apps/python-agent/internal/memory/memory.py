@@ -477,25 +477,31 @@ def _matches_memory_filter(
 class Preference:
     """用户偏好管理。"""
 
-    def __init__(self, user_id: str, inf: Infrastructure):
+    def __init__(self, user_id: str, inf: Infrastructure, *, persistent: bool = True):
         self.user_id = user_id
         self.inf = inf
+        self.persistent = bool(persistent)
         self.preferences: Dict[str, str] = {}
-        self.load_from_storage()
+        if self.persistent:
+            self.load_from_storage()
 
     @property
     def data(self) -> Dict[str, str]:
         return self.preferences
 
     def load_from_storage(self):
+        if not self.persistent:
+            self.preferences = {}
+            return
         self.preferences = self.inf.load_preferences(self.user_id)
-        logger.info("✅ 加载用户 %s 的偏好: %s", self.user_id, self.preferences)
+        logger.info("✅ 加载用户 %s 的 %d 项偏好", self.user_id, len(self.preferences))
 
     def set(self, key: str, value: str):
         if not key or value is None:
             return
         self.preferences[key] = value
-        self.inf.save_preference(self.user_id, key, value)
+        if self.persistent:
+            self.inf.save_preference(self.user_id, key, value)
 
     def save_batch(self, kvs: Dict[str, str]):
         for k, v in kvs.items():

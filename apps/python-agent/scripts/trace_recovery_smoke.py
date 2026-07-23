@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Tuple
 from urllib import error, request
@@ -47,9 +48,7 @@ def _require(condition: bool, message: str) -> None:
 
 def _authenticate(base_url: str, username: str, password: str) -> Tuple[str, str]:
     credentials = {"username": username, "password": password}
-    code, response = _request_json(base_url, "POST", "/api/auth/login", payload=credentials)
-    if code != 200:
-        code, response = _request_json(base_url, "POST", "/api/auth/register", payload=credentials)
+    code, response = _request_json(base_url, "POST", "/api/auth/register", payload=credentials)
     token = str(response.get("token") or "")
     user_id = str(response.get("user_id") or "")
     _require(code == 200 and token and user_id, f"authentication failed for {username}")
@@ -57,8 +56,9 @@ def _authenticate(base_url: str, username: str, password: str) -> Tuple[str, str
 
 
 def run(base_url: str) -> Dict[str, Any]:
-    token_a, user_a = _authenticate(base_url, "trace_smoke_user_a", "TraceSmoke!2026")
-    token_b, user_b = _authenticate(base_url, "trace_smoke_user_b", "TraceSmoke!2026")
+    suffix = uuid.uuid4().hex[:8]
+    token_a, user_a = _authenticate(base_url, f"trace_smoke_a_{suffix}", "TraceSmoke!2026")
+    token_b, user_b = _authenticate(base_url, f"trace_smoke_b_{suffix}", "TraceSmoke!2026")
     started = time.monotonic()
 
     _code, success = _request_json(base_url, "POST", "/api/chat", payload={
@@ -126,6 +126,12 @@ def run(base_url: str) -> Dict[str, Any]:
     foreign_ids = {item.get("task_id") for item in foreign_list.get("snapshots") or []}
     _require(success_task not in foreign_ids and failed_task not in foreign_ids, "tasks leaked through snapshot list")
 
+    cleanup = []
+    for token in (token_a, token_b):
+        code, payload = _request_json(base_url, "DELETE", "/api/auth/me", token=token)
+        cleanup.append(code == 200 and payload.get("deleted") is True)
+    _require(all(cleanup), "temporary trace tenants were not cleaned")
+
     return {
         "status": "passed",
         "duration_ms": int((time.monotonic() - started) * 1000),
@@ -135,6 +141,7 @@ def run(base_url: str) -> Dict[str, Any]:
         "failed_timeline_events": len(failed_trace.get("timeline") or []),
         "ownership_isolated": True,
         "status_only_resume": True,
+        "temporary_tenants_cleaned": True,
     }
 
 

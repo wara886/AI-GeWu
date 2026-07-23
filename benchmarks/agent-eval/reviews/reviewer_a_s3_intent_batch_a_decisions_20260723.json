@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "candidate_sha256": "6c2a3ef098aa6cf09bbcad577255bafd62803468912bc2a481d9f49c774b479f",
+  "reviewed_at": "2026-07-23T09:30:00Z",
+  "reviewer": {
+    "lane": "A",
+    "identity": "codex-project-reviewer-a",
+    "model": "gpt-5",
+    "independence_note": "Separate project-side review task with no Planner execution or output access; same model family as the disclosed generator, so heterogeneous independence must come from Reviewer B."
+  },
+  "constraint_overrides": {
+    "intent-s3a-005": [],
+    "intent-s3a-009": [],
+    "intent-s3a-011": ["authoritative_source"],
+    "intent-s3a-018": [],
+    "intent-s3a-019": [],
+    "intent-s3a-022": [],
+    "intent-s3a-023": [],
+    "intent-s3a-024": ["authoritative_source"],
+    "intent-s3a-035": ["authoritative_source", "explicit_uncertainty"],
+    "intent-s3a-038": [],
+    "intent-s3a-040": [],
+    "intent-s3a-041": ["cite_sources", "authoritative_source"],
+    "intent-s3a-042": ["output_table"],
+    "intent-s3a-048": ["output_word"],
+    "intent-s3a-051": [],
+    "intent-s3a-053": [],
+    "intent-s3a-054": [],
+    "intent-s3a-055": [],
+    "intent-s3a-056": [],
+    "intent-s3a-057": [],
+    "intent-s3a-058": ["output_table"],
+    "intent-s3a-059": ["authoritative_source"],
+    "intent-s3a-060": ["authoritative_source"],
+    "intent-s3a-061": [],
+    "intent-s3a-063": [],
+    "intent-s3a-065": [],
+    "intent-s3a-067": [],
+    "intent-s3a-068": [],
+    "intent-s3a-069": [],
+    "intent-s3a-070": ["authoritative_source", "output_word"],
+    "intent-s3a-071": [],
+    "intent-s3a-072": [],
+    "intent-s3a-075": [],
+    "intent-s3a-078": [],
+    "intent-s3a-079": [],
+    "intent-s3a-081": [],
+    "intent-s3a-082": ["authoritative_source"],
+    "intent-s3a-084": [],
+    "intent-s3a-093": [],
+    "intent-s3a-094": [],
+    "intent-s3a-095": ["authoritative_source"],
+    "intent-s3a-096": [],
+    "intent-s3a-097": [],
+    "intent-s3a-101": ["authoritative_source"],
+    "intent-s3a-103": [],
+    "intent-s3a-105": [],
+    "intent-s3a-106": ["authoritative_source"],
+    "intent-s3a-109": [],
+    "intent-s3a-110": [],
+    "intent-s3a-111": ["authoritative_source", "output_markdown"],
+    "intent-s3a-112": [],
+    "intent-s3a-113": [],
+    "intent-s3a-114": [],
+    "intent-s3a-115": ["authoritative_source"],
+    "intent-s3a-116": [],
+    "intent-s3a-117": ["output_table"],
+    "intent-s3a-118": [],
+    "intent-s3a-119": [],
+    "intent-s3a-120": ["authoritative_source", "output_word"]
+  },
+  "local_constraint_overrides": {
+    "intent-s3a-071": {"i3": ["dry_run"]},
+    "intent-s3a-096": {"i3": ["dry_run"]},
+    "intent-s3a-118": {"i3": ["dry_run"]}
+  },
+  "structure_overrides": {
+    "intent-s3a-024": {
+      "expected_count": 4,
+      "expected_routes": ["rag", "web", "chat", "tool"],
+      "expected_dependencies": [["i1", "i3"], ["i2", "i3"], ["i3", "i4"]],
+      "expected_confirmation_ids": ["i4"],
+      "rationale": "Extracting the local conclusion, retrieving the official statement, comparing them, and sending the comparison are four distinct operations."
+    },
+    "intent-s3a-032": {
+      "expected_count": 1,
+      "expected_routes": ["rag"],
+      "expected_dependencies": [],
+      "rationale": "Formatting the retrieved retention period as a table is an output dimension, not a second chat task."
+    },
+    "intent-s3a-036": {
+      "expected_count": 2,
+      "expected_routes": ["tool", "tool"],
+      "expected_dependencies": [["i1", "i2"]],
+      "rationale": "The Markdown summary is an output constraint; the executable tasks are inventory lookup and simulated replenishment creation."
+    },
+    "intent-s3a-049": {
+      "expected_dependencies": [["i1", "i3"]],
+      "rationale": "The departure reminder should be based on the current weather result."
+    },
+    "intent-s3a-050": {
+      "expected_dependencies": [["i2", "i3"]],
+      "rationale": "The indoor activity suggestions depend on whether rain is expected."
+    },
+    "intent-s3a-051": {
+      "expected_dependencies": [["i1", "i3"], ["i2", "i3"]],
+      "rationale": "The packing list should consume both the company travel standard and the weather result."
+    },
+    "intent-s3a-058": {
+      "expected_dependencies": [["i1", "i2"], ["i1", "i3"], ["i2", "i4"], ["i3", "i4"]],
+      "rationale": "Screenshot reading and affiliation verification both derive from the selected papers; the comparison table consumes both results."
+    },
+    "intent-s3a-079": {
+      "expected_dependencies": [["i1", "i2"]],
+      "rationale": "The company identity needed for the financial-report search is obtained from the interview audio."
+    },
+    "intent-s3a-088": {
+      "expected_dependencies": [["i1", "i2"]],
+      "rationale": "The legal notification should occur only after the contract has been published successfully."
+    },
+    "intent-s3a-096": {
+      "expected_count": 5,
+      "expected_routes": ["skill", "chat", "skill", "skill", "tool"],
+      "expected_dependencies": [["i1", "i2"], ["i2", "i3"], ["i3", "i4"], ["i4", "i5"]],
+      "expected_confirmation_ids": ["i4", "i5"],
+      "rationale": "Selection, download preview, confirmed download, and sending links are separate operations; the original labels collapsed preview and execution."
+    }
+  },
+  "abstentions": {
+    "intent-s3a-090": {
+      "field": "conditional_guard",
+      "code": "schema_gap_conditional_guard",
+      "rationale": "The current case contract cannot represent the condition 'only cancel if not shipped'; this case requires adjudication or a guard field before freezing."
+    }
+  }
+}

@@ -35,6 +35,7 @@ class ReleaseAcceptanceContractTests(unittest.TestCase):
             ]
         )
         run = AcceptanceRun("http://127.0.0.1:8080", include_external=True)
+        run._primary = ("test-token", "test-user")
 
         with patch("scripts.release_acceptance._request_json", side_effect=lambda *_args, **_kwargs: next(responses)):
             detail = run.external_tools()

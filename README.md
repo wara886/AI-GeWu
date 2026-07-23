@@ -129,7 +129,14 @@ AGI_EMBEDDING_MODEL_PATH=/absolute/path/to/bge-m3
 独立 Docker 沙箱：
 
 ```bash
-docker compose up -d postgres elasticsearch etcd minio milvus kafka neo4j
+./scripts/repro_env.sh up
+```
+
+Compose project name、volume 和 host port 均由本仓库配置，不再使用固定
+`container_name`。如果本机已有一套服务占用默认端口，可并行启动一套完全独立的验收栈：
+
+```bash
+./scripts/repro_env.sh up isolated
 ```
 
 会启动：
@@ -143,10 +150,10 @@ docker compose up -d postgres elasticsearch etcd minio milvus kafka neo4j
 ### 4. 启动 Python 客户端
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python main.py
+# macOS 自带 /usr/bin/python3 可能仍是 3.9；先确认是 Python 3.10+
+python -VV
+./scripts/repro_env.sh bootstrap
+./scripts/repro_env.sh app
 ```
 
 访问：
@@ -166,11 +173,14 @@ curl http://127.0.0.1:8080/readyz
 ### 5. 全容器启动
 
 ```bash
-docker compose up -d --build
+./scripts/repro_env.sh full
+# 默认端口被占用时：
+./scripts/repro_env.sh full isolated
 ```
 
 应用容器已处于隔离边界内，因此命令工具默认使用受限 local 后端。不要为了嵌套 Docker
-而把宿主机 Docker socket 挂载给应用容器。
+而把宿主机 Docker socket 挂载给应用容器。Skill、论文、多模态产物、文件工作区和日志写入
+当前 Compose project 独立的 `app_data` volume，重建容器不会丢失。
 
 ## 使用流程
 

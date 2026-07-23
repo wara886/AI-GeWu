@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { fetchJson, request } from '../api'
+import { fetchJson, hasAuthToken, request } from '../api'
 
 export const useDocumentStore = defineStore('documents', {
   state: () => ({
@@ -12,10 +12,18 @@ export const useDocumentStore = defineStore('documents', {
       this.loading = true
       this.error = ''
       try {
-        const [uploaded, library] = await Promise.all([
-          fetchJson('/api/uploaded-documents'),
-          fetchJson('/api/documents?limit=100'),
-        ])
+        let uploaded = { documents: [] }
+        if (hasAuthToken()) {
+          try {
+            uploaded = await fetchJson('/api/uploaded-documents')
+          } catch (error) {
+            // Auth verification and sidebar stores initialize concurrently.
+            // A stale token must not leave a permanent 401 alert after the
+            // auth store has already returned the user to anonymous mode.
+            if (![401, 403].includes(Number(error?.status || 0))) throw error
+          }
+        }
+        const library = await fetchJson('/api/documents?limit=100')
         this.uploaded = Array.isArray(uploaded) ? uploaded : (uploaded.documents || [])
         const documents = Array.isArray(library) ? library : (library.documents || [])
         this.library = documents.filter(item => !/^(REST Smoke|UX Smoke Report)$/i.test(String(item.title || '').trim()))

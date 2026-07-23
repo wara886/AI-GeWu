@@ -19,6 +19,7 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PATH = APP_ROOT / "data" / "demo" / "non_imaging_optics_cpc.md"
 REPORT_TITLE = "CPC Ideal Concentration Research Report"
 REPORT_SOURCE = "agi_saber_research_workflow"
+AUTH_TOKEN = ""
 
 
 def _url(base_url: str, path: str) -> str:
@@ -37,6 +38,8 @@ def _request_json(
 ) -> Tuple[int, Dict[str, Any]]:
     body = data
     actual_headers = {"Accept": "application/json", **(headers or {})}
+    if AUTH_TOKEN:
+        actual_headers["Authorization"] = f"Bearer {AUTH_TOKEN}"
     if payload is not None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         actual_headers["Content-Type"] = "application/json"
@@ -167,13 +170,20 @@ chunks are deleted after this report is persisted.
 
 
 def run(base_url: str, output_json: Path, output_report: Path) -> Dict[str, Any]:
+    global AUTH_TOKEN
     started = time.monotonic()
-    # This smoke uses the unauthenticated upload endpoint, whose private
-    # namespace is default_user. Keep the subsequent RAG/tool requests in the
-    # same namespace; using a random user would correctly hide the upload and
-    # turn owner isolation into a false workflow failure.
-    user_id = "default_user"
+    username = f"research_smoke_{uuid.uuid4().hex[:10]}"
+    code, auth = _request_json(
+        base_url,
+        "POST",
+        "/api/auth/register",
+        payload={"username": username, "password": "ResearchSmoke!2026"},
+    )
+    _require(code == 200 and auth.get("token") and auth.get("user_id"), "research smoke authentication failed")
+    AUTH_TOKEN = str(auth["token"])
+    user_id = str(auth["user_id"])
     uploaded_doc_id = ""
+    tenant_deleted = False
 
     source_text = SOURCE_PATH.read_text(encoding="utf-8")
     uploaded_title = f"cpc-research-{uuid.uuid4().hex[:8]}.md"
@@ -311,9 +321,20 @@ def run(base_url: str, output_json: Path, output_report: Path) -> Dict[str, Any]
                 deleted = int(cleanup.get("deleted_chunks") or 0)
             except Exception:
                 deleted = 0
+        try:
+            code, account = _request_json(base_url, "DELETE", "/api/auth/me", timeout=30)
+            tenant_deleted = code == 200 and account.get("deleted") is True
+        except Exception:
+            tenant_deleted = False
+        AUTH_TOKEN = ""
 
     _require(deleted > 0, "temporary RAG chunks were not deleted")
-    result["cleanup"] = {"temporary_rag_chunks_deleted": True, "deleted_chunks": deleted}
+    _require(tenant_deleted, "temporary research tenant was not deleted")
+    result["cleanup"] = {
+        "temporary_rag_chunks_deleted": True,
+        "deleted_chunks": deleted,
+        "temporary_tenant_deleted": True,
+    }
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     return result

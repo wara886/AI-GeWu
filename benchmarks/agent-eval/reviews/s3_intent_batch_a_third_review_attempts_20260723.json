@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "status": "provider_unavailable",
+  "request_sha256": "ecc859dda37c4cf27d43cb5dfa63b589df7c6645aee856472f0a4b15f09a1cb9",
+  "response_schema_sha256": "03065d677195460ba6f3d20e88c84e79943605561704b6d690ba97efcd89268c",
+  "reviewer_cli": "Claude Code 2.1.138",
+  "requested_model": "sonnet",
+  "attempts": [
+    {
+      "effort": "high",
+      "api_error_status": 503,
+      "error": "No available accounts: no available accounts",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0
+    },
+    {
+      "effort": "medium",
+      "api_error_status": 503,
+      "error": "No available accounts: no available accounts",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cost_usd": 0
+    }
+  ],
+  "review_completed": false,
+  "gold_freeze_allowed": false
+}

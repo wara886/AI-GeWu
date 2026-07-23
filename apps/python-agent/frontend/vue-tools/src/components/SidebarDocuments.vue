@@ -1,7 +1,7 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, Eye, FileText, LoaderCircle, RefreshCw, Trash2, Upload } from '@lucide/vue'
-import { bridge } from '../api'
+import { bridge, hasAuthToken } from '../api'
 import { useDocumentStore } from '../stores/documents'
 
 const store = useDocumentStore()
@@ -9,6 +9,7 @@ const personalOpen = ref(true)
 const libraryOpen = ref(false)
 const dragging = ref(false)
 const input = ref(null)
+const authenticated = ref(hasAuthToken())
 
 function togglePersonal() {
   personalOpen.value = !personalOpen.value
@@ -68,7 +69,16 @@ function openDocument(item) {
   bridge().openDocument?.(documentId(item))
 }
 
-onMounted(() => store.load())
+function syncAuthentication() {
+  authenticated.value = hasAuthToken()
+}
+
+onMounted(() => {
+  syncAuthentication()
+  window.addEventListener('agi:user-changed', syncAuthentication)
+  store.load()
+})
+onBeforeUnmount(() => window.removeEventListener('agi:user-changed', syncAuthentication))
 </script>
 
 <template>
@@ -77,13 +87,13 @@ onMounted(() => store.load())
       <span>个人资料</span>
     </button>
     <div v-show="personalOpen" id="vue-personal-documents" class="blackhole vue-personal-documents">
-      <button class="upload-zone vue-upload-zone" :class="{ drag: dragging, busy: store.uploading }" type="button" :disabled="store.uploading" @click="input?.click()" @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop">
+      <button class="upload-zone vue-upload-zone" :class="{ drag: dragging, busy: store.uploading }" type="button" :disabled="store.uploading || !authenticated" @click="input?.click()" @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop">
         <LoaderCircle v-if="store.uploading" :size="21" class="spinning" aria-hidden="true" />
         <Upload v-else :size="21" aria-hidden="true" />
-        <span class="uz-text">{{ store.uploading ? '正在处理资料' : '上传学习资料' }}</span>
-        <span class="uz-sub">PDF、Markdown 或 TXT</span>
+        <span class="uz-text">{{ !authenticated ? '登录后上传学习资料' : (store.uploading ? '正在处理资料' : '上传学习资料') }}</span>
+        <span class="uz-sub">{{ authenticated ? 'PDF、Markdown 或 TXT' : '匿名会话不保存个人文件' }}</span>
       </button>
-      <input ref="input" class="vue-file-input" type="file" accept=".txt,.md,.pdf" multiple @change="onFileChange">
+      <input ref="input" class="vue-file-input" type="file" accept=".txt,.md,.pdf" multiple :disabled="!authenticated" @change="onFileChange">
 
       <div v-if="store.error" class="vue-document-message error" role="alert">{{ store.error }}</div>
       <div v-else-if="store.notice" class="vue-document-message">{{ store.notice }}</div>
@@ -124,7 +134,7 @@ onMounted(() => store.load())
             </div>
             <div class="vue-library-actions">
               <button class="vue-doc-icon-button" type="button" title="查看" :aria-label="`查看 ${item.title || '文档'}`" @click="openDocument(item)"><Eye :size="14" aria-hidden="true" /></button>
-              <button class="vue-doc-icon-button" type="button" :disabled="store.ingestingIds.includes(documentId(item))" :title="item.rag_index_status === 'indexed' ? '重建索引' : '生成索引'" :aria-label="`${item.rag_index_status === 'indexed' ? '重建索引' : '生成索引'} ${item.title || '文档'}`" @click="ingest(item)">
+              <button v-if="authenticated" class="vue-doc-icon-button" type="button" :disabled="store.ingestingIds.includes(documentId(item))" :title="item.rag_index_status === 'indexed' ? '重建索引' : '生成索引'" :aria-label="`${item.rag_index_status === 'indexed' ? '重建索引' : '生成索引'} ${item.title || '文档'}`" @click="ingest(item)">
                 <LoaderCircle v-if="store.ingestingIds.includes(documentId(item))" :size="14" class="spinning" aria-hidden="true" />
                 <RefreshCw v-else :size="14" aria-hidden="true" />
               </button>

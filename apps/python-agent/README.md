@@ -14,10 +14,25 @@ This module contains the Python implementation of the AGI-saber Agent runtime.
 ## Run
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python main.py
+python -VV  # must be Python 3.10+
+./scripts/repro_env.sh bootstrap
+./scripts/repro_env.sh app
+```
+
+Start only the stateful dependencies with the repository-scoped Compose
+project. Use the isolated profile when the default ports are already occupied:
+
+```bash
+./scripts/repro_env.sh up
+./scripts/repro_env.sh up isolated
+```
+
+To run the application and dependencies entirely in containers, use `full`.
+The application data is stored in the project-scoped `app_data` volume:
+
+```bash
+./scripts/repro_env.sh full
+./scripts/repro_env.sh full isolated
 ```
 
 Use environment variables or local config files for real credentials. Do not commit API keys.

@@ -1,11 +1,16 @@
 import { defineStore } from 'pinia'
-import { fetchJson } from '../api'
+import { fetchJson, hasAuthToken } from '../api'
 
 export const useSnapshotStore = defineStore('snapshots', {
   state: () => ({ items: [], loading: false, error: '' }),
   actions: {
     async load() {
       if (this.loading) return
+      if (!hasAuthToken()) {
+        this.items = []
+        this.error = ''
+        return
+      }
       this.loading = true
       this.error = ''
       try {

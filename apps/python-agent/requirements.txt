@@ -20,6 +20,8 @@ Pillow>=10.0,<12.0
 matplotlib>=3.8,<4.0
 python-docx==1.1.2
 tiktoken==0.8.0
-torch>=2.2.0
+# Keep the container reproducible and CPU-friendly. Newer unconstrained torch
+# releases may resolve to a CUDA-heavy dependency graph on Linux.
+torch==2.5.1
 transformers>=4.40.0,<5.0.0
 faiss-cpu==1.8.0

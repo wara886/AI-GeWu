@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from difflib import SequenceMatcher
 import hashlib
+from io import BytesIO
 import json
 import os
 import re
@@ -18,6 +19,8 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import requests
+
+from pypdf import PdfReader
 
 
 OPENALEX = "https://api.openalex.org/works"
@@ -32,10 +35,18 @@ TRACKS = {
             "compound parabolic concentrator",
             "freeform illumination optics",
             "solar concentrator ray tracing",
+            "nonimaging optical concentrator acceptance angle",
+            "concentrating photovoltaic optical design",
+            "freeform optical design illumination",
         ),
         "semantic_query": "nonimaging optics compound parabolic concentrator freeform illumination",
         "arxiv": 'all:"nonimaging optics" OR all:"compound parabolic concentrator" OR all:"solar concentrator" OR all:etendue',
-        "must": ("nonimaging", "non-imaging", "compound parabolic", "cpc", "etendue", "étendue", "solar concentrator", "freeform illumination"),
+        "must": (
+            "nonimaging", "non-imaging", "nonimaging optical", "compound parabolic", "cpc",
+            "etendue", "étendue", "solar concentrator", "solar concentration",
+            "optical concentrator", "optical concentration", "concentrating photovoltaic",
+            "freeform illumination", "freeform optical",
+        ),
         "support": ("optics", "concentrator", "illumination", "ray tracing", "collector"),
         "domain_anchors": (
             "optical design", "collection efficiency", "irradiance distribution",
@@ -124,11 +135,25 @@ def request(session: requests.Session, url: str, *, params: dict[str, Any] | Non
     raise RuntimeError(str(last_error or "request failed"))
 
 
-def _openalex_location(work: dict[str, Any]) -> dict[str, Any]:
+def _openalex_locations(work: dict[str, Any]) -> list[dict[str, Any]]:
+    locations: list[dict[str, Any]] = []
+    seen = set()
     for item in [work.get("best_oa_location"), *(work.get("locations") or [])]:
-        if isinstance(item, dict) and str(item.get("pdf_url") or "").startswith("https://"):
-            return item
-    return {}
+        if not isinstance(item, dict):
+            continue
+        url = normalize_url(item.get("pdf_url") or "")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        normalized = dict(item)
+        normalized["pdf_url"] = url
+        locations.append(normalized)
+    return locations
+
+
+def _openalex_location(work: dict[str, Any]) -> dict[str, Any]:
+    locations = _openalex_locations(work)
+    return locations[0] if locations else {}
 
 
 def search_openalex(session: requests.Session, queries: list[str] | tuple[str, ...], from_date: date, mailto: str, api_key: str) -> list[dict[str, Any]]:
@@ -151,7 +176,8 @@ def search_openalex(session: requests.Session, queries: list[str] | tuple[str, .
             if work.get("id") in seen:
                 continue
             seen.add(work.get("id"))
-            location = _openalex_location(work)
+            locations = _openalex_locations(work)
+            location = locations[0] if locations else {}
             primary = work.get("primary_location") or {}
             source = primary.get("source") or {}
             if not location:
@@ -167,6 +193,7 @@ def search_openalex(session: requests.Session, queries: list[str] | tuple[str, .
                 "provider": "OpenAlex",
                 "landing_url": location.get("landing_page_url") or primary.get("landing_page_url") or work.get("id") or "",
                 "pdf_url": location.get("pdf_url") or "",
+                "pdf_urls": [item.get("pdf_url") for item in locations if item.get("pdf_url")],
                 "license": location.get("license") or (work.get("open_access") or {}).get("oa_status") or "",
                 "abstract_original": invert_abstract(work.get("abstract_inverted_index")),
                 "citation_count": int(work.get("cited_by_count") or 0),
@@ -261,15 +288,22 @@ def search_arxiv(session: requests.Session, query: str, from_date: date) -> list
 
 
 def enrich_unpaywall(session: requests.Session, candidate: dict[str, Any], mailto: str) -> dict[str, Any]:
-    if candidate.get("pdf_url") or not candidate.get("doi") or not mailto:
+    if not candidate.get("doi") or not mailto:
         return candidate
     try:
         payload = request(session, f"{UNPAYWALL}/{candidate['doi']}", params={"email": mailto}).json()
+        locations = [payload.get("best_oa_location"), *(payload.get("oa_locations") or [])]
+        urls = [
+            normalize_url((location or {}).get("url_for_pdf") or "")
+            for location in locations if isinstance(location, dict)
+        ]
+        urls = list(dict.fromkeys(url for url in urls if url.startswith("https://")))
         location = payload.get("best_oa_location") or {}
-        url = str(location.get("url_for_pdf") or "")
-        if payload.get("is_oa") and url.startswith("https://"):
+        if payload.get("is_oa") and urls:
+            existing_urls = [candidate.get("pdf_url"), *(candidate.get("pdf_urls") or [])]
             candidate.update({
-                "pdf_url": url,
+                "pdf_url": candidate.get("pdf_url") or urls[0],
+                "pdf_urls": list(dict.fromkeys(str(url) for url in [*existing_urls, *urls] if str(url or "").startswith("https://"))),
                 "landing_url": location.get("url_for_landing_page") or candidate.get("landing_url") or "",
                 "license": location.get("license") or candidate.get("license") or "",
                 "provider": f"{candidate.get('provider')} + Unpaywall",
@@ -277,6 +311,15 @@ def enrich_unpaywall(session: requests.Session, candidate: dict[str, Any], mailt
     except Exception:
         pass
     return candidate
+
+
+def candidate_pdf_urls(candidate: dict[str, Any]) -> list[str]:
+    values = [candidate.get("pdf_url"), *(candidate.get("pdf_urls") or [])]
+    arxiv_id = str(candidate.get("arxiv_id") or "").strip()
+    arxiv_id = re.sub(r"v\d+$", "", arxiv_id).removesuffix(".pdf")
+    if arxiv_id:
+        values.append(f"https://arxiv.org/pdf/{arxiv_id}.pdf")
+    return list(dict.fromkeys(normalize_url(value) for value in values if normalize_url(value).startswith("https://")))
 
 
 def topical_score(track: str, candidate: dict[str, Any]) -> tuple[float, list[str]]:
@@ -361,19 +404,52 @@ def prioritize_ranked_candidates(ranked: list[tuple[float, list[str], dict[str, 
     return ordered
 
 
-def download_pdf(session: requests.Session, url: str, target: Path, max_bytes: int) -> tuple[str, int]:
+def inspect_pdf_bytes(content: bytes) -> dict[str, Any]:
+    if not content.startswith(b"%PDF"):
+        raise ValueError("downloaded content is not a valid PDF")
+    if b"%%EOF" not in content[-4096:]:
+        raise ValueError("downloaded PDF is truncated: EOF marker missing")
+    try:
+        reader = PdfReader(BytesIO(content), strict=False)
+        if getattr(reader, "is_encrypted", False):
+            try:
+                if not reader.decrypt(""):
+                    raise ValueError("downloaded PDF is encrypted")
+            except Exception as exc:
+                raise ValueError("downloaded PDF is encrypted") from exc
+        page_count = len(reader.pages)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"downloaded PDF cannot be parsed: {exc}") from exc
+    if page_count < 1:
+        raise ValueError("downloaded PDF contains no pages")
+    return {
+        "valid": True,
+        "page_count": page_count,
+        "bytes": len(content),
+        "has_eof": True,
+        "parser": f"{PdfReader.__module__}.{PdfReader.__name__}",
+    }
+
+
+def download_pdf(session: requests.Session, url: str, target: Path, max_bytes: int) -> tuple[str, int, dict[str, Any]]:
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("PDF URL must be public HTTPS")
     response = request(session, url, timeout=(8, 60))
     content_type = str(response.headers.get("content-type") or "").lower()
     content = response.content
+    content_length = int(response.headers.get("content-length") or 0)
+    if content_length > max_bytes:
+        raise ValueError("PDF exceeds configured download limit")
     if len(content) > max_bytes:
         raise ValueError("PDF exceeds configured download limit")
-    if not content.startswith(b"%PDF") or ("pdf" not in content_type and len(content) < 1024):
+    if "pdf" not in content_type and len(content) < 1024:
         raise ValueError("downloaded content is not a valid PDF")
+    validation = inspect_pdf_bytes(content)
     target.write_bytes(content)
-    return hashlib.sha256(content).hexdigest(), len(content)
+    return hashlib.sha256(content).hexdigest(), len(content), validation
 
 
 def dedupe_key(candidate: dict[str, Any]) -> str:
@@ -542,6 +618,21 @@ def build_source_status(source_counts: dict[str, int], errors: list[str]) -> dic
     return status
 
 
+def download_failure_reason(exc: Exception) -> str:
+    text = str(exc or "").lower()
+    if "403" in text:
+        return "http_403"
+    if "429" in text:
+        return "http_429"
+    if "timeout" in text or "timed out" in text or "deadline" in text:
+        return "timeout"
+    if "exceeds configured download limit" in text:
+        return "too_large"
+    if "not a valid pdf" in text or "pdf url" in text:
+        return "not_pdf"
+    return "other"
+
+
 def fetch_track(
     session: requests.Session,
     track: str,
@@ -555,20 +646,26 @@ def fetch_track(
     excluded_keys: set[str] | None = None,
     known_hashes: set[str] | None = None,
     existing: list[dict[str, Any]] | None = None,
-) -> tuple[list[dict[str, Any]], list[str], dict[str, int], dict[str, int]]:
+) -> tuple[list[dict[str, Any]], list[str], dict[str, int], dict[str, Any]]:
     errors: list[str] = []
     candidates: dict[str, dict[str, Any]] = {}
     source_counts: dict[str, int] = {"OpenAlex": 0, "Semantic Scholar": 0, "arXiv": 0}
     provider_failures: dict[str, int] = {"OpenAlex": 0, "Semantic Scholar": 0, "arXiv": 0}
     open_circuits: set[str] = set()
-    dedup_stats = {"history_skipped": 0, "content_duplicate_skipped": 0, "reused_existing": 0}
+    dedup_stats: dict[str, Any] = {"history_skipped": 0, "content_duplicate_skipped": 0, "reused_existing": 0}
+    download_attempted = 0
+    download_url_attempted = 0
+    download_failures: dict[str, int] = {}
     excluded = excluded_keys if excluded_keys is not None else set()
     hashes = known_hashes if known_hashes is not None else set()
     today = date.today()
     spec = TRACKS[track]
     deadline = getattr(session, "_agi_deadline", None)
     timed_out = False
-    for days in (30, 365, 730):
+    # A force-new run may have already consumed the newest lawful OA papers.
+    # Continue into older, still relevant literature instead of failing after a
+    # single publisher URL is blocked. Ranking still strongly favors recency.
+    for days in (30, 365, 730, 1825, 3650):
         if isinstance(deadline, (int, float)) and time.monotonic() >= deadline:
             errors.append(f"Discovery {track}: paper discovery deadline exceeded")
             break
@@ -619,7 +716,7 @@ def fetch_track(
         if timed_out:
             break
         eligible = [item for item in candidates.values() if candidate_score(track, item, today)[0] >= 0]
-        if len(eligible) >= count * 4:
+        if len(eligible) >= max(count * 6, 8):
             break
 
     ranked = []
@@ -629,6 +726,7 @@ def fetch_track(
             ranked.append((value, reasons, item))
     ranked.sort(key=lambda row: (row[0], str(row[2].get("published") or "")), reverse=True)
     ranked = prioritize_ranked_candidates(ranked, count)
+    merged_candidate_count = len(candidates)
 
     selected = []
     for raw in existing or []:
@@ -638,7 +736,7 @@ def fetch_track(
         path = Path(str(item.get("pdf_path") or ""))
         keys = paper_identity_keys(item)
         sha256 = str(item.get("sha256") or "").strip().lower()
-        if not valid_pdf(path, root=out_dir) or not keys or identity_overlaps(item, excluded):
+        if not valid_pdf(path, root=out_dir) or not keys:
             continue
         item["reused_existing"] = True
         selected.append(item)
@@ -656,8 +754,30 @@ def fetch_track(
             continue
         slug = re.sub(r"[^a-zA-Z0-9]+", "-", str(item.get("title") or "paper")).strip("-")[:72]
         target = track_dir / f".{len(selected) + 1:02d}-{slug or 'paper'}.download.pdf"
+        download_attempted += 1
         try:
-            sha256, size = download_pdf(session, str(item.get("pdf_url") or ""), target, max_bytes)
+            sha256 = ""
+            size = 0
+            downloaded_url = ""
+            pdf_validation: dict[str, Any] = {}
+            url_errors: list[tuple[str, Exception]] = []
+            for pdf_url in candidate_pdf_urls(item):
+                download_url_attempted += 1
+                try:
+                    download_result = download_pdf(session, pdf_url, target, max_bytes)
+                    sha256, size = download_result[:2]
+                    if len(download_result) >= 3 and isinstance(download_result[2], dict):
+                        pdf_validation = dict(download_result[2])
+                    downloaded_url = pdf_url
+                    break
+                except Exception as url_exc:
+                    url_errors.append((pdf_url, url_exc))
+                    target.unlink(missing_ok=True)
+            if not downloaded_url:
+                if not url_errors:
+                    raise ValueError("no lawful public PDF URL available")
+                detail = "; ".join(f"{urlparse(url).hostname}: {url_exc}" for url, url_exc in url_errors)
+                raise RuntimeError(detail)
             if sha256.lower() in hashes:
                 target.unlink(missing_ok=True)
                 dedup_stats["content_duplicate_skipped"] += 1
@@ -670,9 +790,11 @@ def fetch_track(
             record = {
                 "track": track,
                 **item,
+                "pdf_url": downloaded_url,
                 "pdf_path": str(addressed_target),
                 "sha256": sha256,
                 "bytes": size,
+                "pdf_validation": pdf_validation or {"valid": True, "parser": "external_test_double"},
                 "selection_score": round(value, 2),
                 "selection_reasons": reasons,
                 "retrieved_at": datetime.now(timezone.utc).isoformat(),
@@ -682,8 +804,29 @@ def fetch_track(
             excluded.update(paper_identity_keys(record))
             hashes.add(sha256.lower())
         except Exception as exc:
+            reason = download_failure_reason(exc)
+            download_failures[reason] = download_failures.get(reason, 0) + 1
             errors.append(f"PDF {item.get('provider_id') or item.get('title')}: {exc}")
             target.unlink(missing_ok=True)
+    dedup_stats["funnel"] = {
+        "track": track,
+        "requested": int(count),
+        "provider_found": dict(source_counts),
+        "provider_errors": dict(provider_failures),
+        "circuits_open": sorted(open_circuits),
+        "merged_unique": merged_candidate_count,
+        "history_skipped": int(dedup_stats.get("history_skipped") or 0),
+        "topically_eligible": len(ranked),
+        "topic_or_quality_rejected": max(0, merged_candidate_count - len(ranked)),
+        "download_attempted": download_attempted,
+        "download_url_attempted": download_url_attempted,
+        "download_succeeded": sum(1 for item in selected if not bool(item.get("reused_existing"))),
+        "download_failures": download_failures,
+        "content_duplicate_skipped": int(dedup_stats.get("content_duplicate_skipped") or 0),
+        "reused_existing": int(dedup_stats.get("reused_existing") or 0),
+        "selected": len(selected),
+        "complete": len(selected) == count,
+    }
     return selected, errors, source_counts, dedup_stats
 
 
@@ -731,6 +874,7 @@ def main() -> int:
     papers: list[dict[str, Any]] = []
     errors: list[str] = []
     source_counts: dict[str, int] = {}
+    track_funnels: dict[str, dict[str, Any]] = {}
     deduplication = {
         "reused_current_run": 0,
         "history_skipped": 0,
@@ -757,6 +901,7 @@ def main() -> int:
         deduplication["reused_current_run"] += int(track_dedup.get("reused_existing") or 0)
         deduplication["history_skipped"] += int(track_dedup.get("history_skipped") or 0)
         deduplication["content_duplicate_skipped"] += int(track_dedup.get("content_duplicate_skipped") or 0)
+        track_funnels[track] = dict(track_dedup.get("funnel") or {})
     session._agi_deadline = None
     deduplication["network_downloads"] = sum(1 for item in papers if not bool(item.get("reused_existing")))
     deduplication["stale_files_removed"] = cleanup_unreferenced_pdfs(run_dir, papers)
@@ -766,6 +911,7 @@ def main() -> int:
         "source_chain": ["OpenAlex", "Semantic Scholar", "arXiv", "Unpaywall"],
         "source_candidate_counts": source_counts,
         "source_status": build_source_status(source_counts, errors),
+        "discovery_funnel": track_funnels,
         "papers": papers,
         "errors": errors,
         "deduplication": deduplication,

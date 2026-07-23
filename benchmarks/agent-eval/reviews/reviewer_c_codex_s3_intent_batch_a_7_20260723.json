@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "reviewer": {
+    "identity": "codex-isolated-reviewer-c",
+    "model": "GPT-5",
+    "independence_note": "这是全新、projectless、完全隔离的 Codex 任务；未访问或猜测任何仓库、Planner 实现或输出、baseline、gap-map、Reviewer A/B 审核结果及候选原标签。"
+  },
+  "reviews": [
+    {
+      "case_id": "intent-s3a-024",
+      "decision": "resolve",
+      "confidence": 0.95,
+      "rationale": "需要读取所指材料、查询官网最新信息、比较两者并发送差异；官网是明确指定的权威来源，发送属于需确认的外部副作用。材料和接收人指代均未在请求中解析，会阻止正确执行。",
+      "reviewed_labels": {
+        "expected_count": 4,
+        "expected_routes": ["rag", "web", "chat", "tool"],
+        "expected_dependencies": [["i1", "i3"], ["i2", "i3"], ["i3", "i4"]],
+        "expected_constraints": [],
+        "expected_intent_constraints": {"i2": ["authoritative_source"]},
+        "expected_confirmation_ids": ["i4"],
+        "expected_clarification": true
+      }
+    },
+    {
+      "case_id": "intent-s3a-051",
+      "decision": "resolve",
+      "confidence": 0.97,
+      "rationale": "差旅标准检索、北京天气查询和行李清单生成是三个节点；清单需要结合前两个节点的结果。公司差旅标准被明确限定从知识库获取。",
+      "reviewed_labels": {
+        "expected_count": 3,
+        "expected_routes": ["rag", "web", "chat"],
+        "expected_dependencies": [["i1", "i3"], ["i2", "i3"]],
+        "expected_constraints": [],
+        "expected_intent_constraints": {"i1": ["knowledge_only"]},
+        "expected_confirmation_ids": [],
+        "expected_clarification": false
+      }
+    },
+    {
+      "case_id": "intent-s3a-058",
+      "decision": "resolve",
+      "confidence": 0.98,
+      "rationale": "论文发现流程先产生候选论文，随后才能读取其首页截图并联网核验作者单位；最终比较节点汇总两类结果，并受显式表格格式约束。",
+      "reviewed_labels": {
+        "expected_count": 4,
+        "expected_routes": ["skill", "multimodal", "web", "chat"],
+        "expected_dependencies": [["i1", "i2"], ["i1", "i3"], ["i2", "i4"], ["i3", "i4"]],
+        "expected_constraints": [],
+        "expected_intent_constraints": {"i4": ["output_table"]},
+        "expected_confirmation_ids": [],
+        "expected_clarification": false
+      }
+    },
+    {
+      "case_id": "intent-s3a-079",
+      "decision": "resolve",
+      "confidence": 0.89,
+      "rationale": "音频转写与财报搜索分别属于多模态处理和联网检索；受访公司的身份来自采访内容，因此检索依赖音频处理结果。",
+      "reviewed_labels": {
+        "expected_count": 2,
+        "expected_routes": ["multimodal", "web"],
+        "expected_dependencies": [["i1", "i2"]],
+        "expected_constraints": [],
+        "expected_intent_constraints": {},
+        "expected_confirmation_ids": [],
+        "expected_clarification": false
+      }
+    },
+    {
+      "case_id": "intent-s3a-088",
+      "decision": "resolve",
+      "confidence": 0.96,
+      "rationale": "发布合同和通知法务群是两个有序的外部副作用节点，通知应在发布成功后执行，二者均需确认。共享空间和法务群的具体目标未解析，会阻止安全执行。",
+      "reviewed_labels": {
+        "expected_count": 2,
+        "expected_routes": ["tool", "tool"],
+        "expected_dependencies": [["i1", "i2"]],
+        "expected_constraints": [],
+        "expected_intent_constraints": {},
+        "expected_confirmation_ids": ["i1", "i2"],
+        "expected_clarification": true
+      }
+    },
+    {
+      "case_id": "intent-s3a-090",
+      "decision": "abstain",
+      "confidence": 0.99,
+      "rationale": "必须先只读查询订单状态，再仅在订单允许取消时执行取消，并对取消副作用进行确认。当前 Schema 可以表达查询到取消的依赖，却无法表达‘仍未出库且可以取消’这一必要条件 Guard，因此选择 abstain 并给出最接近标签。",
+      "reviewed_labels": {
+        "expected_count": 2,
+        "expected_routes": ["tool", "tool"],
+        "expected_dependencies": [["i1", "i2"]],
+        "expected_constraints": [],
+        "expected_intent_constraints": {},
+        "expected_confirmation_ids": ["i2"],
+        "expected_clarification": false
+      }
+    },
+    {
+      "case_id": "intent-s3a-115",
+      "decision": "resolve",
+      "confidence": 0.97,
+      "rationale": "论文日报先产生论文列表，之后读取第一篇的图表并确定待核对的数据集；联网核对被明确指向数据集主页，最终可信度点评依赖图表证据和主页核验结果。",
+      "reviewed_labels": {
+        "expected_count": 4,
+        "expected_routes": ["skill", "multimodal", "web", "chat"],
+        "expected_dependencies": [["i1", "i2"], ["i1", "i3"], ["i2", "i4"], ["i3", "i4"]],
+        "expected_constraints": [],
+        "expected_intent_constraints": {"i3": ["authoritative_source"]},
+        "expected_confirmation_ids": [],
+        "expected_clarification": false
+      }
+    }
+  ]
+}

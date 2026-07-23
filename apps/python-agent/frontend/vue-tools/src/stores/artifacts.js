@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { bridge, downloadFile, fetchJson, request } from '../api'
+import { bridge, downloadFile, fetchJson, hasAuthToken, request } from '../api'
 
 export const useArtifactStore = defineStore('artifacts', {
   state: () => ({
@@ -13,6 +13,13 @@ export const useArtifactStore = defineStore('artifacts', {
   actions: {
     async load() {
       if (this.loading) return
+      if (!hasAuthToken()) {
+        this.items = []
+        this.counts = {}
+        this.total = 0
+        this.error = ''
+        return
+      }
       this.loading = true
       this.error = ''
       try {

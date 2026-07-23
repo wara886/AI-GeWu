@@ -1,5 +1,6 @@
 const TOKEN_KEY = 'agi_auth_token'
 const USER_KEY = 'agi_user_id'
+const ANONYMOUS_SESSION_KEY = 'agi_anonymous_session'
 const LOCAL_API_ORIGIN = 'http://127.0.0.1:8080'
 
 export class ApiError extends Error {
@@ -15,11 +16,25 @@ export function bridge() {
   return window.AGISaberBridge || {}
 }
 
+export function anonymousSessionId() {
+  let value = globalThis.sessionStorage?.getItem(ANONYMOUS_SESSION_KEY) || ''
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(value)) {
+    value = globalThis.crypto?.randomUUID?.().replace(/-/g, '')
+      || `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`
+    globalThis.sessionStorage?.setItem(ANONYMOUS_SESSION_KEY, value)
+  }
+  return value
+}
+
 export function currentUserId() {
   const token = localStorage.getItem(TOKEN_KEY) || ''
-  if (!token) return 'default_user'
+  if (!token) return `anon_${anonymousSessionId()}`.slice(0, 64)
   const value = bridge().getCurrentUserId?.() || localStorage.getItem(USER_KEY) || 'default_user'
   return String(value || 'default_user')
+}
+
+export function hasAuthToken() {
+  return Boolean(localStorage.getItem(TOKEN_KEY) || '')
 }
 
 export function apiPath(path) {
@@ -31,6 +46,7 @@ export function authHeaders(extra = {}) {
   const headers = new Headers(extra)
   const token = localStorage.getItem(TOKEN_KEY) || ''
   if (token) headers.set('Authorization', `Bearer ${token}`)
+  else headers.set('X-Anonymous-Session', anonymousSessionId())
   return headers
 }
 
@@ -56,10 +72,18 @@ function errorMessage(payload, status) {
 export async function request(path, options = {}) {
   const { user = true, headers, ...fetchOptions } = options
   const target = user ? withUser(path) : path
-  const response = await fetch(apiPath(target), {
-    ...fetchOptions,
-    headers: authHeaders(headers || {}),
-  })
+  let response
+  try {
+    response = await fetch(apiPath(target), {
+      ...fetchOptions,
+      headers: authHeaders(headers || {}),
+    })
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error
+    throw new ApiError('服务连接已断开，任务状态未知；客户端正在等待后端恢复。', {
+      payload: { error_code: 'service_disconnected', cause: String(error?.message || error || '') },
+    })
+  }
   if (!response.ok) {
     const payload = await responsePayload(response)
     throw new ApiError(errorMessage(payload, response.status), {

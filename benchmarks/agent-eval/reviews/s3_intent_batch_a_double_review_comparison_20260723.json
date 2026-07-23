@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "status": "needs_adjudication",
+  "candidate_sha256": "6c2a3ef098aa6cf09bbcad577255bafd62803468912bc2a481d9f49c774b479f",
+  "review_a_sha256": "cdd160ed5080d53bac87082a7b9011dc7401beef469ad0d60da195fe86b9ddd0",
+  "review_b_sha256": "752e9ecde3d3813f1b9e6a0c53ca6173d2e19d335eac0a388ad7f05688b6c8ed",
+  "case_count": 120,
+  "disagreement_count": 23,
+  "full_case_agreement": 0.8083,
+  "fields": {
+    "expected_count": {
+      "agreement": 0.9917,
+      "cohen_kappa": 0.9886
+    },
+    "expected_routes": {
+      "agreement": 0.9917,
+      "cohen_kappa": 0.9914
+    },
+    "expected_dependencies": {
+      "agreement": 0.95,
+      "cohen_kappa": 0.9271
+    },
+    "expected_constraints": {
+      "agreement": 0.8583,
+      "cohen_kappa": 0.6891
+    },
+    "expected_intent_constraints": {
+      "agreement": 0.8833,
+      "cohen_kappa": 0.2821
+    },
+    "expected_confirmation_ids": {
+      "agreement": 0.9917,
+      "cohen_kappa": 0.9696
+    },
+    "expected_clarification": {
+      "agreement": 1.0,
+      "cohen_kappa": 1.0
+    }
+  }
+}

@@ -1,8 +1,10 @@
 import os
+import json
 import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -13,11 +15,13 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
 from internal.agent.agent import ChatOptions, UnifiedAgent
-from internal.handler.handler import _build_artifact_items, _resolve_user_scope
-from internal.memory.memory import ShortTerm
+from internal.handler.handler import _anonymous_session_context, _build_artifact_items, _resolve_user_scope
+from internal.memory.memory import Preference, ShortTerm
+from internal.security import redact_sensitive_text
 from internal.rag.query_variants import build_query_variants
 from internal.rag.rag import Engine
 from internal.skills import SkillHubService
+from internal.skills.paper_daily import PaperDailyDigestRunner
 from internal.tools.tools import ToolResult
 
 
@@ -42,13 +46,136 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertEqual(answer, MODEL_UNAVAILABLE_MESSAGE)
         self.assertNotIn("模拟 LLM", answer)
 
+    def test_non_retryable_provider_failure_opens_bounded_circuit(self):
+        from internal.llm.llm import Client, MODEL_UNAVAILABLE_MESSAGE, Message
+
+        cfg = SimpleNamespace(
+            is_real_llm=lambda: True,
+            llm_model="demo",
+            temperature=0.1,
+            llm_api_key="configured",
+            llm_api_url="https://example.test/chat",
+            llm_timeout_s=5,
+        )
+        response = SimpleNamespace(
+            status_code=402,
+            text='{"error":{"type":"insufficient_balance"}}',
+        )
+        client = Client(cfg)
+        with patch("internal.llm.llm.requests.post", return_value=response) as post:
+            first = client.chat([Message(role="user", content="第一次")])
+            second = client.chat([Message(role="user", content="第二次")])
+
+        self.assertEqual(first, MODEL_UNAVAILABLE_MESSAGE)
+        self.assertEqual(second, MODEL_UNAVAILABLE_MESSAGE)
+        self.assertEqual(post.call_count, 1)
+        self.assertTrue(client._provider_is_blocked())
+
+    def test_openai_compatible_reasoning_effort_is_sent_to_chat_and_stream(self):
+        from internal.llm.llm import Client, Message
+
+        cfg = SimpleNamespace(
+            is_real_llm=lambda: True,
+            llm_model="gpt-5.6-terra",
+            llm_provider="openai-compatible",
+            llm_reasoning_effort="medium",
+            temperature=0.7,
+            llm_api_key="configured",
+            llm_api_url="https://example.test/v1/chat/completions",
+            llm_timeout_s=5,
+        )
+
+        non_stream = SimpleNamespace(
+            status_code=200,
+            text='{"choices":[{"message":{"content":"OK"}}]}',
+            json=lambda: {"choices": [{"message": {"content": "OK"}}]},
+        )
+
+        class StreamResponse:
+            status_code = 200
+            text = ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def iter_lines(self, decode_unicode=False):
+                yield b'data: {"choices":[{"delta":{"content":"OK"}}]}'
+                yield b"data: [DONE]"
+
+        with patch("internal.llm.llm.requests.post", side_effect=[non_stream, StreamResponse()]) as post:
+            client = Client(cfg)
+            self.assertEqual(client._call_chat("", [Message(role="user", content="ping")]), "OK")
+            self.assertEqual(list(client.stream_chat([Message(role="user", content="ping")])), ["OK"])
+
+        self.assertEqual(post.call_args_list[0].kwargs["json"]["reasoning_effort"], "medium")
+        self.assertEqual(post.call_args_list[1].kwargs["json"]["reasoning_effort"], "medium")
+
+    def test_reasoning_chat_aggregates_stream_to_avoid_non_stream_gateway_timeout(self):
+        from internal.llm.llm import Client, Message
+
+        cfg = SimpleNamespace(
+            is_real_llm=lambda: True,
+            llm_model="gpt-5.6-terra",
+            llm_provider="openai-compatible",
+            llm_reasoning_effort="medium",
+            temperature=0.7,
+            llm_api_key="configured",
+            llm_api_url="https://example.test/v1/chat/completions",
+            llm_timeout_s=5,
+        )
+
+        class StreamResponse:
+            status_code = 200
+            text = ""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def iter_lines(self, decode_unicode=False):
+                yield b'data: {"choices":[{"delta":{"content":"long "}}]}'
+                yield b'data: {"choices":[{"delta":{"content":"answer"}}]}'
+                yield b"data: [DONE]"
+
+        with patch("internal.llm.llm.requests.post", return_value=StreamResponse()) as post:
+            answer = Client(cfg).chat([Message(role="user", content="plan")])
+
+        self.assertEqual(answer, "long answer")
+        self.assertTrue(post.call_args.kwargs["stream"])
+
     def test_anonymous_request_cannot_claim_an_authenticated_user_id(self):
         auth = MagicMock()
+        context_token = _anonymous_session_context.set("anonymous-session-1234567890")
+        try:
+            owner = _resolve_user_scope(auth, None, "war-database-id")
+        finally:
+            _anonymous_session_context.reset(context_token)
 
-        owner = _resolve_user_scope(auth, None, "war-database-id")
-
-        self.assertEqual(owner, "default_user")
+        self.assertTrue(owner.startswith("anon_"))
+        self.assertNotEqual(owner, "war-database-id")
+        self.assertNotEqual(owner, "default_user")
         auth.verify_token.assert_not_called()
+
+    def test_anonymous_sessions_receive_distinct_stable_owner_scopes(self):
+        auth = MagicMock()
+        first_token = _anonymous_session_context.set("anonymous-session-aaaaaaaa")
+        try:
+            first = _resolve_user_scope(auth, None)
+            repeated = _resolve_user_scope(auth, None)
+        finally:
+            _anonymous_session_context.reset(first_token)
+        second_token = _anonymous_session_context.set("anonymous-session-bbbbbbbb")
+        try:
+            second = _resolve_user_scope(auth, None)
+        finally:
+            _anonymous_session_context.reset(second_token)
+        self.assertEqual(first, repeated)
+        self.assertNotEqual(first, second)
 
     def test_authenticated_request_uses_token_subject_not_query_user_id(self):
         auth = MagicMock()
@@ -66,7 +193,53 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn("return `ai_sessions:${normalizeUserId(userId)}`", html)
         self.assertIn("setUserId(ANONYMOUS_USER_ID)", html)
         self.assertIn("authToken ? normalizeUserId(value) : ANONYMOUS_USER_ID", html)
-        self.assertIn('id="userIdInput" value="default_user" maxlength="64" readonly', html)
+        self.assertIn('id="userIdInput" value="anonymous" maxlength="64" readonly', html)
+        self.assertIn("sessionStoreForUser", html)
+        self.assertIn("'X-Anonymous-Session': anonymousSessionId", html)
+
+    def test_anonymous_sidebar_does_not_call_private_uploaded_documents_api(self):
+        source = (Path(APP_ROOT) / "frontend" / "vue-tools" / "src" / "stores" / "documents.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("if (hasAuthToken())", source)
+        self.assertIn("if (![401, 403].includes", source)
+
+        component = (Path(APP_ROOT) / "frontend" / "vue-tools" / "src" / "components" / "SidebarDocuments.vue").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("匿名会话不保存个人文件", component)
+        self.assertIn('v-if="authenticated" class="vue-doc-icon-button"', component)
+
+    def test_ephemeral_memory_does_not_load_or_persist(self):
+        inf = MagicMock()
+        preference = Preference("anon_test", inf, persistent=False)
+        preference.set("theme", "dark")
+        self.assertEqual(preference.get("theme"), "dark")
+        inf.load_preferences.assert_not_called()
+        inf.save_preference.assert_not_called()
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.inf = inf
+        agent._save_chat_history("user", "private text", "anon_test")
+        inf.save_chat_history.assert_not_called()
+
+    def test_log_redaction_hides_credentials(self):
+        value = redact_sensitive_text(
+            "postgres://demo:secret-pass@localhost/db Authorization=Bearer abcdefghijklmnopqrstuvwxyz "
+            "api_key=tvly-dev-abcdefghijklmnopqrstuvwxyz"
+        )
+        self.assertNotIn("secret-pass", value)
+        self.assertNotIn("abcdefghijklmnopqrstuvwxyz", value)
+        self.assertIn("***", value)
+
+    def test_paper_task_card_exposes_source_and_download_funnel(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        self.assertIn("paperDigestDiagnosticsHtml", html)
+        self.assertIn("discovery_funnel", html)
+        self.assertIn("download_failures", html)
+        self.assertIn("检索诊断", html)
 
     def test_image_attachment_forwards_web_toggle_and_renders_structured_sources(self):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -493,9 +666,153 @@ Always reproduce the issue and gather evidence before changing code.
 
         self.assertTrue(tool_call["success"])
         self.assertEqual(tool_call["metadata"]["query_count"], "2")
+        diagnostics = tool_call["payload_json"]["query_diagnostics"]
+        self.assertEqual(len(diagnostics), 2)
+        self.assertTrue(all(item["source_count"] == 1 for item in diagnostics))
+        self.assertTrue(all(item["success"] for item in diagnostics))
         self.assertIn("周杰伦", evidence)
         self.assertIn("梅西", evidence)
         self.assertLess(elapsed, 0.24, "两个独立搜索串行执行，导致真实客户端等待约 40 秒")
+
+    def test_compound_web_questions_receive_structured_atomic_intents_without_dropping_parts(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [
+                {"subject": "运动员甲", "relation": "participation_status", "event": "国际赛事", "time_scope": "current", "answer_type": "boolean_with_status"},
+                {"subject": "运动员甲", "relation": "event_progress", "event": "国际赛事", "time_scope": "current", "answer_type": "boolean_with_status"},
+                {"subject": "国际赛事", "relation": "event_winner", "event": "国际赛事", "time_scope": "current", "answer_type": "person_or_entity"},
+                {"subject": "歌曲乙", "relation": "release_metadata", "event": "", "time_scope": "unspecified", "answer_type": "fact"},
+            ],
+        }, ensure_ascii=False)))
+
+        rows = agent._decompose_web_questions(
+            "运动员甲参加国际赛事吗？进决赛了吗？今年谁夺冠？歌曲乙收录在哪张专辑？"
+        )
+
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([row["id"] for row in rows], ["q1", "q2", "q3", "q4"])
+        self.assertEqual(rows[1]["subject"], "运动员甲")
+        self.assertEqual(rows[2]["relation"], "event_winner")
+        self.assertTrue(all(row["decomposition"] == "structured_model" for row in rows))
+
+    def test_structured_web_intent_keeps_original_and_bounds_query_variants(self):
+        original = "人物甲目前参加国际赛事吗？"
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "人物甲",
+                "relation": "participation_status",
+                "event": "国际赛事",
+                "time_scope": "current",
+                "answer_type": "boolean_with_status",
+                "query_variants": [
+                    "人物甲 国际赛事 参赛状态 官方",
+                    "人物甲 国际赛事 最新名单",
+                    "不得进入的第四条",
+                ],
+            }],
+        }, ensure_ascii=False)))
+
+        rows = agent._decompose_web_questions(original)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["query_variants"][0], original)
+        self.assertEqual(len(rows[0]["query_variants"]), 2)
+        self.assertNotIn("人物甲 国际赛事 最新名单", rows[0]["query_variants"])
+        self.assertNotIn("不得进入的第四条", rows[0]["query_variants"])
+
+    def test_structured_web_intent_uses_fast_json_path_and_corrects_stale_dynamic_year(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = SimpleNamespace(chat_json=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "运动员丁", "relation": "participation_status", "event": "赛事",
+                "time_scope": "current", "answer_type": "boolean_with_status",
+                "query_variants": ["运动员丁是否参加2024年赛事"],
+            }],
+        }, ensure_ascii=False)))
+
+        rows = agent._decompose_web_questions("运动员丁目前参加本赛季赛事吗？")
+
+        agent.llm.chat_json.assert_called_once()
+        self.assertIn(time.strftime("%Y"), rows[0]["query_variants"][1])
+        self.assertNotIn("2024", rows[0]["query_variants"][1])
+
+    def test_query_variants_deduplicate_same_source_inside_one_atomic_question(self):
+        class Executor:
+            def call_structured(self, _tool_name, args):
+                return ToolResult(
+                    success=True,
+                    payload=(
+                        f"Tavily 搜索结果：{args['query']}\n\n"
+                        "1. 同一权威来源\nhttps://example.com/report?utm_source=variant\n证据"
+                    ),
+                )
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = Executor()
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "人物甲", "relation": "participation_status", "event": "赛事",
+                "time_scope": "current", "answer_type": "boolean_with_status",
+                "query_variants": ["人物甲参赛吗？", "人物甲 赛事 官方名单"],
+            }],
+        }, ensure_ascii=False)))
+        agent.cfg = SimpleNamespace(search_cost_per_request=0.0)
+        agent._record_tool_trace = lambda *_args, **_kwargs: None
+        agent._current_runtime = lambda: None
+
+        evidence, tool_call = agent._collect_web_evidence("人物甲参赛吗？")
+
+        self.assertEqual(tool_call["metadata"]["query_count"], "2")
+        self.assertEqual(evidence.count("https://example.com/report"), 1)
+
+    def test_invalid_structured_decomposition_falls_back_without_losing_questions(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value='{"questions":[]}'))
+
+        rows = agent._decompose_web_questions("人物甲参赛吗？今年谁获胜？歌曲乙是谁唱的？")
+
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(row["decomposition"] == "deterministic_fallback" for row in rows))
+        self.assertEqual(rows[1]["relation"], "event_winner")
+
+    def test_paper_task_message_is_persisted_as_current_state_and_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = PaperDailyDigestRunner.__new__(PaperDailyDigestRunner)
+            runner._lock = threading.RLock()
+            runner._tasks_path = Path(tmp) / "tasks.json"
+            run_dir = Path(tmp) / "task"
+            runner._tasks = {
+                "paper-1": {
+                    "task_id": "paper-1",
+                    "status": "running",
+                    "stage": "discovery",
+                    "created_at": "2026-07-20T10:00:00+08:00",
+                    "updated_at": "2026-07-20T10:00:00+08:00",
+                    "stage_started_at": "2026-07-20T10:00:00+08:00",
+                    "run_dir": str(run_dir),
+                    "trace": [],
+                }
+            }
+
+            runner._update("paper-1", progress=25, message="已取得 2/4 篇合法开放 PDF")
+
+            task = runner._tasks["paper-1"]
+            self.assertEqual(task["message"], "已取得 2/4 篇合法开放 PDF")
+            self.assertEqual(task["trace"][-1]["message"], task["message"])
+            persisted = __import__("json").loads((run_dir / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(persisted["message"], task["message"])
+
+    def test_runtime_configures_rotating_persistent_log(self):
+        source = (Path(APP_ROOT) / "main.py").read_text(encoding="utf-8")
+        self.assertIn("RotatingFileHandler", source)
+        self.assertIn("AGI_LOG_PATH", source)
+        self.assertIn("backupCount=5", source)
+
+    def test_runtime_repository_root_is_safe_in_shallow_container_path(self):
+        source = (Path(APP_ROOT) / "main.py").read_text(encoding="utf-8")
+        self.assertIn("len(APP_ROOT.parents) > 1", source)
+        self.assertIn("AGI_REPOSITORY_ROOT", source)
 
     def test_diskann_rewrite_preserves_optimization_and_storage_semantics(self):
         variants = build_query_variants("Milvus 的 DISKANN 磁盘索引应该如何优化？", max_variants=4)
@@ -666,6 +983,49 @@ Always reproduce the issue and gather evidence before changing code.
 
         self.assertIn("function normalizeScientificMath", html)
         self.assertIn("normalizeScientificMath(rawSource)", html)
+
+    def test_katex_supports_dollar_and_latex_math_delimiters(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        normalize_block = html.split("function normalizeScientificMath", 1)[1].split(
+            "function looksStructuredAnswer", 1
+        )[0]
+        markdown_block = html.split("function renderMarkdownBlock", 1)[1].split(
+            "function isMarkdownDivider", 1
+        )[0]
+        inline_block = html.split("function renderInlineMarkdown", 1)[1].split(
+            "function renderMathExpression", 1
+        )[0]
+
+        self.assertIn(r"\\\[[\s\S]*?\\\]", normalize_block)
+        self.assertIn(r"\\\([^\n]*?\\\)", normalize_block)
+        self.assertIn(r"/^\\\[[\s\S]*\\\]$/", markdown_block)
+        self.assertIn(r"/\\\(([^\n]*?)\\\)/g", inline_block)
+        self.assertIn("renderMathExpression(expression, false)", inline_block)
+
+    def test_malformed_single_dollar_display_math_is_normalized(self):
+        with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
+            html = handle.read()
+
+        normalize_block = html.split("function normalizeScientificMath", 1)[1].split(
+            "function looksStructuredAnswer", 1
+        )[0]
+        self.assertIn("formula-looking variant", normalize_block)
+        self.assertIn("expression.trim()", normalize_block)
+        markdown_block = html.split("function renderMarkdownBlock", 1)[1].split(
+            "function isMarkdownDivider", 1
+        )[0]
+        self.assertIn("standaloneInlineMath", markdown_block)
+        self.assertIn("renderMathExpression(standaloneInlineMath[1].trim(), true)", markdown_block)
+
+    def test_anonymous_vue_stores_do_not_request_private_resources(self):
+        source_root = os.path.join(APP_ROOT, "frontend", "vue-tools", "src", "stores")
+        for filename in ("snapshots.js", "backgroundTasks.js", "artifacts.js"):
+            with open(os.path.join(source_root, filename), encoding="utf-8") as handle:
+                source = handle.read()
+            self.assertIn("hasAuthToken", source, filename)
+            self.assertIn("if (!hasAuthToken())", source, filename)
 
     def test_compression_count_is_observed_independently_from_summary_version(self):
         with open(os.path.join(APP_ROOT, "internal", "agent", "agent.py"), encoding="utf-8") as handle:
