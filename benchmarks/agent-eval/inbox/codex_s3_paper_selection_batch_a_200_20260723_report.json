@@ -1,0 +1,44 @@
+{
+  "candidate_count": 200,
+  "failures": [
+    {
+      "error": "429 Client Error: Too Many Requests for url: https://api.crossref.org/works?query.bibliographic=solar+concentrator+ray+tracing&filter=from-pub-date%3A2018-01-01%2Cuntil-pub-date%3A2026-07-23&rows=80&select=DOI%2Ctitle%2Cauthor%2Cpublished-print%2Cpublished-online%2Cpublished%2Cissued%2Ccreated%2Ccontainer-title%2Ctype%2CURL%2Cis-referenced-by-count%2Cabstract%2Clicense%2Clink&sort=relevance&order=desc",
+      "query": "solar concentrator ray tracing",
+      "track": "non-imaging-optics"
+    }
+  ],
+  "output_sha256": "1b18d8907efce2ffe52509653e6b30cc6c362810a70d17ac978ba2076d9ba93c",
+  "pdf_url_present_count": 15,
+  "pdfs_downloaded": 0,
+  "product_ranker_used": false,
+  "provider_counts": {
+    "Crossref": 200
+  },
+  "publication_type_counts": {
+    "book-chapter": 28,
+    "conference": 62,
+    "journal": 61,
+    "other": 6,
+    "preprint": 43
+  },
+  "query_counts": {
+    "LLM agent tool use planning": 16,
+    "agentic AI evaluation reliability": 16,
+    "compound parabolic concentrator": 17,
+    "concentrating photovoltaic optics": 13,
+    "embodied language model agent": 16,
+    "etendue illumination optics": 17,
+    "freeform illumination optical design": 18,
+    "language agent memory": 12,
+    "large language model agent": 16,
+    "multi-agent language model coordination": 10,
+    "nonimaging optics": 18,
+    "optical concentrator acceptance angle": 17,
+    "web agent benchmark": 14
+  },
+  "status": "ok",
+  "track_counts": {
+    "ai-agent": 100,
+    "non-imaging-optics": 100
+  }
+}

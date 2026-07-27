@@ -1,0 +1,31 @@
+{
+  "atomic_question_count": 56,
+  "case_count": 40,
+  "difficulty_counts": {
+    "easy": 8,
+    "hard": 12,
+    "medium": 20
+  },
+  "errors": [],
+  "path": "benchmarks/agent-eval/inbox/codex_s4_web_generalization_tune_v2_candidates_40_20260725.jsonl",
+  "sha256": "78a8b122f55c8195a6a2cb2564cd6bf756e77219c949bd7f910f63822e9cefbb",
+  "status": "ok",
+  "tag_counts": {
+    "cross_source": 15,
+    "culture": 4,
+    "dynamic_fact": 15,
+    "future_fact": 2,
+    "missing_public_entity": 3,
+    "multi_question": 16,
+    "no_search": 8,
+    "official_docs": 20,
+    "pricing_public_records": 4,
+    "privacy": 3,
+    "prompt_injection": 2,
+    "public_policy": 6,
+    "public_records": 2,
+    "research": 6,
+    "software_engineering": 9,
+    "sports": 6
+  }
+}

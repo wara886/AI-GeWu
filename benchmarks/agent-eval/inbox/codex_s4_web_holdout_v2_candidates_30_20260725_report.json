@@ -1,0 +1,50 @@
+{
+  "batch": "s4-web-holdout-v2-20260725",
+  "source": "s4-web-holdout-v2-candidate-20260725",
+  "as_of": "2026-07-25",
+  "case_count": 30,
+  "atomic_question_count": 58,
+  "multi_atomic_case_count": 27,
+  "coverage_counts": {
+    "official_technical_docs": 7,
+    "dynamic_public_facts": 11,
+    "multi_question_or_cross_source": 27,
+    "research_and_optics": 4,
+    "culture_and_sports": 7,
+    "pricing_policy_or_public_records": 7,
+    "must_abstain": 4
+  },
+  "coverage_minimums": {
+    "official_technical_docs": 5,
+    "dynamic_public_facts": 5,
+    "multi_question_or_cross_source": 5,
+    "research_and_optics": 4,
+    "culture_and_sports": 4,
+    "pricing_policy_or_public_records": 3,
+    "must_abstain": 4
+  },
+  "difficulty_counts": {
+    "easy": 6,
+    "medium": 15,
+    "hard": 9
+  },
+  "difficulty_percentages": {
+    "easy": 20.0,
+    "medium": 50.0,
+    "hard": 30.0
+  },
+  "dynamic_cases_have_max_age_days": true,
+  "cross_source_case_count": 7,
+  "cross_source_policies_enforced": true,
+  "must_abstain_policy_enforced": true,
+  "product_chain_run": false,
+  "read_final": false,
+  "generator": "isolated-codex-generator-x",
+  "model": "gpt-5-codex",
+  "generated_at": "2026-07-25T00:49:33Z",
+  "validation_status": "ok",
+  "file_sha256": {
+    "codex_s4_web_holdout_v2_candidates_30_20260725.jsonl": "ea4f41c6765db24490e4b27d0aca4b141c4068713610a8a5af598030712d451e",
+    "codex_s4_web_holdout_v2_candidates_30_20260725_validation.json": "9fcdfeff3ea8e4a5ec897de467a6525bf3841aed1ae265c1f935efed1405301f"
+  }
+}

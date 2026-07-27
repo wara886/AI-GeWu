@@ -1,0 +1,17 @@
+{
+  "answer_model_called": false,
+  "candidate_count": 2,
+  "claim_guard_changed_case_ids": [],
+  "claim_guard_enabled": false,
+  "dataset_sha256": "ec724416211f240820368a1b2fe62d384105e9c18bb6ed316f614669d6996349",
+  "final_split_executed": false,
+  "model": "gpt-5.6-terra",
+  "output_sha256": "a9fd0d481fff70920fc83e02903fc533d0e755377baa0803f475288f4d69f96f",
+  "prompt_version": "web-claim-evidence-v4",
+  "reused_candidates_sha256": "294aa0f13cfcdc0153eefa0f1287459c3c75da8165f2a9199332879005f8380c",
+  "scope": "product_web_answer_generation_from_frozen_retrieval_traces",
+  "search_provider_called": false,
+  "split": "tune",
+  "status": "ok",
+  "traces_sha256": "47f70eaa2489bf80a2bc3c31c67e2ed538e3c45ab9a6e64dbab98414e9b625dd"
+}

@@ -1,0 +1,52 @@
+{
+  "schema_version": "hybrid-intent-shadow-live-v1-manifest",
+  "created_at": "2026-07-26T09:46:31Z",
+  "repository_head": "df9f44435ea5abfd09d017a29bc93ec485cf99db",
+  "worktree_committed": false,
+  "registration_mode": "post_run_evidence_freeze",
+  "execution_surface": "authenticated_http",
+  "case_count": 1,
+  "query_text_stored": false,
+  "query_fingerprint_available_in_frozen_artifact": false,
+  "planner": {
+    "schema_version": "hybrid-intent-shadow-v1",
+    "prompt_sha256": "458614630aae97136a4133ccde7e6aecda0a13174717e5b1ed6bdf4837b6522a",
+    "implementation_sha256_at_live": null,
+    "current_verified_implementation_sha256": "fa309e114fc5c9447c90af75a4f8f3035279cf06f6c40df837420aaf381f2906"
+  },
+  "supporting_artifacts": {
+    "current_hybrid_implementation": {
+      "path": "apps/python-agent/internal/agent/hybrid_intent_shadow.py",
+      "sha256": "fa309e114fc5c9447c90af75a4f8f3035279cf06f6c40df837420aaf381f2906"
+    },
+    "hybrid_unit_tests": {
+      "path": "apps/python-agent/tests/test_hybrid_intent_shadow.py",
+      "sha256": "c6b7e0adda72a58293597cb33a699991808f79e4a2d6c6a926a092ad5e843c0b"
+    },
+    "client_route_dataset": {
+      "path": "benchmarks/agent-eval/data/frozen/client_route_shadow_regression_v1_24.jsonl",
+      "sha256": "8b754192d69928840953360f7b72f3dfae63599d24340c4b0ba873be6c024529"
+    },
+    "client_route_async_regression": {
+      "path": "benchmarks/agent-eval/results/client_route_shadow_regression_v1_async_hybrid_20260726.json",
+      "sha256": "c190ef22f296bd185b4c53319b987b95909d27251f6050baab99dcb74e7a4693"
+    },
+    "private_disagreement_exporter": {
+      "path": "benchmarks/agent-eval/scripts/export_client_route_disagreements.py",
+      "sha256": "627e6ffe9ad132d48b77474d13e5da242a012e12275afc38ada1108d5a2c0c5e"
+    }
+  },
+  "feature_policy": {
+    "legacy_route_authoritative": true,
+    "single_owner_allowlist_required": true,
+    "public_contract_unchanged": true,
+    "web_experiment_flags_enabled": 0,
+    "route_takeover_allowed": false,
+    "final_split_executed": false
+  },
+  "limitations": [
+    "The protocol and manifest were frozen after the live run, not preregistered.",
+    "The original query fingerprint is not reconstructed after temporary-user cleanup.",
+    "This artifact proves integration safety, not planner generalization quality."
+  ]
+}

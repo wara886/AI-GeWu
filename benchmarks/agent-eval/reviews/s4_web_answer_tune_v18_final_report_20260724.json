@@ -1,0 +1,15 @@
+{
+  "adjudicated_count": 0,
+  "adjudication_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "candidate_count": 20,
+  "candidate_sha256": "0ae0c2ac9f9f5136efbec154e5ea5a3b1c1bd14880df61863f58c0c5f05b2cef",
+  "comparison_sha256": "dd67adb67315483b1a3a6090df82eaa0567895e5183dec34b8b3e915a27bc7db",
+  "final_decision_counts": {
+    "accept": 20
+  },
+  "final_split_executed": false,
+  "freeze_allowed": true,
+  "revision_answer_ids": [],
+  "status": "pass",
+  "strict_dual_accept_count": 20
+}

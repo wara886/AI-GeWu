@@ -1,0 +1,54 @@
+{
+  "agreement_rates": {
+    "decision": 0.88,
+    "selection_role": 0.825,
+    "topic_relevance": 0.8
+  },
+  "disagreement_count": 164,
+  "full_agreement_count": 36,
+  "kappa": {
+    "decision": 0.3043478260869565,
+    "selection_role": 0.6913171936323146,
+    "topic_relevance": 0.6511120802442216
+  },
+  "review_count": 200,
+  "reviewer_a_counts": {
+    "decision": {
+      "abstain": 2,
+      "accept": 192,
+      "revise": 6
+    },
+    "selection_role": {
+      "frontier": 33,
+      "insufficient_evidence": 50,
+      "neither": 117
+    },
+    "topic_relevance": {
+      "high": 117,
+      "insufficient_evidence": 2,
+      "low": 11,
+      "medium": 43,
+      "out_of_scope": 27
+    }
+  },
+  "reviewer_b_counts": {
+    "decision": {
+      "abstain": 23,
+      "accept": 172,
+      "revise": 5
+    },
+    "selection_role": {
+      "frontier": 54,
+      "insufficient_evidence": 23,
+      "neither": 123
+    },
+    "topic_relevance": {
+      "high": 124,
+      "insufficient_evidence": 2,
+      "low": 6,
+      "medium": 41,
+      "out_of_scope": 27
+    }
+  },
+  "status": "ok"
+}

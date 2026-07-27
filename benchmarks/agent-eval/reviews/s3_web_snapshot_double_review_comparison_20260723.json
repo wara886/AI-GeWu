@@ -1,0 +1,273 @@
+{
+  "accepted_url_disagreement_count": 20,
+  "accepted_url_disagreements": [
+    {
+      "reviewer_a_urls": [
+        "https://fastapi.tiangolo.com/zh/advanced/security/oauth2-scopes",
+        "https://fastapi.tiangolo.com/zh/tutorial/dependencies/classes-as-dependencies",
+        "https://fastapi.tiangolo.com/zh/tutorial/dependencies",
+        "https://fastapi.tiangolo.com/zh/tutorial/dependencies/sub-dependencies"
+      ],
+      "reviewer_b_urls": [
+        "https://fastapi.tiangolo.com/zh/tutorial/dependencies/classes-as-dependencies",
+        "https://fastapi.tiangolo.com/zh/tutorial/dependencies"
+      ],
+      "snapshot_id": "web-snapshot-s3a-001-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://docs.docker.com/guides/bake"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-003-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://docs.docker.com/reference/build-checks/from-platform-flag-const-disallowed"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-003-q2"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://endoflife.date/redis"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-005-q1"
+    },
+    {
+      "reviewer_a_urls": [],
+      "reviewer_b_urls": [
+        "https://github.com/apache/airflow/releases"
+      ],
+      "snapshot_id": "web-snapshot-s3a-007-q4"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://neo4j.com/docs/cypher-manual/3.5/clauses/match",
+        "https://neo4j.com/docs/cypher-manual/current/clauses/match"
+      ],
+      "reviewer_b_urls": [
+        "https://neo4j.com/docs/cypher-manual/3.5/clauses/match",
+        "https://neo4j.com/docs/cypher-manual/current/clauses/match",
+        "https://neo4j.com/docs/cypher-manual/current/clauses/optional-match"
+      ],
+      "snapshot_id": "web-snapshot-s3a-009-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://baike.baidu.com/item/2026%E5%B9%B4%E5%9B%BD%E9%99%85%E8%B6%B3%E8%81%94%E4%B8%96%E7%95%8C%E6%9D%AF/62863018"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-013-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.nba.com/playoffs/2026/nba-finals",
+        "https://zh.wikipedia.org/zh-hans/2026%E5%B9%B4NBA%E7%B8%BD%E6%B1%BA%E8%B3%BD"
+      ],
+      "reviewer_b_urls": [
+        "https://polymarket.com/zh/event/2026-nba-champion",
+        "https://www.nba.com/playoffs/2026/nba-finals",
+        "https://zh.wikipedia.org/zh-hans/2026%E5%B9%B4NBA%E7%B8%BD%E6%B1%BA%E8%B3%BD"
+      ],
+      "snapshot_id": "web-snapshot-s3a-016-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.fifa.com/en/tournaments/womens/womensworldcup/brazil-2027/articles/everything-you-need-to-know",
+        "https://en.wikipedia.org/wiki/2027_FIFA_Women%27s_World_Cup",
+        "https://www.fifa.com/en/tournaments/womens/womensworldcup/brazil-2027/organisation",
+        "https://www.netflix.com/tudum/features/fifa-womens-world-cup-2027"
+      ],
+      "reviewer_b_urls": [
+        "https://www.fifa.com/en/tournaments/womens/womensworldcup/brazil-2027/articles/everything-you-need-to-know",
+        "https://www.fifa.com/en/tournaments/womens/womensworldcup/brazil-2027/organisation",
+        "https://www.netflix.com/tudum/features/fifa-womens-world-cup-2027"
+      ],
+      "snapshot_id": "web-snapshot-s3a-018-q2"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://inside.fifa.com/media-releases/china-media-group-official-broadcaster-world-cup-2026-2030"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-020-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://baike.baidu.com/item/%E7%88%B1%E7%90%B4%E6%B5%B7/2211594",
+        "http://tv.cctv.com/2019/10/25/VIDE1TSnZ1hFo0kjTS8tgaWQ191025.shtml",
+        "https://www.cctv.com/entertainment/musiccd/85.html"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-021-q2"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.pbs.org/newshour/arts/bad-bunny-wins-album-of-the-year-at-the-2026-grammy-awards-making-history-for-a-spanish-language-album",
+        "https://www.youtube.com/watch?v=NHg9vJOth3I"
+      ],
+      "reviewer_b_urls": [
+        "https://www.pbs.org/newshour/arts/bad-bunny-wins-album-of-the-year-at-the-2026-grammy-awards-making-history-for-a-spanish-language-album"
+      ],
+      "snapshot_id": "web-snapshot-s3a-023-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.imdb.com/news/ni64466429"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-025-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://docs.anthropic.com/zh-CN/docs/about-claude/pricing",
+        "https://docs.anthropic.com/zh-CN/docs/build-with-claude/prompt-caching",
+        "https://docs.anthropic.com/zh-TW/docs/about-claude/pricing"
+      ],
+      "reviewer_b_urls": [
+        "https://docs.anthropic.com/zh-CN/docs/build-with-claude/prompt-caching",
+        "https://docs.anthropic.com/zh-TW/docs/about-claude/pricing"
+      ],
+      "snapshot_id": "web-snapshot-s3a-032-q2"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://yingtu.ai/zh/blog/google-gemini-api-free-tier-limits-2026",
+        "https://yingtu.ai/zh/blog/gemini-api-free-vs-paid-pros-cons",
+        "https://ai.google.dev/gemini-api/docs/billing?hl=zh-cn"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-033-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://docs.github.com/zh/billing/concepts/product-billing/github-copilot-licenses"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-034-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.amazonaws.cn/s3/pricing"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-036-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://azure.microsoft.com/zh-cn/products/ai-services/openai-service",
+        "https://azure.microsoft.com/zh-cn/products/cognitive-services/openai-service"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-037-q2"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.sciencedirect.com/science/article/abs/pii/S0038092X16301220"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-041-q2"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://platform.openai.com/docs/guides/function-calling"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-050-q1"
+    }
+  ],
+  "adjudication_rule": "Only dual-accept snapshots with enough shared accepted URLs may pass. Any retry_targeted, label conflict below source minimum, or semantic disagreement stays out of Gold.",
+  "decision_agreement_count": 76,
+  "decision_agreement_rate": 0.853933,
+  "decision_cohen_kappa": 0.790018,
+  "decision_disagreement_count": 13,
+  "decision_disagreements": [
+    {
+      "reviewer_a": "accept",
+      "reviewer_b": "retry_targeted",
+      "snapshot_id": "web-snapshot-s3a-003-q1"
+    },
+    {
+      "reviewer_a": "accept",
+      "reviewer_b": "retry_targeted",
+      "snapshot_id": "web-snapshot-s3a-003-q2"
+    },
+    {
+      "reviewer_a": "retry_targeted",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-007-q4"
+    },
+    {
+      "reviewer_a": "retry_targeted",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-011-q2"
+    },
+    {
+      "reviewer_a": "expected_gap",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-012-q1"
+    },
+    {
+      "reviewer_a": "retry_targeted",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-013-q2"
+    },
+    {
+      "reviewer_a": "accept",
+      "reviewer_b": "retry_targeted",
+      "snapshot_id": "web-snapshot-s3a-020-q1"
+    },
+    {
+      "reviewer_a": "retry_targeted",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-023-q1"
+    },
+    {
+      "reviewer_a": "retry_targeted",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-023-q2"
+    },
+    {
+      "reviewer_a": "retry_targeted",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-024-q1"
+    },
+    {
+      "reviewer_a": "retry_targeted",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-026-q1"
+    },
+    {
+      "reviewer_a": "retry_targeted",
+      "reviewer_b": "expected_gap",
+      "snapshot_id": "web-snapshot-s3a-031-q1"
+    },
+    {
+      "reviewer_a": "accept",
+      "reviewer_b": "expected_gap",
+      "snapshot_id": "web-snapshot-s3a-036-q1"
+    }
+  ],
+  "reviewer_a_counts": {
+    "accept": 21,
+    "expected_gap": 8,
+    "pending_dependency": 2,
+    "retry_targeted": 42,
+    "skipped_policy": 16
+  },
+  "reviewer_b_counts": {
+    "accept": 25,
+    "expected_gap": 9,
+    "pending_dependency": 2,
+    "retry_targeted": 37,
+    "skipped_policy": 16
+  },
+  "snapshot_count": 89,
+  "source_label_agreement_count": 208,
+  "source_label_agreement_rate": 0.773234,
+  "source_label_cohen_kappa": 0.637081,
+  "source_label_count": 269,
+  "status": "ok"
+}

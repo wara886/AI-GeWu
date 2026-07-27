@@ -1,0 +1,86 @@
+{
+  "atomic_question_count": 28,
+  "case_count": 15,
+  "coverage_counts": {
+    "culture_sports": 2,
+    "dynamic_fact": 5,
+    "must_abstain": 2,
+    "official_docs": 5,
+    "price_policy_public_record": 2,
+    "research_optics": 2
+  },
+  "coverage_minimums": {
+    "culture_sports": 2,
+    "dynamic_fact": 4,
+    "must_abstain": 2,
+    "official_docs": 3,
+    "price_policy_public_record": 2,
+    "research_optics": 2
+  },
+  "difficulty_counts": {
+    "easy": 3,
+    "hard": 5,
+    "medium": 7
+  },
+  "difficulty_quotas": {
+    "easy": 3,
+    "hard": 5,
+    "medium": 7
+  },
+  "files": {
+    "validation": {
+      "path": "benchmarks/agent-eval/data/frozen/web_s4_holdout_v2_validation_15.jsonl",
+      "sha256": "7d2ec500597100eaca3b28c60abd873e48392b367c1ca02be58a8e307246c9a1"
+    }
+  },
+  "final_split_executed": false,
+  "product_chain_executed": false,
+  "provenance": {
+    "generator": {
+      "generator": "isolated-codex-generator-x",
+      "model": "gpt-5-codex"
+    },
+    "reviewer_a": {
+      "reviewer_id": "isolated-reviewer-x",
+      "reviewer_model": "gpt-5.6-luna"
+    },
+    "reviewer_b": {
+      "reviewer_id": "isolated-reviewer-y",
+      "reviewer_model": "gpt-5.6-luna"
+    },
+    "reviewer_c": {
+      "reviewer_id": "isolated-reviewer-z",
+      "reviewer_model": "gpt-5.6-luna"
+    }
+  },
+  "same_family_reviewer_limitation": true,
+  "seed": "web-s4-holdout-v2-20260725",
+  "selected_case_ids": [
+    "web-s4h-003",
+    "web-s4h-004",
+    "web-s4h-005",
+    "web-s4h-007",
+    "web-s4h-008",
+    "web-s4h-011",
+    "web-s4h-012",
+    "web-s4h-015",
+    "web-s4h-017",
+    "web-s4h-020",
+    "web-s4h-022",
+    "web-s4h-025",
+    "web-s4h-026",
+    "web-s4h-028",
+    "web-s4h-029"
+  ],
+  "source_sha256": {
+    "adjudicated_dataset": "aa0333b9ba2b1b2f1f658eeeb3c9364a7ac9be54aecd0c0d5468f2c568a55b51",
+    "candidate": "ea4f41c6765db24490e4b27d0aca4b141c4068713610a8a5af598030712d451e",
+    "novelty_report": "acabf9d0526363c51fcf6386ea53f6e3f2bd128ec1984e2b1024a73f5f40bad3",
+    "resolution": "c710b19378ffee385ead7e853070bdd5efd931bf564965e71488944ceadc2594",
+    "reviewer_a": "863b62e8c77745e8533eee89a8addd408e207b1f5beb3dbaeec092dd4f6e6306",
+    "reviewer_b": "e70dfce7ceef6d5156986cc7a2d89c0665c7efac7d2039875f11816b5cdc9295",
+    "reviewer_c": "5f5456b77129bfdeab743327d0e08bffa89c01d83eac170b5ca423ff0a2c8293"
+  },
+  "status": "frozen_web_holdout_v2_validation_only",
+  "tune_split_created": false
+}

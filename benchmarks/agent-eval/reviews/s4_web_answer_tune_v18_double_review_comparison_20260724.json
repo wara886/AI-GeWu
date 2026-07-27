@@ -1,0 +1,77 @@
+{
+  "adjudication_packet_count": 0,
+  "adjudication_packet_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "adjudication_rule": "Freeze only when every candidate is dual-accept with identical atomic support and unsupported-claim sets. Different valid URL subsets remain audited but do not force adjudication.",
+  "answer_count": 20,
+  "atomic_review_count": 30,
+  "atomic_support_agreement_count": 30,
+  "atomic_support_agreement_rate": 1.0,
+  "atomic_support_cohen_kappa": 1.0,
+  "decision_agreement_count": 20,
+  "decision_agreement_rate": 1.0,
+  "decision_cohen_kappa": 1.0,
+  "disagreement_count": 0,
+  "dual_accept_answer_ids": [
+    "web-answer-web-s3a-005",
+    "web-answer-web-s3a-007",
+    "web-answer-web-s3a-009",
+    "web-answer-web-s3a-011",
+    "web-answer-web-s3a-012",
+    "web-answer-web-s3a-013",
+    "web-answer-web-s3a-016",
+    "web-answer-web-s3a-019",
+    "web-answer-web-s3a-020",
+    "web-answer-web-s3a-023",
+    "web-answer-web-s3a-024",
+    "web-answer-web-s3a-027",
+    "web-answer-web-s3a-034",
+    "web-answer-web-s3a-036",
+    "web-answer-web-s3a-037",
+    "web-answer-web-s3a-043",
+    "web-answer-web-s3a-047",
+    "web-answer-web-s3a-057",
+    "web-answer-web-s3a-058",
+    "web-answer-web-s3a-061"
+  ],
+  "dual_accept_count": 20,
+  "dual_revise_answer_ids": [],
+  "dual_revise_count": 0,
+  "final_split_executed": false,
+  "freeze_allowed": true,
+  "missing_from_a": [],
+  "missing_from_b": [],
+  "review_a_sha256": "9bd5572973d47ce78db09eb62b5da8176c37633817a65c642a5e6bfc008ba6dc",
+  "review_b_sha256": "1455bf5e7a847d7d937ab44d32c71f2b4ee716c15705c9ab584d59cc1f1aa3da",
+  "reviewer_a_counts": {
+    "accept": 20
+  },
+  "reviewer_b_counts": {
+    "accept": 20
+  },
+  "source_url_disagreement_count": 2,
+  "source_url_disagreements": [
+    {
+      "answer_id": "web-answer-web-s3a-007",
+      "atomic_id": "q1",
+      "reviewer_a_urls": [
+        "https://docs.temporal.org.cn/",
+        "https://skyao.net/learning-temporal/docs/introduction/introduction"
+      ],
+      "reviewer_b_urls": [
+        "https://docs.temporal.org.cn/"
+      ]
+    },
+    {
+      "answer_id": "web-answer-web-s3a-020",
+      "atomic_id": "q1",
+      "reviewer_a_urls": [
+        "https://sports.sina.cn/2026-06-30/detail-inifcrnk6766101.d.html?vt=4"
+      ],
+      "reviewer_b_urls": [
+        "https://fifawatch.com/zh/news",
+        "https://sports.sina.cn/2026-06-30/detail-inifcrnk6766101.d.html?vt=4"
+      ]
+    }
+  ],
+  "status": "pass"
+}

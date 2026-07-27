@@ -1,0 +1,25 @@
+{
+  "base_sha256": "edb199de91e7f5bd1ef6ffc1c794bfdadc719c3448169789dca0f8bb3ee435b5",
+  "candidate_sha256": "0ae0c2ac9f9f5136efbec154e5ea5a3b1c1bd14880df61863f58c0c5f05b2cef",
+  "final_split_executed": false,
+  "order_preserved": true,
+  "output_sha256": "b0600f619d81756912eaf6bdded338fea197bb4cea63bc8ddea325553110aba4",
+  "replaced_answer_ids": [
+    "web-answer-web-s3a-019",
+    "web-answer-web-s3a-023",
+    "web-answer-web-s3a-057"
+  ],
+  "replacement_files": [
+    {
+      "path": "benchmarks/agent-eval/inbox/reviewer_q_s4_web_answer_tune_v16_changed_019_023_057_20260724.jsonl",
+      "sha256": "baaf2d97b0ec34fd14b79d7b95138b94738c5c0ae26c647e6295917936435859"
+    }
+  ],
+  "replacement_sources": {
+    "web-answer-web-s3a-019": "benchmarks/agent-eval/inbox/reviewer_q_s4_web_answer_tune_v16_changed_019_023_057_20260724.jsonl",
+    "web-answer-web-s3a-023": "benchmarks/agent-eval/inbox/reviewer_q_s4_web_answer_tune_v16_changed_019_023_057_20260724.jsonl",
+    "web-answer-web-s3a-057": "benchmarks/agent-eval/inbox/reviewer_q_s4_web_answer_tune_v16_changed_019_023_057_20260724.jsonl"
+  },
+  "review_count": 20,
+  "status": "ok"
+}

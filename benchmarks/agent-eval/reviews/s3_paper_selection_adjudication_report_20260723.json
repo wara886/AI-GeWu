@@ -1,0 +1,59 @@
+{
+  "applied_unanimous_patches": [
+    {
+      "paper_id": "paper-s3-ai-agent-043",
+      "patch": {
+        "publication_type": "preprint"
+      }
+    },
+    {
+      "paper_id": "paper-s3-ai-agent-094",
+      "patch": {
+        "publication_type": "preprint"
+      }
+    },
+    {
+      "paper_id": "paper-s3-non-imaging-optics-020",
+      "patch": {
+        "publication_type": "preprint"
+      }
+    },
+    {
+      "paper_id": "paper-s3-non-imaging-optics-036",
+      "patch": {
+        "publication_type": "book-chapter"
+      }
+    },
+    {
+      "paper_id": "paper-s3-non-imaging-optics-076",
+      "patch": {
+        "publication_type": "preprint"
+      }
+    }
+  ],
+  "label_counts": {
+    "eligible": 34,
+    "ineligible": 119,
+    "insufficient_evidence": 47
+  },
+  "output_sha256": "64ba4f1e48a014741087967ddae06b73ba934d9759d1b36ce0881a2d0571679e",
+  "paper_count": 200,
+  "resolution_counts": {
+    "a_b_core_agreement": 134,
+    "reviewer_c": 66
+  },
+  "same_family_reviewer_limitation": true,
+  "selection_role_counts": {
+    "frontier": 34,
+    "insufficient_evidence": 47,
+    "neither": 119
+  },
+  "status": "ok",
+  "topic_relevance_counts": {
+    "high": 128,
+    "insufficient_evidence": 2,
+    "low": 10,
+    "medium": 32,
+    "out_of_scope": 28
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "adjudication_packet_sha256": "92ce6b9661a86f8eb79bf4a874959235b507785190b4c9efcdce43612ddfb882",
+  "candidate_count": 40,
+  "candidate_sha256": "78a8b122f55c8195a6a2cb2564cd6bf756e77219c949bd7f910f63822e9cefbb",
+  "eligible_case_count": 40,
+  "excluded_case_count": 0,
+  "output_sha256": "07632567ba021f1c396221148fad937757bced1d3c9567a36420d9f3437e69c3",
+  "resolution_sha256": "f00bbeee58c825f0840ba9c22e292aae3ab00c050bb1e03cbdc3494da289af18",
+  "reviewer_a_sha256": "9885fbfdda7cb41489d2ac9dcd7b264cb8b525427a69419cf4e4a03cae23dc51",
+  "reviewer_b_sha256": "d79a5520535e2a5e365e8d359dc0ef3dfe677656b0591c2e7f17a5d6e4547b5f",
+  "reviewer_c_sha256": "bcec417ebda3dcfa84b70e3189aa1ff33008fbab9d329592b095906ed9dcfa21",
+  "status": "adjudicated_candidate_not_frozen",
+  "third_review_case_count": 9,
+  "third_review_case_ids": [
+    "web-s4t2-006",
+    "web-s4t2-016",
+    "web-s4t2-018",
+    "web-s4t2-020",
+    "web-s4t2-029",
+    "web-s4t2-032",
+    "web-s4t2-033",
+    "web-s4t2-039",
+    "web-s4t2-040"
+  ],
+  "validation_or_final_created": false
+}

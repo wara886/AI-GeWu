@@ -1,0 +1,21 @@
+{
+  "decision_counts": {
+    "accept": 21,
+    "expected_gap": 8,
+    "pending_dependency": 2,
+    "retry_targeted": 42,
+    "skipped_policy": 16
+  },
+  "errors": [],
+  "review_count": 89,
+  "review_sha256": "ba1a1faae08806c82add694707975ec0cc28ff02fdf6fc1943d797a7fbe28c6a",
+  "reviewers": [
+    [
+      "isolated-snapshot-reviewer-a",
+      "gpt-5.6-sol"
+    ]
+  ],
+  "snapshot_count": 89,
+  "snapshot_sha256": "4baf65e9dac73abc62f93bccfe38dbef9c3bebf6e0df2ff9f07f684da7e711fd",
+  "status": "ok"
+}

@@ -1,0 +1,26 @@
+{
+  "adjudicated_count": 12,
+  "adjudication_sha256": "a733d239d35adacbbf8599fdb8d57463fd192223004fa0c6a13615e6ab1d87b2",
+  "candidate_count": 20,
+  "candidate_sha256": "fbd8776c482e228b7ccdfc617134e47aa6ec66debf9b3bdd735597d22b075566",
+  "comparison_sha256": "449848353bd48cb942274751cb1bb2721b9c3d734ef8c4610a6afcebf648d665",
+  "final_decision_counts": {
+    "accept": 11,
+    "revise": 9
+  },
+  "final_split_executed": false,
+  "freeze_allowed": false,
+  "revision_answer_ids": [
+    "web-answer-web-s3a-005",
+    "web-answer-web-s3a-007",
+    "web-answer-web-s3a-011",
+    "web-answer-web-s3a-012",
+    "web-answer-web-s3a-013",
+    "web-answer-web-s3a-023",
+    "web-answer-web-s3a-024",
+    "web-answer-web-s3a-034",
+    "web-answer-web-s3a-057"
+  ],
+  "status": "needs_revision",
+  "strict_dual_accept_count": 8
+}

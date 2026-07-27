@@ -1,0 +1,45 @@
+{
+  "adjudication_packet_count": 2,
+  "adjudication_packet_sha256": "6f615a81d2549c5d1e30cdfdc0ca809f68fecbf67ca54c785f05bdc324af36d7",
+  "adjudication_rule": "Freeze only when every candidate is dual-accept with identical atomic support and unsupported-claim sets. Different valid URL subsets remain audited but do not force adjudication.",
+  "answer_count": 2,
+  "atomic_review_count": 4,
+  "atomic_support_agreement_count": 2,
+  "atomic_support_agreement_rate": 0.5,
+  "atomic_support_cohen_kappa": 0.0,
+  "decision_agreement_count": 0,
+  "decision_agreement_rate": 0.0,
+  "decision_cohen_kappa": 0.0,
+  "disagreement_count": 2,
+  "dual_accept_answer_ids": [],
+  "dual_accept_count": 0,
+  "dual_revise_answer_ids": [],
+  "dual_revise_count": 0,
+  "final_split_executed": false,
+  "freeze_allowed": false,
+  "missing_from_a": [],
+  "missing_from_b": [],
+  "review_a_sha256": "579291fa82f6845df520734bfb3bb9ad69a20b03877d1be25853ef069ff873de",
+  "review_b_sha256": "50810efcf81de9652f8404b2ea6456b168af328c78e0087be64a08295d2d19c7",
+  "reviewer_a_counts": {
+    "accept": 2
+  },
+  "reviewer_b_counts": {
+    "revise": 2
+  },
+  "source_url_disagreement_count": 1,
+  "source_url_disagreements": [
+    {
+      "answer_id": "web-answer-web-s3a-019",
+      "atomic_id": "q1",
+      "reviewer_a_urls": [
+        "http://cn.chinadaily.com.cn/a/202310/01/WS6518eee7a310936092f247bf.html"
+      ],
+      "reviewer_b_urls": [
+        "http://cn.chinadaily.com.cn/a/202310/01/WS6518eee7a310936092f247bf.html",
+        "https://www.olympics.com/zh/news/hangzhou-asian-games-athletics-100m-finals-wrap-up"
+      ]
+    }
+  ],
+  "status": "needs_adjudication"
+}

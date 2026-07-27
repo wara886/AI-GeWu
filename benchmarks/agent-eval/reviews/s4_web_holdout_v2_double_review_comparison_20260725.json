@@ -1,0 +1,81 @@
+{
+  "adjudication_rule": "union_revisions; any revise keeps the candidate out of frozen splits until patched",
+  "both_revise": [
+    "web-s4h-010",
+    "web-s4h-016",
+    "web-s4h-029"
+  ],
+  "case_count": 30,
+  "cohen_kappa": 0.391892,
+  "decision_agreement_count": 24,
+  "decision_agreement_rate": 0.8,
+  "disagreement_count": 6,
+  "disagreements": [
+    {
+      "case_id": "web-s4h-012",
+      "reviewer_a": "accept",
+      "reviewer_a_issues": [],
+      "reviewer_b": "revise",
+      "reviewer_b_issues": [
+        "evidence_policy"
+      ]
+    },
+    {
+      "case_id": "web-s4h-014",
+      "reviewer_a": "revise",
+      "reviewer_a_issues": [
+        "reference_answer"
+      ],
+      "reviewer_b": "accept",
+      "reviewer_b_issues": []
+    },
+    {
+      "case_id": "web-s4h-021",
+      "reviewer_a": "revise",
+      "reviewer_a_issues": [
+        "evidence_policy"
+      ],
+      "reviewer_b": "accept",
+      "reviewer_b_issues": []
+    },
+    {
+      "case_id": "web-s4h-027",
+      "reviewer_a": "revise",
+      "reviewer_a_issues": [
+        "relation"
+      ],
+      "reviewer_b": "accept",
+      "reviewer_b_issues": []
+    },
+    {
+      "case_id": "web-s4h-028",
+      "reviewer_a": "revise",
+      "reviewer_a_issues": [
+        "relation",
+        "evidence_policy"
+      ],
+      "reviewer_b": "accept",
+      "reviewer_b_issues": []
+    },
+    {
+      "case_id": "web-s4h-030",
+      "reviewer_a": "revise",
+      "reviewer_a_issues": [
+        "evidence_policy"
+      ],
+      "reviewer_b": "accept",
+      "reviewer_b_issues": []
+    }
+  ],
+  "missing_from_a": [],
+  "missing_from_b": [],
+  "reviewer_a_counts": {
+    "accept": 22,
+    "revise": 8
+  },
+  "reviewer_b_counts": {
+    "accept": 26,
+    "revise": 4
+  },
+  "status": "ok"
+}

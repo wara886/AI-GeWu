@@ -1,0 +1,19 @@
+{
+  "decision_counts": {
+    "accept": 30,
+    "expected_gap": 1,
+    "retry_targeted": 16
+  },
+  "errors": [],
+  "review_count": 47,
+  "review_sha256": "bead14651afff2b6afa767db2bca82c51a7d490c04f2ef933b2d6dcd0ea49528",
+  "reviewers": [
+    [
+      "reviewer_a",
+      "gpt-5"
+    ]
+  ],
+  "snapshot_count": 47,
+  "snapshot_sha256": "dadcb01eee2891b44cc4e18be88f69ee57df295c89c14a38d4017a467f770927",
+  "status": "ok"
+}

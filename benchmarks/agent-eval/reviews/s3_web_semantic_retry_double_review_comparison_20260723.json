@@ -1,0 +1,301 @@
+{
+  "accepted_url_disagreement_count": 21,
+  "accepted_url_disagreements": [
+    {
+      "reviewer_a_urls": [
+        "https://docs.docker.com/reference/cli/docker/buildx/build",
+        "https://docs.docker.com/build/builders/drivers/docker-container"
+      ],
+      "reviewer_b_urls": [
+        "https://docs.docker.com/reference/cli/docker/buildx/build"
+      ],
+      "snapshot_id": "web-snapshot-s3a-003-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://airflow.apache.org/docs/apache-airflow/stable/installation/supported-versions.html",
+        "https://airflow.apache.org/docs/apache-airflow/stable/index.html",
+        "https://airflow.apache.org/docs/apache-airflow/stable/release_notes.html"
+      ],
+      "reviewer_b_urls": [
+        "https://airflow.apache.org/docs/apache-airflow/stable/release_notes.html"
+      ],
+      "snapshot_id": "web-snapshot-s3a-007-q4"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://blog.modelcontextprotocol.io/posts/2025-11-25-first-mcp-anniversary",
+        "https://github.com/modelcontextprotocol/modelcontextprotocol"
+      ],
+      "reviewer_b_urls": [
+        "https://blog.modelcontextprotocol.io/posts/2025-11-25-first-mcp-anniversary",
+        "https://github.com/modelcontextprotocol/modelcontextprotocol/releases"
+      ],
+      "snapshot_id": "web-snapshot-s3a-010-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.fifa.com/en/articles/lionel-messi-argentina-jordan-bench",
+        "https://www.intermiamicf.com/news/called-up-messi-and-de-paul-called-up-by-argentina-for-the-fifa-world-cup-2026",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/teams/argentina/squad",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/numbers-squads-stats",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/all-world-cup-squad-announcements",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/fifa-world-cup-2026-squads-confirmed"
+      ],
+      "reviewer_b_urls": [
+        "https://www.fifa.com/en/articles/lionel-messi-argentina-jordan-bench",
+        "https://www.intermiamicf.com/news/called-up-messi-and-de-paul-called-up-by-argentina-for-the-fifa-world-cup-2026",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/teams/argentina/squad",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/numbers-squads-stats",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/fifa-world-cup-2026-squads-confirmed"
+      ],
+      "snapshot_id": "web-snapshot-s3a-012-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/final"
+      ],
+      "reviewer_b_urls": [
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/final",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/match-schedule-fixtures-results-teams-stadiums"
+      ],
+      "snapshot_id": "web-snapshot-s3a-013-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/final-live-watch-teams-tickets",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/new-york-new-jersey-stadium-host-world-cup-2026-final"
+      ],
+      "reviewer_b_urls": [
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/final",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/final-live-watch-teams-tickets",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/new-york-new-jersey-stadium-host-world-cup-2026-final",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/articles/world-cup-2026-stadiums-fifa-soccer-football-mexico-usa-canada"
+      ],
+      "snapshot_id": "web-snapshot-s3a-013-q2"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.fifa.com/en/tournaments/mens/worldcup/articles/world-cup-2030-hosts-qualified-bidding-spain-argentina-morocco-uruguay-portugal-paraguay",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/articles/2030-2034-host-nations-confirmed"
+      ],
+      "reviewer_b_urls": [
+        "https://www.fifa.com/en/tournaments/mens/worldcup/articles/world-cup-2030-hosts-qualified-bidding-spain-argentina-morocco-uruguay-portugal-paraguay",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/articles/world-cup-2030-spain-portugal-morocco-host-centenary-argentina-uruguay-paraguay",
+        "https://www.fifa.com/en/tournaments/mens/worldcup/articles/2030-2034-host-nations-confirmed"
+      ],
+      "snapshot_id": "web-snapshot-s3a-020-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://music.apple.com/us/artist/jay-chou/300117743"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-022-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.grammy.com/awards/categories/album-of-the-year",
+        "https://www.grammy.com/news/2026-grammys-nominations-full-winners-nominees-list",
+        "https://www.grammy.com/artists/bad-bunny/243129"
+      ],
+      "reviewer_b_urls": [
+        "https://www.grammy.com/awards/categories/album-of-the-year",
+        "https://iq.grammy.com/series-or-collection/2026-grammys-68th-annual-grammy-awards-videos/tyler-the-creator-chromakopia-dont-tap-the-glass-performance",
+        "https://www.grammy.com/news/2026-grammys-nominations-full-winners-nominees-list",
+        "https://www.grammy.com/artists/bad-bunny/243129"
+      ],
+      "snapshot_id": "web-snapshot-s3a-023-q2"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.imdb.com/news/ni64466429",
+        "https://www.imdb.com/name/nm0898288",
+        "https://www.imdb.com/news/ni64859517"
+      ],
+      "reviewer_b_urls": [
+        "https://www.imdb.com/video/vi1755432729",
+        "https://www.imdb.com/news/ni64818711",
+        "https://www.imdb.com/title/tt15239678/awards",
+        "https://www.imdb.com/news/ni64466429",
+        "https://www.imdb.com/name/nm0898288",
+        "https://www.imdb.com/news/ni64859517"
+      ],
+      "snapshot_id": "web-snapshot-s3a-025-q2"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://help.steampowered.com/en/faqs/view/453F-5C96-EAC2-9145"
+      ],
+      "reviewer_b_urls": [
+        "https://partner.steamgames.com/doc/store/earlyaccess"
+      ],
+      "snapshot_id": "web-snapshot-s3a-026-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://openlibrary.org/books/OL16900934M/Clean_code",
+        "https://isbnsearch.org/isbn/9780132350884"
+      ],
+      "reviewer_b_urls": [
+        "https://openlibrary.org/books/OL16900934M/Clean_code",
+        "https://isbnsearch.org/isbn/9780132350884",
+        "https://openlibrary.org/works/OL17618370W/Clean_Code"
+      ],
+      "snapshot_id": "web-snapshot-s3a-028-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://openlibrary.org/books/OL16900934M/Clean_code"
+      ],
+      "reviewer_b_urls": [
+        "https://www.strandbooks.com/clean-code-a-handbook-of-agile-software-craftsmanship-9780132350884.html",
+        "https://openlibrary.org/books/OL16900934M/Clean_code"
+      ],
+      "snapshot_id": "web-snapshot-s3a-028-q3"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://docs.tavily.com/documentation/api-credits",
+        "https://help.tavily.com/articles/8816424538-pricing",
+        "https://www.tavily.com/pricing"
+      ],
+      "reviewer_b_urls": [
+        "https://docs.tavily.com/documentation/api-credits",
+        "https://docs.tavily.com/documentation/api-reference/endpoint/crawl",
+        "https://help.tavily.com/articles/8816424538-pricing",
+        "https://docs.tavily.com/faq/faq"
+      ],
+      "snapshot_id": "web-snapshot-s3a-035-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://aws.amazon.com/china-gateway",
+        "https://aws.amazon.com/blogs/enterprise-strategy/getting-started-with-aws-services-in-aws-china-beijing-region-and-aws-china-ningxia-region"
+      ],
+      "reviewer_b_urls": [
+        "https://aws.amazon.com/china-gateway",
+        "https://aws.amazon.com/about-aws/global-infrastructure/regional-product-services"
+      ],
+      "snapshot_id": "web-snapshot-s3a-036-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.nvidia.com/content/dam/en-zz/Solutions/gtcs22/data-center/h100/PB-11133-001_v01.pdf",
+        "https://developer.nvidia.com/blog/nvidia-hopper-architecture-in-depth"
+      ],
+      "reviewer_b_urls": [
+        "https://www.nvidia.com/en-au/data-center/h100",
+        "https://www.nvidia.com/content/dam/en-zz/Solutions/gtcs22/data-center/h100/PB-11133-001_v01.pdf",
+        "https://developer.nvidia.com/blog/nvidia-hopper-architecture-in-depth"
+      ],
+      "snapshot_id": "web-snapshot-s3a-038-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://www.sciencedirect.com/topics/engineering/compound-parabolic-collector",
+        "https://www.sciencedirect.com/topics/engineering/acceptance-half-angle"
+      ],
+      "reviewer_b_urls": [
+        "https://www.sciencedirect.com/topics/engineering/compound-parabolic-collector",
+        "https://www.sciencedirect.com/topics/engineering/acceptance-half-angle",
+        "https://www.spiedigitallibrary.org/conference-proceedings-of-spie/13597/1359705/Ideal-asymmetric-nonimaging-concentrator-with-restricted-exit-angles/10.1117/12.3064098.full"
+      ],
+      "snapshot_id": "web-snapshot-s3a-041-q2"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://arxiv.org/pdf/1011.6590",
+        "https://info.arxiv.org/about/index.html"
+      ],
+      "reviewer_b_urls": [
+        "https://arxiv.org/pdf/1011.6590",
+        "https://info.arxiv.org/about/index.html",
+        "https://arxiv.org/html/2511.04081v1",
+        "https://arxiv.org/pdf/2308.01899",
+        "https://blog.arxiv.org/2019/08/29/our-moderation-process",
+        "https://arxiv.org/"
+      ],
+      "snapshot_id": "web-snapshot-s3a-046-q1"
+    },
+    {
+      "reviewer_a_urls": [],
+      "reviewer_b_urls": [
+        "https://modelcontextprotocol.io/docs/learn/architecture",
+        "https://www.anthropic.com/news/model-context-protocol",
+        "https://modelcontextprotocol.io/specification/2025-11-25/server/tools"
+      ],
+      "snapshot_id": "web-snapshot-s3a-050-q1"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://music.apple.com/us/artist/jay-chou/300117743"
+      ],
+      "reviewer_b_urls": [],
+      "snapshot_id": "web-snapshot-s3a-054-q3"
+    },
+    {
+      "reviewer_a_urls": [
+        "https://arxiv.org/html/2503.14499v4",
+        "https://arxiv.org/html/2603.23749v1",
+        "https://arxiv.org/html/2412.05520v1"
+      ],
+      "reviewer_b_urls": [
+        "https://arxiv.org/html/2503.14499v4",
+        "https://arxiv.org/html/2411.12990v1",
+        "https://arxiv.org/html/2603.23749v1",
+        "https://arxiv.org/html/2602.16763",
+        "https://arxiv.org/html/2502.06559v1",
+        "https://arxiv.org/html/2412.05520v1"
+      ],
+      "snapshot_id": "web-snapshot-s3a-059-q2"
+    }
+  ],
+  "adjudication_rule": "Only dual-accept snapshots with enough shared accepted URLs may pass. Any retry_targeted, label conflict below source minimum, or semantic disagreement stays out of Gold.",
+  "decision_agreement_count": 42,
+  "decision_agreement_rate": 0.893617,
+  "decision_cohen_kappa": 0.770283,
+  "decision_disagreement_count": 5,
+  "decision_disagreements": [
+    {
+      "reviewer_a": "expected_gap",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-031-q1"
+    },
+    {
+      "reviewer_a": "retry_targeted",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-038-q1"
+    },
+    {
+      "reviewer_a": "retry_targeted",
+      "reviewer_b": "accept",
+      "snapshot_id": "web-snapshot-s3a-041-q2"
+    },
+    {
+      "reviewer_a": "accept",
+      "reviewer_b": "retry_targeted",
+      "snapshot_id": "web-snapshot-s3a-046-q1"
+    },
+    {
+      "reviewer_a": "accept",
+      "reviewer_b": "retry_targeted",
+      "snapshot_id": "web-snapshot-s3a-059-q2"
+    }
+  ],
+  "reviewer_a_counts": {
+    "accept": 30,
+    "expected_gap": 1,
+    "retry_targeted": 16
+  },
+  "reviewer_b_counts": {
+    "accept": 31,
+    "retry_targeted": 16
+  },
+  "snapshot_count": 47,
+  "source_label_agreement_count": 219,
+  "source_label_agreement_rate": 0.651786,
+  "source_label_cohen_kappa": 0.50841,
+  "source_label_count": 336,
+  "status": "ok"
+}

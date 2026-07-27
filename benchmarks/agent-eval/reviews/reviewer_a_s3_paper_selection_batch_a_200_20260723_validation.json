@@ -1,0 +1,24 @@
+{
+  "candidate_count": 200,
+  "decision_counts": {
+    "abstain": 2,
+    "accept": 192,
+    "revise": 6
+  },
+  "errors": [],
+  "review_count": 200,
+  "review_sha256": "2afbce59b07880886587e73d3a6c586805ea6c8f7640618ec5dc3bd9af5a4321",
+  "selection_role_counts": {
+    "frontier": 33,
+    "insufficient_evidence": 50,
+    "neither": 117
+  },
+  "status": "ok",
+  "topic_relevance_counts": {
+    "high": 117,
+    "insufficient_evidence": 2,
+    "low": 11,
+    "medium": 43,
+    "out_of_scope": 27
+  }
+}
