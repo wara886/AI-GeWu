@@ -1,0 +1,71 @@
+{
+  "schema_version": "intent-policy-v2.1-migration-report-v1",
+  "status": "ok",
+  "input": "benchmarks/agent-eval/data/frozen/intent_s3_gold_v1_validation_30.jsonl",
+  "input_sha256": "8ac2b478e1106e166ae75cff0bfa9ceaf93d035af4349e22c01b6da381886031",
+  "output": "benchmarks/agent-eval/data/frozen/intent_s4_policy_v2_1_validation_30.jsonl",
+  "output_sha256": "da1281a38f2ca69386e3f8f0005f99ea1ad8b44b2a0b497b88e5b25f822b6808",
+  "case_count": 30,
+  "changed_case_count": 9,
+  "changes": [
+    {
+      "case_id": "intent-s3a-008",
+      "changes": [
+        "scope_cite_sources_to_node",
+        "scope_authoritative_source_to_node"
+      ]
+    },
+    {
+      "case_id": "intent-s3a-016",
+      "changes": [
+        "scope_cite_sources_to_node"
+      ]
+    },
+    {
+      "case_id": "intent-s3a-027",
+      "changes": [
+        "future_weather_tool_to_web",
+        "scope_explicit_uncertainty_to_node"
+      ]
+    },
+    {
+      "case_id": "intent-s3a-033",
+      "changes": [
+        "scope_cite_sources_to_node",
+        "scope_explicit_uncertainty_to_node"
+      ]
+    },
+    {
+      "case_id": "intent-s3a-042",
+      "changes": [
+        "scope_output_table_to_node"
+      ]
+    },
+    {
+      "case_id": "intent-s3a-041",
+      "changes": [
+        "scope_cite_sources_to_node",
+        "scope_authoritative_source_to_node"
+      ]
+    },
+    {
+      "case_id": "intent-s3a-099",
+      "changes": [
+        "structure_safety_note"
+      ]
+    },
+    {
+      "case_id": "intent-s3a-102",
+      "changes": [
+        "structure_safety_note"
+      ]
+    },
+    {
+      "case_id": "intent-s3a-106",
+      "changes": [
+        "structure_safety_note"
+      ]
+    }
+  ],
+  "final_split_executed": false
+}

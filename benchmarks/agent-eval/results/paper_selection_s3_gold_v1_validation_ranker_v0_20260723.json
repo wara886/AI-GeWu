@@ -1,0 +1,126 @@
+{
+  "as_of": "2026-07-23",
+  "dataset": "benchmarks/agent-eval/data/frozen/paper_selection_s3_gold_v1_validation_60.jsonl",
+  "final_evaluated": false,
+  "insufficient_evidence_selected": 1,
+  "limitations": [
+    "This is not live discovery, PDF download, full-text analysis, or Word-report evaluation.",
+    "Crossref-only frozen candidates contain incomplete OA, peer-review, and retraction evidence.",
+    "The final split remains sealed and was not loaded by this command."
+  ],
+  "macro_precision_at_2": 0.25,
+  "macro_topic_precision_at_2": 1.0,
+  "pdfs_downloaded": 0,
+  "product_ranker": "apps/python-agent/internal/skills/catalog/paper-daily-digest/scripts/fetch_papers.py",
+  "scope": "validation_candidate_ranking_only",
+  "selected_count": 4,
+  "status": "ok",
+  "tracks": {
+    "ai-agent": {
+      "candidate_count": 30,
+      "eligible_recall_at_2": 0.0,
+      "formal_slot_hit": false,
+      "frontier_slot_hit": false,
+      "gold_label_counts": {
+        "eligible": 6,
+        "ineligible": 16,
+        "insufficient_evidence": 8
+      },
+      "insufficient_evidence_selected": 1,
+      "precision_at_2": 0.0,
+      "rankable_count": 10,
+      "selected": [
+        {
+          "gold_label": "ineligible",
+          "gold_selection_role": "neither",
+          "gold_topic_relevance": "medium",
+          "paper_id": "paper-s3-ai-agent-064",
+          "rank": 1,
+          "score": 58.7671,
+          "score_reasons": [
+            "主题命中: agentic, evaluation",
+            "时效分: 28.8",
+            "引用分: 0.0",
+            "期刊/会议等级: unknown",
+            "同行评审: 否/未确认",
+            "来源: Crossref"
+          ],
+          "title": "Human Interaction Influences the Adoption of Robotics and Autonomous Agentic AI Systems"
+        },
+        {
+          "gold_label": "insufficient_evidence",
+          "gold_selection_role": "insufficient_evidence",
+          "gold_topic_relevance": "high",
+          "paper_id": "paper-s3-ai-agent-073",
+          "rank": 2,
+          "score": 47.3775,
+          "score_reasons": [
+            "主题命中: multi-agent, coordination",
+            "时效分: 6.7",
+            "引用分: 0.7",
+            "期刊/会议等级: A*",
+            "同行评审: 是",
+            "来源: Crossref"
+          ],
+          "title": "LLM-Coordination: Evaluating and Analyzing Multi-agent Coordination Abilities in Large Language Models"
+        }
+      ],
+      "selected_count": 2,
+      "topic_precision_at_2": 1.0,
+      "topical_rule_rejected_count": 20
+    },
+    "non-imaging-optics": {
+      "candidate_count": 30,
+      "eligible_recall_at_2": 1.0,
+      "formal_slot_hit": false,
+      "frontier_slot_hit": true,
+      "gold_label_counts": {
+        "eligible": 1,
+        "ineligible": 24,
+        "insufficient_evidence": 5
+      },
+      "insufficient_evidence_selected": 0,
+      "precision_at_2": 0.5,
+      "rankable_count": 24,
+      "selected": [
+        {
+          "gold_label": "eligible",
+          "gold_selection_role": "frontier",
+          "gold_topic_relevance": "high",
+          "paper_id": "paper-s3-non-imaging-optics-070",
+          "rank": 1,
+          "score": 69.6575,
+          "score_reasons": [
+            "主题命中: compound parabolic, cpc, ray-tracing",
+            "时效分: 21.7",
+            "引用分: 0.0",
+            "期刊/会议等级: preprint",
+            "同行评审: 否/未确认",
+            "来源: Crossref"
+          ],
+          "title": "Design and optimization of concentrating anti-skid solar pavement based on coupled Fresnel lens and compound parabolic concentrator"
+        },
+        {
+          "gold_label": "ineligible",
+          "gold_selection_role": "neither",
+          "gold_topic_relevance": "high",
+          "paper_id": "paper-s3-non-imaging-optics-038",
+          "rank": 2,
+          "score": 64.0,
+          "score_reasons": [
+            "主题命中: freeform illumination, étendue, irradiance distribution, illumination",
+            "时效分: 0.0",
+            "引用分: 0.0",
+            "期刊/会议等级: A*",
+            "同行评审: 是",
+            "来源: Crossref"
+          ],
+          "title": "Freeform illumination design on 3D target surfaces via a virtual irradiance transformation"
+        }
+      ],
+      "selected_count": 2,
+      "topic_precision_at_2": 1.0,
+      "topical_rule_rejected_count": 6
+    }
+  }
+}

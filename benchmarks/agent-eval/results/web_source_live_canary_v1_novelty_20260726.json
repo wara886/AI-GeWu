@@ -1,0 +1,97 @@
+{
+  "candidate_count": 7,
+  "candidate_sha256": "a06e2bd9f536ec5037ce6d4a3db12a9076ce0b51c9c8e98456e691abd85db24b",
+  "errors": [],
+  "exact_match_count": 0,
+  "exact_matches": [],
+  "final_split_executed": false,
+  "maximum_similarity": 0.352941,
+  "near_match_count": 0,
+  "near_matches": [],
+  "reference_count": 90,
+  "reference_files": [
+    {
+      "path": "benchmarks/agent-eval/data/frozen/web_s3_gold_v1_tune_20.jsonl",
+      "sha256": "ec724416211f240820368a1b2fe62d384105e9c18bb6ed316f614669d6996349"
+    },
+    {
+      "path": "benchmarks/agent-eval/data/frozen/web_s3_gold_v1_validation_15.jsonl",
+      "sha256": "3369743032765c4f9f732390b4e71fdef9b567e46ba1a7b2852e11ce7db0c159"
+    },
+    {
+      "path": "benchmarks/agent-eval/data/frozen/web_s4_generalization_tune_v2_40.jsonl",
+      "sha256": "fd4db603a1fd6b99ac689f5d78c881092f478fe905ca7174f7c4c08855c283fb"
+    },
+    {
+      "path": "benchmarks/agent-eval/data/frozen/web_s4_holdout_v2_validation_15.jsonl",
+      "sha256": "7d2ec500597100eaca3b28c60abd873e48392b367c1ca02be58a8e307246c9a1"
+    }
+  ],
+  "status": "ok",
+  "threshold": 0.55,
+  "top_pairs": [
+    {
+      "atomic_score": 0.352941,
+      "atomic_to_query_score": 0.3,
+      "candidate_case_id": "web-canary-v1-002",
+      "query_score": 0.315789,
+      "query_to_atomic_score": 0.222222,
+      "reference_case_id": "web-s4t2-002",
+      "score": 0.352941
+    },
+    {
+      "atomic_score": 0.173913,
+      "atomic_to_query_score": 0.111111,
+      "candidate_case_id": "web-canary-v1-006",
+      "query_score": 0.2,
+      "query_to_atomic_score": 0.173913,
+      "reference_case_id": "web-s4t2-002",
+      "score": 0.2
+    },
+    {
+      "atomic_score": 0.190476,
+      "atomic_to_query_score": 0.190476,
+      "candidate_case_id": "web-canary-v1-001",
+      "query_score": 0.130435,
+      "query_to_atomic_score": 0.130435,
+      "reference_case_id": "web-s4t2-008",
+      "score": 0.190476
+    },
+    {
+      "atomic_score": 0.190476,
+      "atomic_to_query_score": 0.190476,
+      "candidate_case_id": "web-canary-v1-005",
+      "query_score": 0.136364,
+      "query_to_atomic_score": 0.136364,
+      "reference_case_id": "web-s4t2-008",
+      "score": 0.190476
+    },
+    {
+      "atomic_score": 0.181818,
+      "atomic_to_query_score": 0.173913,
+      "candidate_case_id": "web-canary-v1-007",
+      "query_score": 0.16,
+      "query_to_atomic_score": 0.166667,
+      "reference_case_id": "web-s4t2-021",
+      "score": 0.181818
+    },
+    {
+      "atomic_score": 0.04,
+      "atomic_to_query_score": 0.037037,
+      "candidate_case_id": "web-canary-v1-004",
+      "query_score": 0.178571,
+      "query_to_atomic_score": 0.107143,
+      "reference_case_id": "web-s4t2-028",
+      "score": 0.178571
+    },
+    {
+      "atomic_score": 0.090909,
+      "atomic_to_query_score": 0.121212,
+      "candidate_case_id": "web-canary-v1-003",
+      "query_score": 0.02439,
+      "query_to_atomic_score": 0.025,
+      "reference_case_id": "web-s4t2-034",
+      "score": 0.121212
+    }
+  ]
+}

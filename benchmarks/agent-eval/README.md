@@ -58,11 +58,11 @@ its result must not be presented as an end-to-end Agent score.
 
 ## Current S3 status
 
-S3.0 started on 2026-07-23. The evaluation contracts, candidate lifecycle,
-validator, and Claude Batch A request are active, but no validation/final Gold
-Set has been frozen. The existing 26 development cases and 30 adversarial seed
-cases are legacy tune data because their labels and planner results have already
-been inspected during development.
+S3.1 Intent Gold v1 is frozen. It contains tune 40, validation 30, and sealed
+final 30. Only validation has been executed; the final split remains sealed.
+The existing 26 development cases and 30 adversarial seed cases remain legacy
+tune data because their labels and planner results were inspected during
+development.
 
 - Formal execution protocol: `docs/s3_execution_protocol_20260723.md`
 - Intent protocol addendum: `docs/s3_intent_protocol_addendum_20260723.md`
@@ -95,6 +95,66 @@ final split has not been executed. See
 `results/intent_s3_gold_v1_validation_gap_summary_20260723.json` for failure
 counts and `data/frozen/intent_s3_gold_v1_manifest_20260723.json` for hashes.
 
+S3.2 Web Evidence Gold v1 is frozen from 61 candidate cases and 89 adjudicated
+atomic questions. Reviewer A returned 56 accept / 5 revise; isolated
+same-family Reviewer B returned 41 accept / 20 revise. Their decision agreement
+was 0.688525 and Cohen's kappa was 0.125283. After conservative adjudication,
+auditable snapshot review, semantic-search retries, extract retries, and two
+targeted overrides, 50 complete cases with 70 atomic questions were frozen as
+tune 20 / validation 15 / sealed final 15. Eleven incomplete cases remain an
+explicit backlog. The S4 product Web baseline now reuses the production
+decomposition/search/source-mapping path without generating final answers. Its
+validation v3 reached 15/15 exact atomic counts, 18/18 atomic coverage, 28/28
+clean search queries, 13/13 minimum-source coverage, 3/3 cross-source coverage,
+and 4/4 no-search safety vetoes. Preferred-domain coverage remains 6/13 and
+case p95 remains 10.339 seconds, so authority and latency are still open. The
+final split remains sealed.
+
+- Web protocol: `docs/s3_web_evidence_protocol_20260723.md`
+- Web case/review contracts: `schemas/web_evidence_case.schema.json`, `schemas/web_evidence_review.schema.json`
+- Adjudicated annotations: `data/web_s3_adjudicated_61_20260723.jsonl`
+- A/B comparison: `reviews/s3_web_batch_a_double_review_comparison_20260723.json`
+- Adjudication report: `reviews/s3_web_batch_a_adjudication_report_20260723.json`
+- Resolution index: `results/web_s3_resolution_index_89_20260723.jsonl`
+- Frozen manifest: `data/frozen/web_s3_gold_v1_manifest_20260723.json`
+- Frozen splits: `data/frozen/web_s3_gold_v1_tune_20.jsonl`, `data/frozen/web_s3_gold_v1_validation_15.jsonl`, `data/frozen/web_s3_gold_v1_final_15.jsonl`
+- Product baseline: `scripts/eval_web_product_baseline.py`
+- Repeatable raw-source snapshots: `apps/python-agent/internal/tools/web_source_acquisition.py`
+- Multi-run Web source stability gate: `scripts/eval_web_source_stability.py`
+- Repeatability protocol: `docs/s4_web_source_repeatability_protocol_20260726.md`
+- Stable source identity regression: `data/frozen/web_source_identity_regression_v1.jsonl`, `scripts/eval_web_source_identity.py`
+- Source identity regression protocol: `docs/s4_web_source_identity_regression_v1_20260726.md`
+- Web answer candidates from fixed retrieval traces: `scripts/build_web_answer_candidates.py`
+- Web Claim-to-Evidence review validator: `scripts/validate_web_answer_reviews.py`
+- Web answer semantic review schema: `schemas/web_answer_review.schema.json`
+- Validation report: `results/web_s3_gold_v1_validation_product_baseline_v3_terra_20260724.json`
+- Product integration: generic Web task-boundary/control/safety fixes only; no entity-answer rules
+
+S3.3 Paper Selection Gold v1 is frozen. The metadata-only pool contains 200
+papers: 100 non-imaging-optics candidates and 100 AI-Agent candidates. Isolated
+A/B reviewers agreed on topic relevance 0.80 (kappa 0.651112) and selection role
+0.825 (kappa 0.691317). Sixty-six core-label disagreements were resolved by an
+isolated same-family Reviewer C. The frozen split is tune 80 / validation 60 /
+sealed final 60, balanced per track. No PDF was downloaded during annotation or
+freeze.
+
+The validation-only current-ranker baseline has macro topic Precision@2 1.00
+but eligible-paper Precision@2 0.25. The Agent track selected 0/2 eligible
+papers; non-imaging optics selected 1/2. Neither track filled the formal slot
+correctly and one selected paper still had insufficient evidence. This is a
+candidate-ranking baseline, not a live discovery, download, analysis, or report
+score. The final split remains sealed.
+
+- Paper protocol: `docs/s3_paper_selection_protocol_20260723.md`
+- Paper case/review contracts: `schemas/paper_selection_case.schema.json`, `schemas/paper_selection_review.schema.json`
+- Candidate pool: `inbox/codex_s3_paper_selection_batch_a_200_20260723.jsonl`
+- Candidate validation: `inbox/codex_s3_paper_selection_batch_a_200_20260723_validation.json`
+- A/B comparison: `reviews/s3_paper_selection_batch_a_double_review_comparison_20260723.json`
+- Adjudication report: `reviews/s3_paper_selection_adjudication_report_20260723.json`
+- Frozen manifest: `data/frozen/paper_selection_s3_gold_v1_manifest_20260723.json`
+- Validation-only ranker baseline: `results/paper_selection_s3_gold_v1_validation_ranker_v0_20260723.json`
+- Product integration: none; candidate metadata has not changed Skill discovery or ranking
+
 Run from the repository root:
 
 ```bash
@@ -118,6 +178,10 @@ apps/python-agent/.venv/bin/python \
 
 ## Versioning and data policy
 
+- `results/` is a local experiment workspace by default. Only protocol-linked
+  aggregate reports and the minimal Trial evidence needed to reproduce a
+  published decision are promoted; provider caches, unreviewed snapshots, and
+  exploratory raw traces remain local.
 - Keep tune/validation/final splits isolated; never hard-code final cases.
 - Every changed gold label requires reviewer identity, reason, and version bump.
 - Include public benchmark tasks, private business tasks, and explicit boundary

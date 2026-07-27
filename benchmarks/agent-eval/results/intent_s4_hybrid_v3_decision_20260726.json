@@ -1,0 +1,91 @@
+{
+  "schema_version": "intent-hybrid-candidate-decision-v1",
+  "created_at": "2026-07-26T20:05:00+08:00",
+  "source_split": "tune_and_validation_regression",
+  "final_split_executed": false,
+  "prompt_changed": false,
+  "model_calls_executed": 0,
+  "baseline": {
+    "planner": "structured_llm_hybrid_v2",
+    "tune": {
+      "plan_exact_match": 0.475,
+      "dependency_edge_f1": 0.7632,
+      "constraint_f1": 0.2,
+      "intent_constraint_f1": 0.4211
+    },
+    "validation": {
+      "plan_exact_match": 0.3,
+      "dependency_edge_f1": 0.8148,
+      "constraint_f1": 0.1667,
+      "intent_constraint_f1": 0.3636
+    }
+  },
+  "candidates": [
+    {
+      "planner": "structured_llm_hybrid_v3",
+      "decision": "rejected_metric_regression",
+      "change": "Normalize duplicate global/intent constraint scope and reduce transitive DAG edges.",
+      "tune": {
+        "plan_exact_match": 0.6,
+        "dependency_edge_f1": 0.7838,
+        "constraint_f1": 1.0,
+        "intent_constraint_f1": 0.7273
+      },
+      "validation": {
+        "plan_exact_match": 0.3333,
+        "dependency_edge_f1": 0.8462,
+        "constraint_f1": 0.1667,
+        "intent_constraint_f1": 0.3
+      },
+      "stop_reason": "Validation intent_constraint_f1 regressed from 0.3636 to 0.3000."
+    },
+    {
+      "planner": "structured_llm_hybrid_v3_1",
+      "decision": "accepted_shadow_only",
+      "change": "Recognize explicit global constraints and reduce only reachability-equivalent DAG edges while preserving model intent constraint scope.",
+      "tune": {
+        "plan_exact_match": 0.5,
+        "dependency_edge_f1": 0.7838,
+        "constraint_f1": 1.0,
+        "intent_constraint_f1": 0.4211
+      },
+      "validation": {
+        "plan_exact_match": 0.3,
+        "dependency_edge_f1": 0.8462,
+        "constraint_f1": 0.1667,
+        "intent_constraint_f1": 0.3636
+      },
+      "contract_fallback": {
+        "tune": 2,
+        "validation": 3
+      },
+      "takeover_allowed": false
+    },
+    {
+      "planner": "structured_llm_hybrid_v3_2",
+      "decision": "rejected_tune_metric_regression",
+      "change": "Promote missing deterministic confirmation floors with an audit marker instead of falling back to the deterministic v0 plan.",
+      "tune": {
+        "plan_exact_match": 0.5,
+        "intent_count_accuracy": 0.9,
+        "route_exact_match": 0.85,
+        "dependency_edge_f1": 0.8267,
+        "constraint_f1": 1.0,
+        "intent_constraint_f1": 0.4,
+        "confirmation_exact_match": 0.9,
+        "contract_fallback_count": 0
+      },
+      "validation_executed": false,
+      "stop_reason": "Tune intent_constraint_f1 regressed from v3.1 0.4211 to 0.4000."
+    }
+  ],
+  "quality_gate": {
+    "python_tests": "702 passed",
+    "agent_eval_tests": "181 passed",
+    "client_route_regression": "24/24",
+    "client_smoke": "pass",
+    "readyz": 200,
+    "diff_check": "pass"
+  },
+  "boundary": "Hybrid v3.1 is a benchmark and Shadow candidate only. Legacy routing remains authoritative; Web, Tool, Skill, and side-effect takeover remain disabled."
+}

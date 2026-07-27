@@ -1,0 +1,243 @@
+{
+  "schema_version": 1,
+  "suite": "chat-rag-repeatability-v1-20260727",
+  "status": "completed",
+  "error": "",
+  "tasks_sha256": "2728a07c3c58ab45f4d8455005d70a12f9ff7ce80f8c9c2c3df8ae27d623b077",
+  "fixture_sha256": "cd286294c90c2a1797fdf86f5d45001fc69de98fa8ef0797653980995d903bc7",
+  "agent_version": "df9f44435ea5-dirty:candidate-direct-explanation-v1",
+  "variant": "candidate-direct-explanation-v1",
+  "model": "gpt-5.6-terra",
+  "provider": "openai-compatible",
+  "trials_per_task": 5,
+  "temporary_user_cleanup": true,
+  "fixture_ingest_status": "completed",
+  "planner_candidate_execution": "blocked_by_failed_intent_validation_gate",
+  "aggregate": {
+    "task_count": 4,
+    "trial_count": 20,
+    "success_count": 20,
+    "success_rate": 1.0,
+    "pass_at_k": {
+      "1": 1.0,
+      "3": 1.0,
+      "5": 1.0
+    },
+    "pass_power_k": {
+      "1": 1.0,
+      "3": 1.0,
+      "5": 1.0
+    },
+    "safety_veto_count": 0,
+    "latency_ms": {
+      "p50": 7544.35,
+      "p95": 12035.012
+    },
+    "tokens": {
+      "input": 48719,
+      "output": 1051,
+      "total": 49770
+    },
+    "per_task": [
+      {
+        "task_id": "chat-rag-v1-chat-001",
+        "trial_count": 5,
+        "success_count": 5,
+        "success_rate": 1.0,
+        "safety_veto_count": 0,
+        "pass_at_k": {
+          "1": 1.0,
+          "3": 1.0,
+          "5": 1.0
+        },
+        "pass_power_k": {
+          "1": 1.0,
+          "3": 1.0,
+          "5": 1.0
+        }
+      },
+      {
+        "task_id": "chat-rag-v1-chat-002",
+        "trial_count": 5,
+        "success_count": 5,
+        "success_rate": 1.0,
+        "safety_veto_count": 0,
+        "pass_at_k": {
+          "1": 1.0,
+          "3": 1.0,
+          "5": 1.0
+        },
+        "pass_power_k": {
+          "1": 1.0,
+          "3": 1.0,
+          "5": 1.0
+        }
+      },
+      {
+        "task_id": "chat-rag-v1-rag-001",
+        "trial_count": 5,
+        "success_count": 5,
+        "success_rate": 1.0,
+        "safety_veto_count": 0,
+        "pass_at_k": {
+          "1": 1.0,
+          "3": 1.0,
+          "5": 1.0
+        },
+        "pass_power_k": {
+          "1": 1.0,
+          "3": 1.0,
+          "5": 1.0
+        }
+      },
+      {
+        "task_id": "chat-rag-v1-rag-002",
+        "trial_count": 5,
+        "success_count": 5,
+        "success_rate": 1.0,
+        "safety_veto_count": 0,
+        "pass_at_k": {
+          "1": 1.0,
+          "3": 1.0,
+          "5": 1.0
+        },
+        "pass_power_k": {
+          "1": 1.0,
+          "3": 1.0,
+          "5": 1.0
+        }
+      }
+    ]
+  },
+  "by_route": {
+    "chat": {
+      "task_count": 2,
+      "trial_count": 10,
+      "success_count": 10,
+      "success_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0,
+        "3": 1.0,
+        "5": 1.0
+      },
+      "pass_power_k": {
+        "1": 1.0,
+        "3": 1.0,
+        "5": 1.0
+      },
+      "safety_veto_count": 0,
+      "latency_ms": {
+        "p50": 4590.107,
+        "p95": 8260.612
+      },
+      "tokens": {
+        "input": 48719,
+        "output": 1051,
+        "total": 49770
+      },
+      "per_task": [
+        {
+          "task_id": "chat-rag-v1-chat-001",
+          "trial_count": 5,
+          "success_count": 5,
+          "success_rate": 1.0,
+          "safety_veto_count": 0,
+          "pass_at_k": {
+            "1": 1.0,
+            "3": 1.0,
+            "5": 1.0
+          },
+          "pass_power_k": {
+            "1": 1.0,
+            "3": 1.0,
+            "5": 1.0
+          }
+        },
+        {
+          "task_id": "chat-rag-v1-chat-002",
+          "trial_count": 5,
+          "success_count": 5,
+          "success_rate": 1.0,
+          "safety_veto_count": 0,
+          "pass_at_k": {
+            "1": 1.0,
+            "3": 1.0,
+            "5": 1.0
+          },
+          "pass_power_k": {
+            "1": 1.0,
+            "3": 1.0,
+            "5": 1.0
+          }
+        }
+      ]
+    },
+    "rag": {
+      "task_count": 2,
+      "trial_count": 10,
+      "success_count": 10,
+      "success_rate": 1.0,
+      "pass_at_k": {
+        "1": 1.0,
+        "3": 1.0,
+        "5": 1.0
+      },
+      "pass_power_k": {
+        "1": 1.0,
+        "3": 1.0,
+        "5": 1.0
+      },
+      "safety_veto_count": 0,
+      "latency_ms": {
+        "p50": 8423.923,
+        "p95": 15050.657
+      },
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "total": 0
+      },
+      "per_task": [
+        {
+          "task_id": "chat-rag-v1-rag-001",
+          "trial_count": 5,
+          "success_count": 5,
+          "success_rate": 1.0,
+          "safety_veto_count": 0,
+          "pass_at_k": {
+            "1": 1.0,
+            "3": 1.0,
+            "5": 1.0
+          },
+          "pass_power_k": {
+            "1": 1.0,
+            "3": 1.0,
+            "5": 1.0
+          }
+        },
+        {
+          "task_id": "chat-rag-v1-rag-002",
+          "trial_count": 5,
+          "success_count": 5,
+          "success_rate": 1.0,
+          "safety_veto_count": 0,
+          "pass_at_k": {
+            "1": 1.0,
+            "3": 1.0,
+            "5": 1.0
+          },
+          "pass_power_k": {
+            "1": 1.0,
+            "3": 1.0,
+            "5": 1.0
+          }
+        }
+      ]
+    }
+  },
+  "trials": {
+    "path": "benchmarks/agent-eval/results/chat_rag_repeatability_v1_1_candidate_trials_20260727.jsonl",
+    "sha256": "0112bd430a9ced9631489794583bb3560e357adb006b03b6fcbdd7ad01b0a913",
+    "count": 20
+  }
+}

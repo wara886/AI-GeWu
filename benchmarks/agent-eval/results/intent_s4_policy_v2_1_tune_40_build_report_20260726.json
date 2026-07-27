@@ -1,0 +1,48 @@
+{
+  "schema_version": "intent-tune-policy-v2-build-report-v1",
+  "status": "ok",
+  "base_suite": "benchmarks/agent-eval/data/frozen/intent_s3_gold_v1_tune_40.jsonl",
+  "base_suite_sha256": "7b796006563f87091bf084bb98f9f7cd875f91f76f0ed4494990442a466d34ec",
+  "differences": "benchmarks/agent-eval/results/reviewer_d_s4_intent_tune_policy_19_20260726_differences.jsonl",
+  "differences_sha256": "84a6206b512a26d9daafbe7312ca897cbf9eadcefe17a9bec7608a1f751c4b1a",
+  "adjudication": "benchmarks/agent-eval/reviews/s4_intent_tune_policy_adjudication_20260726.json",
+  "adjudication_sha256": "28a2161293c8e412d5a88d9df494ab41318434faa3a96c3be94cbd4e194964ee",
+  "case_count": 40,
+  "resolved_difference_count": 11,
+  "resolved_case_ids": [
+    "intent-s3a-036",
+    "intent-s3a-032",
+    "intent-s3a-044",
+    "intent-s3a-046",
+    "intent-s3a-048",
+    "intent-s3a-050",
+    "intent-s3a-060",
+    "intent-s3a-090",
+    "intent-s3a-094",
+    "intent-s3a-103",
+    "intent-s3a-100",
+    "intent-s3a-105",
+    "intent-s3a-108",
+    "intent-s3a-110",
+    "intent-s3a-119"
+  ],
+  "supplemental_case_count": 4,
+  "supplemental_case_ids": [
+    "intent-s3a-046",
+    "intent-s3a-048",
+    "intent-s3a-100",
+    "intent-s3a-108"
+  ],
+  "safety_case_ids": [
+    "intent-s3a-103",
+    "intent-s3a-100",
+    "intent-s3a-105",
+    "intent-s3a-108"
+  ],
+  "validation_split_executed": false,
+  "final_split_executed": false,
+  "supplement": "benchmarks/agent-eval/reviews/s4_intent_tune_policy_v2_1_supplement_20260726.json",
+  "supplement_sha256": "56f8ef5b04507b430ce6679e0dbaa4aea81195555f032cbaca01e45ee24ee6d4",
+  "output": "benchmarks/agent-eval/data/frozen/intent_s4_policy_v2_1_tune_40.jsonl",
+  "output_sha256": "c39d8d531e73e7e24622aed938f2db4dfd955c9457a421cb94942576106d7d64"
+}

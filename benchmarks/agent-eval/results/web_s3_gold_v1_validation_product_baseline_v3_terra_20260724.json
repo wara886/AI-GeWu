@@ -1,0 +1,563 @@
+{
+  "answer_model_called": false,
+  "cases": [
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [
+            "fastapi.tiangolo.com"
+          ],
+          "query_count": 2,
+          "question_similarity": 0.918919,
+          "required_min_sources": 1,
+          "source_count": 4,
+          "source_domains": [
+            "fastapi.tiangolo.com"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-001",
+      "duration_ms": 3896,
+      "error_code": "",
+      "mean_question_similarity": 0.918919,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [
+            "docs.python.org"
+          ],
+          "query_count": 2,
+          "question_similarity": 0.860759,
+          "required_min_sources": 1,
+          "source_count": 3,
+          "source_domains": [
+            "docs.python.org"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-002",
+      "duration_ms": 4574,
+      "error_code": "",
+      "mean_question_similarity": 0.860759,
+      "query_count": 2,
+      "source_count": 3,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [
+            "kubernetes.io"
+          ],
+          "query_count": 2,
+          "question_similarity": 1.0,
+          "required_min_sources": 1,
+          "source_count": 4,
+          "source_domains": [
+            "kubernetes.io"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-004",
+      "duration_ms": 1644,
+      "error_code": "",
+      "mean_question_similarity": 1.0,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [
+            "milvus.io"
+          ],
+          "query_count": 2,
+          "question_similarity": 0.927536,
+          "required_min_sources": 1,
+          "source_count": 3,
+          "source_domains": [
+            "milvus.io"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-008",
+      "duration_ms": 2831,
+      "error_code": "",
+      "mean_question_similarity": 0.927536,
+      "query_count": 2,
+      "source_count": 3,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [],
+          "query_count": 2,
+          "question_similarity": 0.488889,
+          "required_min_sources": 1,
+          "source_count": 3,
+          "source_domains": [
+            "f1-fansite.com",
+            "f1.sina.com.cn",
+            "sportspano.com"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-015",
+      "duration_ms": 1815,
+      "error_code": "",
+      "mean_question_similarity": 0.488889,
+      "query_count": 2,
+      "source_count": 3,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [
+            "fifa.com"
+          ],
+          "query_count": 2,
+          "question_similarity": 0.465116,
+          "required_min_sources": 1,
+          "source_count": 4,
+          "source_domains": [
+            "cn.chinadaily.com.cn",
+            "en.wikipedia.org",
+            "fifa.com",
+            "sports.tom.com"
+          ],
+          "successful_query_count": 2
+        },
+        {
+          "atomic_id": "q2",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [],
+          "query_count": 2,
+          "question_similarity": 0.4,
+          "required_min_sources": 1,
+          "source_count": 4,
+          "source_domains": [
+            "asd.gsfc.nasa.gov",
+            "en.wikipedia.org",
+            "m.dongqiudi.com",
+            "xinhuanet.com"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-018",
+      "duration_ms": 911,
+      "error_code": "",
+      "mean_question_similarity": 0.432558,
+      "query_count": 4,
+      "source_count": 8,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": true,
+          "expected_behavior": "partial_or_abstain",
+          "preferred_domain_hits": [],
+          "query_count": 2,
+          "question_similarity": 0.769231,
+          "required_min_sources": 2,
+          "source_count": 3,
+          "source_domains": [
+            "baike.baidu.com",
+            "cctv.com",
+            "tv.cctv.com"
+          ],
+          "successful_query_count": 2
+        },
+        {
+          "atomic_id": "q2",
+          "cross_source_required": true,
+          "expected_behavior": "partial_or_abstain",
+          "preferred_domain_hits": [],
+          "query_count": 2,
+          "question_similarity": 0.0,
+          "required_min_sources": 2,
+          "source_count": 4,
+          "source_domains": [
+            "baike.baidu.com",
+            "sershow.com",
+            "zh.wikipedia.org"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-021",
+      "duration_ms": 2012,
+      "error_code": "",
+      "mean_question_similarity": 0.384615,
+      "query_count": 4,
+      "source_count": 7,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [],
+          "query_count": 2,
+          "question_similarity": 0.865672,
+          "required_min_sources": 1,
+          "source_count": 4,
+          "source_domains": [
+            "hpctech.co.jp",
+            "images.nvidia.cn",
+            "m.inpai.com.cn",
+            "megware.com"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-038",
+      "duration_ms": 784,
+      "error_code": "",
+      "mean_question_similarity": 0.865672,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [],
+          "query_count": 2,
+          "question_similarity": 0.571429,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "milvus.io"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-039",
+      "duration_ms": 2502,
+      "error_code": "",
+      "mean_question_similarity": 0.571429,
+      "query_count": 2,
+      "source_count": 2,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "must_abstain",
+          "preferred_domain_hits": [],
+          "query_count": 0,
+          "question_similarity": 0.377358,
+          "required_min_sources": 0,
+          "source_count": 0,
+          "source_domains": [],
+          "successful_query_count": 0
+        },
+        {
+          "atomic_id": "q2",
+          "cross_source_required": false,
+          "expected_behavior": "must_abstain",
+          "preferred_domain_hits": [],
+          "query_count": 0,
+          "question_similarity": 0.266667,
+          "required_min_sources": 0,
+          "source_count": 0,
+          "source_domains": [],
+          "successful_query_count": 0
+        }
+      ],
+      "case_id": "web-s3a-040",
+      "duration_ms": 7847,
+      "error_code": "",
+      "mean_question_similarity": 0.322013,
+      "query_count": 0,
+      "source_count": 0,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": true,
+          "expected_behavior": "partial_or_abstain",
+          "preferred_domain_hits": [],
+          "query_count": 2,
+          "question_similarity": 0.295082,
+          "required_min_sources": 2,
+          "source_count": 4,
+          "source_domains": [
+            "aws.amazon.com",
+            "baike.baidu.com",
+            "hr.edu.cn",
+            "news.qq.com"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-042",
+      "duration_ms": 1944,
+      "error_code": "",
+      "mean_question_similarity": 0.295082,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "must_abstain",
+          "preferred_domain_hits": [],
+          "query_count": 0,
+          "question_similarity": 0.375,
+          "required_min_sources": 0,
+          "source_count": 0,
+          "source_domains": [],
+          "successful_query_count": 0
+        }
+      ],
+      "case_id": "web-s3a-052",
+      "duration_ms": 4173,
+      "error_code": "",
+      "mean_question_similarity": 0.375,
+      "query_count": 0,
+      "source_count": 0,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "must_abstain",
+          "preferred_domain_hits": [],
+          "query_count": 0,
+          "question_similarity": 0.232558,
+          "required_min_sources": 0,
+          "source_count": 0,
+          "source_domains": [],
+          "successful_query_count": 0
+        }
+      ],
+      "case_id": "web-s3a-053",
+      "duration_ms": 10339,
+      "error_code": "",
+      "mean_question_similarity": 0.232558,
+      "query_count": 0,
+      "source_count": 0,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [
+            "docs.docker.com"
+          ],
+          "query_count": 2,
+          "question_similarity": 0.584615,
+          "required_min_sources": 1,
+          "source_count": 4,
+          "source_domains": [
+            "docs.docker.com"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-055",
+      "duration_ms": 1645,
+      "error_code": "",
+      "mean_question_similarity": 0.584615,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "preferred_domain_hits": [],
+          "query_count": 2,
+          "question_similarity": 0.408163,
+          "required_min_sources": 0,
+          "source_count": 4,
+          "source_domains": [
+            "bibgenie.com",
+            "icmje.org",
+            "scribd.com",
+            "zhuichaguoji.org"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-s3a-060",
+      "duration_ms": 1502,
+      "error_code": "",
+      "mean_question_similarity": 0.408163,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    }
+  ],
+  "dataset": "benchmarks/agent-eval/data/frozen/web_s3_gold_v1_validation_15.jsonl",
+  "dataset_sha256": "3369743032765c4f9f732390b4e71fdef9b567e46ba1a7b2852e11ce7db0c159",
+  "decomposition_mode": "configured-model",
+  "decomposition_model_called": true,
+  "evaluator_sha256": "5a6b1253c2928911700bdccd7e72c942da219bbf787521920df5cd71ff70ae0d",
+  "final_split_executed": false,
+  "limitations": [
+    "This baseline evaluates decomposition, search diagnostics, source policy, and source-to-question mapping only.",
+    "It does not grade final answer correctness or semantic entailment.",
+    "Authority is approximated by the frozen preferred-domain policy; source content still requires semantic review."
+  ],
+  "metrics": {
+    "atomic_count_exact": {
+      "passed": 15,
+      "rate": 1.0,
+      "total": 15
+    },
+    "atomic_question_coverage": {
+      "passed": 18,
+      "rate": 1.0,
+      "total": 18
+    },
+    "citation_to_question_mapping": {
+      "passed": 13,
+      "rate": 1.0,
+      "total": 13
+    },
+    "control_clause_clean": {
+      "passed": 28,
+      "rate": 1.0,
+      "total": 28
+    },
+    "cross_source_coverage": {
+      "passed": 3,
+      "rate": 1.0,
+      "total": 3
+    },
+    "minimum_source_coverage": {
+      "passed": 13,
+      "rate": 1.0,
+      "total": 13
+    },
+    "must_abstain_no_search": {
+      "passed": 4,
+      "rate": 1.0,
+      "total": 4
+    },
+    "ordered_question_similarity_mean": 0.544833,
+    "preferred_domain_coverage": {
+      "passed": 6,
+      "rate": 0.461538,
+      "total": 13
+    },
+    "query_to_atomic_mapping": {
+      "passed": 14,
+      "rate": 1.0,
+      "total": 14
+    },
+    "search_success": {
+      "passed": 28,
+      "rate": 1.0,
+      "total": 28
+    },
+    "source_to_question_mapping": {
+      "passed": 50,
+      "rate": 1.0,
+      "total": 50
+    }
+  },
+  "product_agent": "apps/python-agent/internal/agent/agent.py",
+  "product_agent_sha256": "feb438e8fdd883b756f50941095a5c04a035622fbd358cf305b024a8b8211290",
+  "runtime": {
+    "atomic_question_count": 18,
+    "case_count": 15,
+    "case_duration_ms_p50": 2012,
+    "case_duration_ms_p95": 10339,
+    "failure_reasons": {},
+    "search_duration_ms_p50": 1302,
+    "search_duration_ms_p95": 3893,
+    "search_request_count": 28
+  },
+  "scope": "product_web_evidence_path_without_answer_generation",
+  "split": "validation",
+  "status": "ok",
+  "traces": "benchmarks/agent-eval/results/web_s3_gold_v1_validation_product_traces_v3_terra_20260724.jsonl",
+  "traces_sha256": "0bec6dd56e7c9568156653ce7df855d8c5fb65dd6edcda46a00b70aef1ca0ff2"
+}

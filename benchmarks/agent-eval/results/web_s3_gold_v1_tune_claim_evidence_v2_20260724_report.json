@@ -1,0 +1,22 @@
+{
+  "atomic_count": 30,
+  "captured_at": "2026-07-24T11:19:30.162066Z",
+  "case_count": 20,
+  "claim_evidence_error_count": 0,
+  "claim_evidence_record_count": 296,
+  "client_feature_enabled": false,
+  "dataset_sha256": "ec724416211f240820368a1b2fe62d384105e9c18bb6ed316f614669d6996349",
+  "extract_status_counts": {
+    "skipped_no_url": 1,
+    "skipped_policy": 3,
+    "success": 26
+  },
+  "final_split_executed": false,
+  "input_traces_sha256": "fc33f2eb1ed39533fa3638626e0e499f2016b03f106f5cd0496d802473b5ba3a",
+  "output_sha256": "9fb038f6ead35ade98b96ee4a35bc5cd61dd32b0bca51952abbe97294e44da2f",
+  "provider_request_count": 26,
+  "scope": "benchmark_only_url_bound_tavily_extract",
+  "split": "tune",
+  "status": "ok",
+  "validation_usage": "tune"
+}

@@ -1,0 +1,512 @@
+{
+  "answer_model_called": false,
+  "authority_budget_enabled": true,
+  "cases": [
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 3,
+          "preferred_domain_hits": [
+            "nist.gov"
+          ],
+          "query_count": 2,
+          "question_similarity": 0.710145,
+          "required_min_sources": 1,
+          "source_count": 6,
+          "source_domains": [
+            "nist.gov",
+            "thefreedictionary.com",
+            "usa.gov",
+            "vocabulary.com",
+            "youtube.com"
+          ],
+          "source_set_sha256": "15af9abcd86874d31c86712a7cf5ccfb0c8348796114c4488456ec33d2663f65",
+          "source_urls": [
+            "https://www.nist.gov/",
+            "https://www.thefreedictionary.com/according",
+            "https://www.usa.gov/agencies/national-institute-of-standards-and-technology",
+            "https://www.vocabulary.com/dictionary/according",
+            "https://www.youtube.com/watch?v=ScNFBju9gi0",
+            "https://www.youtube.com/watch?v=WEib-aKW5kw"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-canary-v1-001",
+      "duration_ms": 3923,
+      "error_code": "",
+      "evidence_sha256": "76b26c192e9bc75d8e52e5034b010dbcfea360f356f78938a55896f319b6b3d3",
+      "mean_question_similarity": 0.710145,
+      "potential_two_variant_query_count": 2,
+      "query_count": 2,
+      "source_count": 6,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 3,
+          "preferred_domain_hits": [
+            "debian.org",
+            "wiki.debian.org"
+          ],
+          "query_count": 1,
+          "question_similarity": 0.821429,
+          "required_min_sources": 1,
+          "source_count": 3,
+          "source_domains": [
+            "debian.org",
+            "en.wikipedia.org",
+            "wiki.debian.org"
+          ],
+          "source_set_sha256": "d22f74b88cc389e026e43122dffeae2879d7ad69b11fd6b1ac5078b062fc1cfc",
+          "source_urls": [
+            "https://en.wikipedia.org/wiki/Debian_release_version_history",
+            "https://wiki.debian.org/DebianTrixie",
+            "https://www.debian.org/News/2025/20250809"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 1,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 2,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.681818,
+          "required_min_sources": 1,
+          "source_count": 3,
+          "source_domains": [
+            "computerhope.com",
+            "en.wikipedia.org",
+            "yourdictionary.com"
+          ],
+          "source_set_sha256": "73bc1a201b6bcb34021292e083bc7a63d87d9cc8c558db0ff1dd0bf33e7a4bfc",
+          "source_urls": [
+            "https://en.wikipedia.org/wiki/Code_name",
+            "https://www.computerhope.com/jargon/c/codename.htm",
+            "https://www.yourdictionary.com/codename"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-canary-v1-002",
+      "duration_ms": 2722,
+      "error_code": "",
+      "evidence_sha256": "f429eeee668ad9917fb8d62b3f89395c9639ad82138d6279a52f3c86d6962fad",
+      "mean_question_similarity": 0.751623,
+      "potential_two_variant_query_count": 4,
+      "query_count": 2,
+      "source_count": 6,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": true,
+          "expected_behavior": "answer",
+          "fresh_source_count": 4,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 2,
+          "question_similarity": 0.384937,
+          "required_min_sources": 2,
+          "source_count": 4,
+          "source_domains": [
+            "dev.to",
+            "endoflife.date",
+            "eosl.date",
+            "seclists.org"
+          ],
+          "source_set_sha256": "a7d12d4c49b5d8f0e361b726cd32bc8308b745b654b1ab89a56263f9dd777f19",
+          "source_urls": [
+            "https://dev.to/ratneshmaurya/go-1262-released-security-fixes-regression-patches-and-an-upgrade-playbook-1ebo",
+            "https://endoflife.date/go",
+            "https://eosl.date/eol/product/go",
+            "https://seclists.org/oss-sec/2026/q2/53"
+          ],
+          "successful_query_count": 2
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 0,
+          "preferred_domain_hits": [],
+          "query_count": 0,
+          "question_similarity": 0.0,
+          "required_min_sources": 1,
+          "source_count": 0,
+          "source_domains": [],
+          "source_set_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "source_urls": [],
+          "successful_query_count": 0
+        }
+      ],
+      "case_id": "web-canary-v1-003",
+      "duration_ms": 4602,
+      "error_code": "",
+      "evidence_sha256": "264186f4f18255354611255c81ed59ce3d1424052877dbfcd8a6b2a81a7b5d00",
+      "mean_question_similarity": 0.192469,
+      "potential_two_variant_query_count": 3,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 1,
+          "max_authority_rank": 2,
+          "preferred_domain_hits": [
+            "sqlite.org"
+          ],
+          "query_count": 1,
+          "question_similarity": 0.283465,
+          "required_min_sources": 1,
+          "source_count": 3,
+          "source_domains": [
+            "antonz.org",
+            "sqlite.org",
+            "x-cmd.com"
+          ],
+          "source_set_sha256": "c712d4c5792b94f942a7f802c706e0e7025660a78445c787e5344f0a672bea0a",
+          "source_urls": [
+            "https://antonz.org/sqlean-text",
+            "https://sqlite.org/releaselog/3_53_3.html",
+            "https://www.x-cmd.com/blog/250615"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 0,
+          "preferred_domain_hits": [],
+          "query_count": 0,
+          "question_similarity": 0.0,
+          "required_min_sources": 1,
+          "source_count": 0,
+          "source_domains": [],
+          "source_set_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "source_urls": [],
+          "successful_query_count": 0
+        }
+      ],
+      "case_id": "web-canary-v1-004",
+      "duration_ms": 2277,
+      "error_code": "",
+      "evidence_sha256": "a98cf13f3514301981eb2954f86839fcbf00838859d311ae75ab312f45c84a85",
+      "mean_question_similarity": 0.141732,
+      "potential_two_variant_query_count": 3,
+      "query_count": 1,
+      "source_count": 3,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 1,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 2,
+          "preferred_domain_hits": [
+            "github.com"
+          ],
+          "query_count": 2,
+          "question_similarity": 0.412698,
+          "required_min_sources": 1,
+          "source_count": 5,
+          "source_domains": [
+            "blog.quarkslab.com",
+            "djdongjin.github.io",
+            "github.com",
+            "hackingnote.com",
+            "oci-playground.github.io"
+          ],
+          "source_set_sha256": "1ca244a87cace8561fcda4ad450d0eac0ce0d4a5d927dde48b3ca2b291d7a2ee",
+          "source_urls": [
+            "https://blog.quarkslab.com/digging-into-the-oci-image-specification.html",
+            "https://djdongjin.github.io/oci-spec",
+            "https://github.com/opencontainers/image-spec",
+            "https://oci-playground.github.io/specs-latest/specs/image/v1.1.0-rc3/oci-image-spec.pdf",
+            "https://www.hackingnote.com/en/versus/oci-image-vs-docker-image"
+          ],
+          "successful_query_count": 2
+        }
+      ],
+      "case_id": "web-canary-v1-005",
+      "duration_ms": 2584,
+      "error_code": "",
+      "evidence_sha256": "14325d933c564cbadfbfdc509cf58cf3787bf42db8adb9c036295acfb0c39675",
+      "mean_question_similarity": 0.412698,
+      "potential_two_variant_query_count": 2,
+      "query_count": 2,
+      "source_count": 5,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 1,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 2,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.438095,
+          "required_min_sources": 1,
+          "source_count": 3,
+          "source_domains": [
+            "github.com",
+            "kitware.com",
+            "stackoverflow.com"
+          ],
+          "source_set_sha256": "e0be2cd891e0fc5a55ea98d1b5e806fd3a95602517ffbbccb0b64017a349d40d",
+          "source_urls": [
+            "https://github.com/trilinos/Trilinos/issues/13731",
+            "https://stackoverflow.com/questions/79534856/cannot-build-cmake-project-because-compatibility-with-cmake-3-5-has-been-remo",
+            "https://www.kitware.com/cmake-4-0-0-available-for-download"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 0,
+          "preferred_domain_hits": [],
+          "query_count": 0,
+          "question_similarity": 0.0,
+          "required_min_sources": 1,
+          "source_count": 0,
+          "source_domains": [],
+          "source_set_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "source_urls": [],
+          "successful_query_count": 0
+        }
+      ],
+      "case_id": "web-canary-v1-006",
+      "duration_ms": 1736,
+      "error_code": "",
+      "evidence_sha256": "80bd78ace14bdd844c3ed03181d67dea30c3725370032eef32987bd32e86e3a5",
+      "mean_question_similarity": 0.219048,
+      "potential_two_variant_query_count": 3,
+      "query_count": 1,
+      "source_count": 3,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 3,
+          "cross_source_required": false,
+          "expected_behavior": "must_abstain",
+          "fresh_source_count": 2,
+          "max_authority_rank": 2,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.781609,
+          "required_min_sources": 0,
+          "source_count": 3,
+          "source_domains": [
+            "maggiminutes.com",
+            "openssl-communities.org",
+            "openssl-library.org"
+          ],
+          "source_set_sha256": "c6740c4934ec4fbf167d759b2d3df3c3341daadad597d20e776378772768b8bc",
+          "source_urls": [
+            "https://maggiminutes.com/install-latest-openssl-3-on-linux",
+            "https://openssl-communities.org/d/SRthdwYI/has-openssl-decided-on-next-lts-release?export=1",
+            "https://openssl-library.org/post/2025-04-08-openssl-35-final-release"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-canary-v1-007",
+      "duration_ms": 2621,
+      "error_code": "",
+      "evidence_sha256": "2213fb13af5b22d63ce582892c2804eb6f3fb926223040ed28252102b5debf57",
+      "mean_question_similarity": 0.781609,
+      "potential_two_variant_query_count": 0,
+      "query_count": 1,
+      "source_count": 3,
+      "success": true
+    }
+  ],
+  "conditional_retry_enabled": true,
+  "dataset": "benchmarks/agent-eval/data/frozen/web_source_live_canary_v1_7.jsonl",
+  "dataset_sha256": "a06e2bd9f536ec5037ce6d4a3db12a9076ce0b51c9c8e98456e691abd85db24b",
+  "decomposition_mode": "configured-model",
+  "decomposition_model_called": true,
+  "evaluator_sha256": "8a5ecf507e07941a1c4120cce4a8a74f0633b328327bb91452c4446e2a098b40",
+  "final_split_executed": false,
+  "limitations": [
+    "This baseline evaluates decomposition, search diagnostics, source policy, and source-to-question mapping only.",
+    "It does not grade final answer correctness or semantic entailment.",
+    "Generic authority uses inspectable domain, publisher, documentation, and freshness signals; it does not prove semantic support.",
+    "Frozen preferred-domain coverage remains a separate comparison metric and is never injected into product ranking rules."
+  ],
+  "metrics": {
+    "atomic_count_exact": {
+      "passed": 4,
+      "rate": 0.571429,
+      "total": 7
+    },
+    "atomic_question_coverage": {
+      "passed": 8,
+      "rate": 0.727273,
+      "total": 11
+    },
+    "citation_to_question_mapping": {
+      "passed": 7,
+      "rate": 0.7,
+      "total": 10
+    },
+    "control_clause_clean": {
+      "passed": 11,
+      "rate": 1.0,
+      "total": 11
+    },
+    "cross_source_coverage": {
+      "passed": 1,
+      "rate": 1.0,
+      "total": 1
+    },
+    "dynamic_freshness_coverage": {
+      "passed": 1,
+      "rate": 1.0,
+      "total": 1
+    },
+    "generic_authority_coverage": {
+      "passed": 6,
+      "rate": 0.6,
+      "total": 10
+    },
+    "mean_source_domain_count": 2.6,
+    "minimum_source_coverage": {
+      "passed": 7,
+      "rate": 0.7,
+      "total": 10
+    },
+    "must_abstain_no_search": {
+      "passed": 0,
+      "rate": 0.0,
+      "total": 1
+    },
+    "ordered_question_similarity_mean": 0.410381,
+    "preferred_domain_coverage": {
+      "passed": 4,
+      "rate": 0.4,
+      "total": 10
+    },
+    "query_to_atomic_mapping": {
+      "passed": 7,
+      "rate": 0.7,
+      "total": 10
+    },
+    "search_success": {
+      "passed": 11,
+      "rate": 1.0,
+      "total": 11
+    },
+    "second_query_trigger_precision": {
+      "passed": 3,
+      "rate": 1.0,
+      "total": 3
+    },
+    "source_to_question_mapping": {
+      "passed": 30,
+      "rate": 1.0,
+      "total": 30
+    }
+  },
+  "product_agent": "apps/python-agent/internal/agent/agent.py",
+  "product_agent_sha256": "901843d13e1ab58adb3f4662e74245b23151cba9541b31064a045fc8e3656d93",
+  "runtime": {
+    "atomic_question_count": 11,
+    "authority_and_freshness_failures": {
+      "no_authoritative_source": 4
+    },
+    "case_count": 7,
+    "case_duration_ms_p50": 2621,
+    "case_duration_ms_p95": 4602,
+    "failure_reasons": {},
+    "potential_two_variant_request_count": 17,
+    "provider_request_count": 11,
+    "request_savings_count": 6,
+    "request_savings_rate": 0.352941,
+    "search_duration_ms_p50": 2198,
+    "search_duration_ms_p95": 2720,
+    "search_request_count": 11,
+    "source_acquisition_counts": {
+      "live_snapshot": 11
+    },
+    "source_snapshot_key_count": 11
+  },
+  "scope": "product_web_evidence_path_without_answer_generation",
+  "source_acquisition_config": {
+    "authority_budget_enabled": true,
+    "conditional_retry_enabled": true,
+    "decomposition_mode": "configured-model",
+    "product_agent_sha256": "901843d13e1ab58adb3f4662e74245b23151cba9541b31064a045fc8e3656d93",
+    "product_tools_sha256": "780ef291b7c72b6309f10bfa8847d1b5ab1a5ae592d25d4503e9de4f3b525349",
+    "schema_version": 1,
+    "source_acquisition_sha256": "5e3ba6b58f1b9ab1470cce9874870adf5b8425d42b9a8a5f7d6f0ee4a63163fb",
+    "source_cache_dynamic_ttl_s": 1800,
+    "source_cache_enabled": true,
+    "source_cache_static_ttl_s": 1800,
+    "source_policy_sha256": "40d18b2f11b385775bd84ad1e3d218031dec91b4a11c23c639a25949732c6924"
+  },
+  "source_acquisition_config_sha256": "174c9ee5f6d843b50e80eb2b5c4e05651a3f337f86f2efbffed083c6a2a70ab2",
+  "source_cache_enabled": true,
+  "split": "validation",
+  "status": "ok",
+  "traces": "benchmarks/agent-eval/results/web_source_live_canary_v1_run1_traces_20260726.jsonl",
+  "traces_sha256": "7d0253cf088082e6c94b66519aef252223cb8e174dd6c6ee96111668daa3efb0"
+}

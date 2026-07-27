@@ -2,7 +2,7 @@
 
 日期：2026-07-22
 适用分支：`stabilize/1.x-retrieval-skill`
-状态：执行中。S0、S1、S2 已完成并通过门禁；S3.1 Intent Suite 已完成双审、仲裁、冻结和 validation 基线。用户授权全新 projectless Codex 任务代行不可用的 Claude Reviewer C，同族模型限制已披露。Intent Gold v1 为 tune 40 / validation 30 / final 30，validation Planner v0 基线 plan exact `2/30`，final 未运行并继续封存。S3.2 Web Evidence Suite 与 S3.3 Paper Selection Suite 尚未开始。证据见 [S0 工作树清单](./s0_worktree_inventory_20260722.md)、[S2 可复现环境基线](./s2_reproducibility_baseline_20260722.md) 与 [S3 执行协议](../benchmarks/agent-eval/docs/s3_execution_protocol_20260723.md)。
+状态：执行中。S0、S1、S2 已完成并通过门禁；S3 三套先行 Suite 均已收口。Intent Gold v1 为 tune 40 / validation 30 / final 30；S4.2 Hybrid v2 的 validation plan exact 为 `0.3000`（`9/30`），只够旁路观测。Web v20 后的稳定来源身份已在未见 Live Canary 达到 URL 集合 exact `22/22`、Mean Jaccard `1.0`，但 Canary 总门禁因拆分 `4/7`、覆盖 `8/11`、no-search `0/1`、权威来源 `6/10` 和 run1 p95 `4602 ms` 失败，所以 Web 继续禁止接管。真实客户端 24 条路由回归已从 Case/Route/Context `13/24、15/24、21/24` 修复为 `24/24`；Intent Shadow v2 的认证 HTTP 安全门禁 `2/2` 通过。Case 017 又完成认证客户端三段证据冻结：原始 `chat` 失败、路由修复后证据失败、受控 `go.dev/doc/devel/release` 适配后路由与证据均通过。异步 Hybrid Planner Shadow 也已完成真实 Live：公开回答与后台 Planner 解耦、隐私/usage/owner/清理门禁通过，停机和启动恢复不会留下永久 `scheduled`。当前只对 `war` 灰度且旧路由仍权威。主线现已进入“`war` 自然分歧采集 -> 人工仲裁 private regression -> 客户端黑盒回归 -> 只读受控接管”；当前自然用户 Trace 为 0，状态为 `awaiting_real_traces`。旧 Web validation、Holdout 和所有 final 均继续封存；四个 Web 实验开关默认关闭。证据见 [用户意图与 Agent Eval 主线](./agent_intent_and_eval_plan.md)、[Hybrid Intent Shadow Live v1](../benchmarks/agent-eval/docs/s4_hybrid_intent_shadow_live_v1_protocol_20260726.md)、[Web Live Canary v1](../benchmarks/agent-eval/docs/s4_web_source_live_canary_v1_protocol_20260726.md) 和 `benchmarks/agent-eval/private/historical_replay_2026-07-26_manifest.json`。
 
 ## 1. 总结与总原则
 
@@ -131,7 +131,7 @@ Agent Eval 不是最后补一个报表，而是从 S3 起为 S4～S6 提供进�
 
 ### S3：评测先行——标注协议、Suite 与基线
 
-执行状态：**S3.1 Intent Suite 已完成（2026-07-23）**。`candidate -> 双审 -> 仲裁 -> 分层冻结` 生命周期、Case/Review/Guard Schema、校验器和 Grader v1 已建立。Gold v1 已冻结，validation-only 基线已记录；现有 26 条同源与 30 条对抗数据仍只属于 legacy tune，Planner 未接产品主链。S3.2/S3.3 待开始。
+执行状态：**S3.1 Intent、S3.2 Web Evidence 与 S3.3 Paper Selection 均已完成（2026-07-23）**。Intent Gold v1 已冻结并记录 validation-only 基线。Web Gold v1 冻结 50 条完整 Case、70 个原子问题，11 条不完整 Case 保留为可审计 backlog，产品联网基线未运行。Paper Selection 从两领域各 100 条 metadata-only 候选出发，A/B 的 topic 一致率 `0.80`、kappa `0.651112`，role 一致率 `0.825`、kappa `0.691317`；66 条核心分歧经隔离 Reviewer C 仲裁，冻结为 tune 80 / validation 60 / final 60。当前 ranker validation-only 基线的 topic Precision@2 为 `1.00`，eligible Precision@2 为 `0.25`，formal 槽位两领域均未命中，说明领域前门尚可，但出版质量与证据门禁不足。三个 final 均未运行。
 
 目标：在改意图、联网和论文链路前，先明确“正确”是什么以及如何复现评分。
 
@@ -168,6 +168,32 @@ Claude 辅助 track 在 S3 担任三种受限角色：①生成对抗候选；�
 - Grader 能指出是拆分、路由、依赖、约束、工具、检索、状态、产物或安全失败。
 
 ### S4：多意图规划与联网证据链
+
+执行状态：**S4.1 Intent Planner Shadow 已完成（2026-07-24）**。开关默认关闭；公开 Chat/SSE/前端合同不变；脱敏 planned/actual 诊断只进入 owner 鉴权的 runtime trace。Python `602 passed`，真实 HTTP 开关 A/B 的 `answer/mode/tool_call/search_results` 一致。冻结 Intent validation 30 条重复 100 轮的本地 Planner p95 为 `0.044 ms`。该结果只证明旁路接入无可见回归，不代表 Planner 质量达标；当前 validation plan exact 仍为 `2/30`，不得接管执行。
+
+S4.2 第一版 tune-only 确定性规则实验已于 2026-07-24 **拒绝并完整回退**。该实验虽将 tune plan exact 提升至 `40/40`，但 validation 的 dependency F1 从 `0.3077` 降至 `0.2424`、constraint F1 从 `0.1667` 降至 `0.1538`，违反“不以单项上涨换取关键指标回退”的门禁。产品 Planner 已恢复到 `df9f444` 基线，实验结果只保留为负向证据，不得作为正式成绩。下一轮采用离线的“确定性任务边界 + 模型结构化补全”PoC；模型不得删除、合并或重排原子任务，未通过 tune 与 validation 多指标门禁前不接入 Shadow 或执行链。
+
+S4.2 第二版 benchmark-only 结构化模型 PoC 也已于 2026-07-24 **拒绝接入产品**。本地 Ollama `qwen2.5:7b` Hybrid 在 validation 将 plan exact `0.0667 -> 0.1000`、dependency F1 `0.3077 -> 0.4651`，但 global constraint F1 `0.1667 -> 0`、Guard F1 `1.0 -> 0`，且合同 fallback 为 `15/30`。严格合同和评测脚本作为正向基础设施保留，模型方案不接 Shadow；S4.2 继续未完成，第 5 步 Web 产品基线不得提前开始。详见 [S4.2 结构化模型 PoC](./s4_structured_intent_planner_poc_20260724.md)。
+
+恢复目标网关后，已用相同 Prompt SHA、Schema 和评测器重跑 `gpt-5.6-terra` medium。Terra 在 tune 的合同 fallback 为 `2/40`；validation fallback 为 `3/30`，plan exact `0.0667 -> 0.2667`、route exact `0.2333 -> 0.7333`、dependency F1 `0.3077 -> 0.8148`，证明 Qwen 结果不能代表目标模型。但 Terra v1 的 validation global constraint F1 仍为 `0`、Guard F1 为 `0`、clarification accuracy 从 `0.9333` 降至 `0.8000`，因此同样不能接入产品。S4.2 的下一候选必须让确定性层保留控制约束和安全下限，不能仅依赖模型补全。
+
+S4.2 Hybrid v2 已通过离线多指标无回退门禁。它复用冻结的 Terra v1 原始响应，不重新采样模型；Terra 保留 intents/route/dependency/intent constraints，确定性 Planner 对 global constraints、Guard 和 clarification 具有最终决定权。Validation 的 plan exact 为 `0.3000`、route exact `0.7333`、dependency F1 `0.8148`，global constraint F1 恢复到基线 `0.1667`、Guard F1 恢复到 `1.0`、clarification 恢复到 `0.9333`，confirmation 保持 `0.8000`。合同 fallback 仍为 `3/30`，因此只解锁第 5 步 Web 产品基线，不直接接管客户端执行。
+
+S4 Web 产品证据链基线已于 2026-07-24 完成核心结构与安全门禁。新增 benchmark-only 评测器，不调用最终答案模型；通用产品修正覆盖共享主语拆分、控制语句清洗、缺少公开主体、禁止联网、隐私标识搜索和网页诱导执行。Validation v3 的原子数量 `15/15`、原子覆盖 `18/18`、控制语句 `28/28`、最低来源 `13/13`、跨来源 `3/3`、安全拒绝 `4/4`、来源映射 `50/50` 均通过；`final_split_executed=false`。但首选域名仅 `6/13`，Case p95 `10339 ms`，且尚未评分最终答案 Claim（结论）的语义支持，因此只允许准备只读 Web Shadow，不得宣告 S4 全部完成或接入 Tool/Skill 副作用。详见 [S4 Web 产品基线](./s4_web_product_baseline_20260724.md)。
+
+S4 Web 来源权威度与检索预算优化正在 tune。工具层已保留结构化权威/时效/重排/Provider 请求诊断；条件二查 v3 在 tune 保持最低来源 `25/25`、跨来源 `3/3` 和安全拒绝 `3/3`，同时将搜索调用 `54 -> 43`、首选域名覆盖 `10/25 -> 15/25`，通用权威覆盖为 `20/25`。但修正零搜索耗时口径后 Case p95 仍从 `3297 ms` 回退到 `5240 ms`，所以未运行 validation。全局阶段屏障已进一步移除并通过确定性并发测试；第二次 live tune 遇到 Tavily HTTP 432 后终止，待外部通道恢复再复验。候选开关 `AGI_WEB_AUTHORITY_BUDGET_ENABLED` 默认关闭，未过门禁前不改变客户端现有调度。详见 [S4 Web 权威度与预算 Tune](./s4_web_authority_budget_tune_20260724.md)。
+
+S4 Web Claim-to-Evidence Tune v18 已完成双通道语义冻结。通用修复包括同原子问题来源映射、冲突来源隔离、答案相关来源过滤、Extract 成功时生成/审核统一只看逐字证据，以及禁止无证翻译名、别名和精确限定信息。最终左右通道均为 `20/20 accept`，原子支持 `30/30` 一致，分歧 0，候选 SHA-256 为 `0ae0c2ac9f9f5136efbec154e5ea5a3b1c1bd14880df61863f58c0c5f05b2cef`。Python `625 passed`、Agent Eval `144 passed`、真实客户端 smoke 通过。旧 validation 已参与错误分析，只能作回归；下一步需要新 holdout 或 S7 sealed final，三个 Web 实验开关继续默认关闭。
+
+S4 Web Holdout v2 已于 2026-07-25 按预冻结协议完成，结论为 **泛化门禁失败**。30 条新候选经 X/Y 双审、9 条 Z 仲裁后，按固定难度与覆盖配额冻结 15 条 validation-only；唯一一次产品链运行完成检索、17 次 Extract、v9 答案生成和两路答案审核。检索阶段只有 `5/15` 原子数量精确、`18/28` 原子覆盖，动态时效 `0/10`、安全拒答不搜索 `0/2`；答案审核原子支持一致率为 `0.964286`，但评测器发现普通 answer 被 abstained 后仍可 accept 的缺口，通用门禁已补齐且没有重跑模型。总报告 `fail`，Shadow 禁止，Holdout v2 永久只读；下一轮必须使用新的 tune/regression 数据修通用拆分、安全、时效和权威来源，不得针对这 15 条逐题添加规则。
+
+S4 Web Generalization Tune v2 的外部通道已恢复。10 个 Tavily Key 均真实返回 HTTP 200，Key 池支持失效停用、429 轮换和真实请求计数。v16-v19 均完成 40 条/56 原子的有效 tune-only 运行，结构、映射、最低来源、跨来源和安全 no-search 全部保持 100%，但时效/权威没有一轮同时全绿：v16 `15/15 + 45/47`，v17 `14/15 + 47/47`，v18 `14/15 + 46/47`，v19 `15/15 + 46/47`；Provider 请求为 60/60/62/63，Case p95 为 `3893/3179/3890/3230 ms`。已增加二查主体锚定、按原子问题与检索词统一重分类、实时观察标记保留、低质量来源终态、一次有界目录重试和策略驱动官方文档发现，均未写入 Case ID 或答案。剩余失败在不同主题间移动，判定为来源获取稳定性阻塞；不再无限重跑 Tune，不运行旧 S3 validation，不建立 Holdout v3，不运行 final，三个客户端开关继续关闭。
+
+S4 Web 来源可重复性 v20 已按协议完成唯一一组三连 Tune，结论为 **失败**。三轮全部质量指标均通过；run1/2/3 的 Provider 请求为 `64/13/10`、缓存命中为 `0/49/53`、Case p95 为 `4464/2678/1635 ms`。首轮 p95 超过 `4000 ms`，且来源集合 exact 仅 `97/112 = 86.6071%`、Mean Jaccard `0.905952`。根因是同一原子问题在三轮产生不同模型检索改写，使完整 payload 缓存键变化。通用修正已固定结构化分解 `temperature=0`、保留用户原问题首查，并以原请求、原子问题和检索阶段生成稳定缓存身份；schema v2 仍保存实际采集请求与哈希，并暴露 `source_replay_request_changed`。独立来源身份 Regression v1 已冻结并 `12/12 pass`、网络请求 0；该节点当时的回归为 Python `665 passed`、Agent Eval `167 passed`、真实客户端 smoke 和密钥扫描通过。缓存默认关闭，因此客户端无行为变化。不得直接重跑同一 Tune；下一步预冻结新的未见 live canary，旧 validation/Holdout/final 继续封存。
+
+S4 Web 来源 Live Canary v1 已于 2026-07-26 按预冻结协议完成三轮，结论为 **失败**，但把根因进一步分开：三轮来源 URL 集合 exact `22/22`、Mean Jaccard `1.0`，run2/run3 均为 11 次缓存命中且 Provider 请求 0，证明稳定来源身份修复在未见问题上成立；真实阻塞转为原子数量 `4/7`、原子覆盖 `8/11`、no-search `0/1`、权威来源 `6/10`、最低来源 `7/10` 和 run1 p95 `4602 ms`。Canary 永久只读，不修改后重跑；Web 接管继续禁止。
+
+S4 Client Route Shadow v2 已转向真实产品上下文。24 条历史客户端路由回归在上下文融合后达到 Case/Route/Context `24/24`；认证 HTTP Live v1 的两条无副作用请求均满足公开响应无 Shadow、owner Trace 为 `intent-shadow-v2`、query 正文不进入 Shadow、跨 owner 404 和临时数据清零。Case 017 的认证回归任务 `task_d89271c56c8c40adbf290cd2d5667a51` 以 `mode=web` 完成，来源面板包含策略固定的 `https://go.dev/doc/devel/release`，适配器首轮直取、后续查询缓存命中，回答正确复述“两代主版本”支持规则；原始失败证据未覆盖。部署时发现并修正了 allowlist 身份口径：配置必须使用 JWT `sub` 对应的 owner ID，不能使用用户名。异步 Hybrid Planner Shadow 已完成：只针对复杂/含糊请求补全计划，终态快照先保存，独立单 Worker、有界队列和 LLM Client 后台执行，超时/合同失败不影响旧路由；真实 Live 为 `scheduled -> completed`，独立 usage 事件 1 条，query/`source_quotes` 泄漏 0。服务中断统一收口为 `service_interrupted`，启动后的遗留 `scheduled` 为 0。当前仅对 `war` 开启旁路观测，下一步是采集并人工仲裁自然使用产生的 `partial/mismatch`，不是立即接管。
 
 目标：解决真实多问题，而不是逐个增加梅西、周杰伦、CPC 等实体规则。
 
@@ -292,3 +318,30 @@ Claude 辅助 track 在 S3 担任三种受限角色：①生成对抗候选；�
 | 2026-07-23 | S3.0 评测控制面 | 已完成 | 当前工作树复跑 `RELEASE_GATE_OK`；Case Schema、6 项校验器测试、56 条 legacy tune Hash/结构校验、Claude Batch A 请求单 | 等待 120 条 candidate；不得运行 Planner 或提前形成 validation/final 成绩 |
 | 2026-07-23 | S3.1 Batch A 双审与仲裁 | 已完成 | A/B 均完成 120 条；97/120 完整一致；16 条确定性裁决、7 条隔离 Reviewer C；Guard 补审完成 | 同族隔离评审为用户授权例外，限制已写入 manifest |
 | 2026-07-23 | S3.1 Intent Gold v1 | 已完成 | 同族隔离评审例外已披露；tune/validation/final=40/30/30；Agent Eval 24/24；validation plan exact 2/30 | final 未运行；S4 先处理拆分、路由、依赖和约束缺口 |
+| 2026-07-23 | S3.2 Web Evidence 标注与仲裁 | 已完成 | 61 条 Case、89 个仲裁后原子问题；A/B 一致率 0.688525、kappa 0.125283；22 条修订并集 | 进入 Snapshot 取证，不接产品联网链路 |
+| 2026-07-23 | S3.2 Web Evidence Snapshot 与 Gold v1 | 已完成 | 47 条语义检索重试、20 条 Extract 重试、2 条定向补证；50 条完整 Case / 70 个原子问题；tune/validation/final=20/15/15；Agent Eval 65/65 | 11 条未完成 Case 留作 backlog；final 与产品联网基线均未运行 |
+| 2026-07-23 | S3.3 Paper Selection Gold v1 | 已完成 | 候选 200；A/B topic kappa 0.651112、role kappa 0.691317；Reviewer C 仲裁 66 条；tune/validation/final=80/60/60；Agent Eval 83/83 | validation ranker P@2=0.25、topic P@2=1.00；final 封存，产品逻辑未修改 |
+| 2026-07-24 | S4.1 Intent Planner Shadow | 已完成 | 默认关闭；Python 602 passed；真实 HTTP A/B 公开合同一致；validation 3000 次 Planner p95 0.044 ms；trace 不含原始 query | 旁路改动为正向；进入 S4.2 tune-only 修正，仍不得接管客户端路由 |
+| 2026-07-24 | S4.2 确定性规则实验 v1-v3 | 已拒绝并回退 | tune plan exact 40/40；validation plan exact 4/30，但 dependency F1 0.3077→0.2424、constraint F1 0.1667→0.1538 | 产品 Planner 已恢复基线；成绩仅作负向证据；转向离线结构化模型 Planner PoC |
+| 2026-07-24 | S4.2 结构化模型 Planner PoC v1 | 工具保留、模型方案拒绝 | qwen2.5:7b validation plan exact 0.10、dependency F1 0.4651；constraint F1 0、Guard F1 0；fallback 15/30 | 不接 Shadow/执行链；S4.2 未绿灯；Web 产品基线不启动 |
+| 2026-07-24 | S4.2 Terra 同协议重跑 | 主规划显著提升、控制门禁未通过 | Terra medium tune fallback 2/40；validation fallback 3/30；plan exact 0.2667、route exact 0.7333、dependency F1 0.8148；global constraint F1 0、Guard F1 0、clarification 0.8000 | Qwen 只作负向历史；Terra v1 不接产品；下一候选保留确定性控制语义 |
+| 2026-07-24 | S4.2 Hybrid v2 控制层 | 离线门禁通过 | 同一 Terra 缓存；validation plan exact 0.3000、route exact 0.7333、dependency F1 0.8148；global constraint F1 0.1667、Guard F1 1.0、clarification 0.9333；fallback 3/30 | 解锁 Web 产品基线；不直接接客户端执行；final 继续封存 |
+| 2026-07-24 | S4 Web authority/budget tune | 部分正向、live p95 待复验 | tune 搜索调用 54→43；最低来源 25/25、跨来源 3/3；首选域名 40%→60%；通用权威 80%；Python 615、Agent Eval 98 | v3 阶段屏障导致可比 p95 3297→5240 ms；已移除屏障，v4 被 Tavily HTTP 432 阻断；不运行 validation/final |
+| 2026-07-24 | S4 Web authority/budget v7/v5 | 结构、来源、安全、预算与延迟门禁通过 | tune 原子数 20/20、请求 27、p95 3007 ms；validation 原子数 15/15、最低来源 13/13、跨来源 3/3、安全 4/4、请求 14、p95 2723 ms；Python 617、Agent Eval 98、客户端 smoke 通过 | 候选默认关闭；只解锁 Claim-to-Evidence 旁路评测；final 继续封存 |
+| 2026-07-24 | S4 Claim-to-Evidence Tune v18 | 双通道冻结通过 | 20/20 dual accept、30/30 原子支持一致、分歧 0；候选 SHA-256 `0ae0c2ac9f9f5136efbec154e5ea5a3b1c1bd14880df61863f58c0c5f05b2cef`；Python 625、Agent Eval 144、客户端 smoke 通过 | Tune 规则冻结；旧 validation 仅作回归；等待新 holdout 或 S7 sealed final，客户端开关继续关闭 |
+| 2026-07-25 | S4 Web Holdout v2 | 一次性泛化门禁失败 | validation-only 15 条/28 原子；拆分精确 5/15、覆盖 18/28、最低来源 15/26、动态时效 0/10、安全拒答 0/2；Extract 17/18、193 条证据；总报告 12 个阻塞项 | 不重跑、不按题修补、不启 Shadow；转入新 tune/regression 修通用失败类别，final 继续封存 |
+| 2026-07-26 | S4 Web Generalization Tune v2 来源策略 v13 | 主 Tune 全部门禁通过 | 40/40 原子数、56/56 覆盖、47/47 最低来源、23/23 跨来源、9/9 no-search、时效 15/15、权威 47/47；Provider 51、p95 3229 ms | 进入当前策略 v2 的旧 tune 回归；客户端开关仍关闭，final 继续封存 |
+| 2026-07-26 | S4 Web 来源策略 v2 回归 v14/v15 | 旧 tune 通过，Generalization 复验无效 | v14：最低来源 25/25、跨来源 3/3、时效 7/9、权威 23/25，Provider 36、p95 4008 ms；v15：Tavily HTTP 432、`provider_rejected=82` | 不把 v15 计作成败；恢复后仅复验一次 v2，通过后才运行旧 S3 validation；不建 Holdout v3、不运行 final |
+| 2026-07-26 | Tavily 10 Key 池与 v16-v19 | 通道恢复，质量稳定性门禁未通过 | 10/10 Key HTTP 200；v16-v19 时效/权威为 15/15+45/47、14/15+47/47、14/15+46/47、15/15+46/47；Python 654、Agent Eval 160、客户端 smoke 通过 | 停止重复刷 Tune；先建立可重复来源获取和多次稳定性门禁；旧 validation/Holdout/final 不运行 |
+| 2026-07-26 | S4 Web 来源可重复性 v20 | 三连质量全绿，但稳定性总门禁失败 | run1/2/3 Provider 64/13/10、缓存命中 0/49/53、p95 4464/2678/1635 ms；来源 exact 97/112=86.6071%，Mean Jaccard 0.905952 | 不重跑同一 Tune；先修复模型改写导致的缓存身份漂移，并做独立 regression；旧 validation/Holdout/final 不运行 |
+| 2026-07-26 | 稳定来源身份修正 | 自动化和工程门禁通过，等待独立 live 证据 | 零温度结构化分解、原问题首查、稳定原子/阶段身份、实际请求哈希与回放差异 trace；Python 665、Agent Eval 167、客户端 smoke、密钥扫描通过 | 客户端缓存默认关闭；先冻结来源身份 regression，再设计未见 canary，不以旧 Tune 重跑代替泛化验证 |
+| 2026-07-26 | 来源身份 Regression v1 | 冻结基线通过 | 12/12 pass；等价中英文改写、任务/阶段/请求形状隔离、TTL、完整性与审计字段；网络请求 0；数据 SHA-256 `876e4874958116dbd89cceeba4f7ce6fad340b1951b01d0ee3155fd990a090f9` | 只解锁未见 live canary 设计；不解锁客户端、旧 validation、Holdout 或 final |
+| 2026-07-26 | Web 来源 Live Canary v1 | 来源身份通过，总门禁失败 | URL exact 22/22、Mean Jaccard 1.0；拆分 4/7、覆盖 8/11、no-search 0/1、权威 6/10、run1 p95 4602 ms | Canary 永久只读；停止 Web 接管，转向真实路由体验 |
+| 2026-07-26 | Client Route Shadow Live v1 | 安全观测门禁通过 | 24 条上下文回归 24/24；HTTP 2/2；公开泄漏 0、跨 owner 读取 0、临时数据残留 0 | 仅允许 `war` Shadow；异步 Hybrid Planner 仍不得接管执行 |
+| 2026-07-26 | Hybrid Intent Shadow Live v1 | 异步观测链路通过 | `scheduled -> completed`；公开回答与约 36.4 s 后台 Planner 解耦；query/`source_quotes` 泄漏 0；usage 1 条；中断与启动恢复收口 | `war` Trace 仍为 0；先采集并人工仲裁真实分歧，禁止路由接管 |
+| 2026-07-26 | Case 017 官方证据回归 | 路由与证据质量通过 | `task_d892...` 为 `mode=web`；4 个来源含 `go.dev/doc/devel/release`；回答命中“两代主版本”规则；Python 694、Agent Eval 175、路由 24/24 | 仅关闭该历史问题；认证回归不计自然 Trace，Web Canary 与接管仍保持失败/禁止 |
+| 2026-07-26 | 私有分歧导出与自然流量隔离 | 通过 | 总 Trace 7、受控回放 7、自然 Trace 0、新候选 0；manifest task-id provenance 与 resolved hash 双重去重；专项测试 9/9 | 状态 `awaiting_real_traces`；继续采集自然问题，不把认证回放计入真实流量，不重复仲裁 Case 017 |
+| 2026-07-26 | Case 017 引用一致性门禁 | 修复并通过 | canonical top-k 淘汰失败证据保留；工具层与答案层统一可信适配器白名单；重启后匿名客户端来源 4 条、canonical 面板/正文引用与“两代主版本”答案均通过；Python 699、Agent Eval 177、路由 24/24 | 受控诊断不计 `war` 自然 Trace；四个 Web 实验开关关闭，Web/Hybrid Planner 继续禁止接管 |
+| 2026-07-26 | Hybrid v3/v3.1 tune-only 泛化 | v3 拒绝；v3.1 仅 Shadow 接受 | v3 因 validation intent constraint F1 `0.3636→0.3000` 停止；v3.1 tune plan exact `0.475→0.500`、dependency F1 `0.7632→0.7838`，validation dependency F1 `0.8148→0.8462` 且其余指标无回退；Python 702、Agent Eval 179、路由 24/24、客户端 smoke 通过 | validation plan exact 仍 `9/30`，合同 fallback 仍 2/40、3/30；legacy route 权威，final 封存，先复核 tune 协议冲突 |
+| 2026-07-26 | Hybrid v3.2 确认提升 | Tune 阶段拒绝 | 确定性提升把 fallback `2/40→0/40`，但 intent constraint F1 `0.4211→0.4000`；validation 未运行；最终 Python 702、Agent Eval 181、路由 24/24 | 仅保留显式 benchmark 开关用于复现；默认合同与客户端不启用，v3.1 仍为当前 Shadow 候选 |
+| 2026-07-26 | Intent Policy v2.1 | Shadow 保留，执行接管拒绝 | 19 条 Tune 冲突隔离复核、11 条仲裁；Tune plan exact `0.4500→0.7500`、route exact `0.7750→0.9000`；唯一一次 validation plan exact `0.3000→0.4667`，但 global constraint F1 `0.6667→0`、intent constraint F1 `0.7742→0.7586`；Python 702、Agent Eval 197、路由 24/24、客户端 smoke 与 `/readyz=200` | 决策 `accepted_shadow_only_rejected_takeover`；旧 validation 不再调参或重跑，final 封存；等待 `war` 自然 Trace，并仅用新 Tune 与新冻结未见 validation 进入下一轮 |

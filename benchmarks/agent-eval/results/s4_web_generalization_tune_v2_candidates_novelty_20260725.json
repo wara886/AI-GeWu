@@ -1,0 +1,206 @@
+{
+  "candidate_count": 40,
+  "candidate_sha256": "78a8b122f55c8195a6a2cb2564cd6bf756e77219c949bd7f910f63822e9cefbb",
+  "errors": [],
+  "exact_match_count": 0,
+  "exact_matches": [],
+  "final_split_executed": false,
+  "maximum_similarity": 0.217391,
+  "near_match_count": 0,
+  "near_matches": [],
+  "reference_count": 91,
+  "reference_files": [
+    {
+      "path": "benchmarks/agent-eval/data/web_s3_adjudicated_61_20260723.jsonl",
+      "sha256": "a7e358f37c9030ee82063911f63d53b33548f415b4556f295b6be0f3584c9283"
+    },
+    {
+      "path": "benchmarks/agent-eval/inbox/codex_s4_web_holdout_v2_candidates_30_20260725.jsonl",
+      "sha256": "ea4f41c6765db24490e4b27d0aca4b141c4068713610a8a5af598030712d451e"
+    }
+  ],
+  "status": "ok",
+  "threshold": 0.55,
+  "top_pairs": [
+    {
+      "atomic_score": 0.217391,
+      "atomic_to_query_score": 0.034483,
+      "candidate_case_id": "web-s4t2-026",
+      "query_score": 0.034483,
+      "query_to_atomic_score": 0.217391,
+      "reference_case_id": "web-s3a-018",
+      "score": 0.217391
+    },
+    {
+      "atomic_score": 0.115385,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-040",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.125,
+      "reference_case_id": "web-s3a-018",
+      "score": 0.125
+    },
+    {
+      "atomic_score": 0.115385,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-027",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.115385,
+      "reference_case_id": "web-s3a-025",
+      "score": 0.115385
+    },
+    {
+      "atomic_score": 0.076923,
+      "atomic_to_query_score": 0.086957,
+      "candidate_case_id": "web-s4t2-018",
+      "query_score": 0.083333,
+      "query_to_atomic_score": 0.074074,
+      "reference_case_id": "web-s3a-044",
+      "score": 0.086957
+    },
+    {
+      "atomic_score": 0.086957,
+      "atomic_to_query_score": 0.083333,
+      "candidate_case_id": "web-s4t2-024",
+      "query_score": 0.083333,
+      "query_to_atomic_score": 0.086957,
+      "reference_case_id": "web-s3a-034",
+      "score": 0.086957
+    },
+    {
+      "atomic_score": 0.083333,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-007",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.083333,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.083333
+    },
+    {
+      "atomic_score": 0.076923,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-015",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.076923,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.076923
+    },
+    {
+      "atomic_score": 0.076923,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-021",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.074074,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.076923
+    },
+    {
+      "atomic_score": 0.076923,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-033",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.076923,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.076923
+    },
+    {
+      "atomic_score": 0.076923,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-038",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.076923,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.076923
+    },
+    {
+      "atomic_score": 0.074074,
+      "atomic_to_query_score": 0.054054,
+      "candidate_case_id": "web-s4t2-013",
+      "query_score": 0.054054,
+      "query_to_atomic_score": 0.074074,
+      "reference_case_id": "web-s4h-027",
+      "score": 0.074074
+    },
+    {
+      "atomic_score": 0.074074,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-014",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.074074,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.074074
+    },
+    {
+      "atomic_score": 0.064516,
+      "atomic_to_query_score": 0.04878,
+      "candidate_case_id": "web-s4t2-017",
+      "query_score": 0.054054,
+      "query_to_atomic_score": 0.074074,
+      "reference_case_id": "web-s3a-055",
+      "score": 0.074074
+    },
+    {
+      "atomic_score": 0.074074,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-028",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.0,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.074074
+    },
+    {
+      "atomic_score": 0.071429,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-002",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.064516,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.071429
+    },
+    {
+      "atomic_score": 0.071429,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-003",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.071429,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.071429
+    },
+    {
+      "atomic_score": 0.071429,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-004",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.071429,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.071429
+    },
+    {
+      "atomic_score": 0.068966,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-012",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.071429,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.071429
+    },
+    {
+      "atomic_score": 0.071429,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-022",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.071429,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.071429
+    },
+    {
+      "atomic_score": 0.071429,
+      "atomic_to_query_score": 0.0,
+      "candidate_case_id": "web-s4t2-035",
+      "query_score": 0.0,
+      "query_to_atomic_score": 0.033333,
+      "reference_case_id": "web-s3a-023",
+      "score": 0.071429
+    }
+  ]
+}

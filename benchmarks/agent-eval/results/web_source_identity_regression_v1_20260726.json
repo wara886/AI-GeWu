@@ -1,0 +1,233 @@
+{
+  "case_count": 12,
+  "cases": [
+    {
+      "case_id": "web-source-id-v1-001",
+      "category": "same_request_replay",
+      "expected": {
+        "cache_hit": true,
+        "cache_key_match": true,
+        "reason": "",
+        "request_changed": false
+      },
+      "observed": {
+        "cache_hit": true,
+        "cache_key_match": true,
+        "reason": "",
+        "request_changed": false
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-002",
+      "category": "equivalent_english_rewrite",
+      "expected": {
+        "cache_hit": true,
+        "cache_key_match": true,
+        "reason": "",
+        "request_changed": true
+      },
+      "observed": {
+        "cache_hit": true,
+        "cache_key_match": true,
+        "reason": "",
+        "request_changed": true
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-003",
+      "category": "equivalent_chinese_rewrite",
+      "expected": {
+        "cache_hit": true,
+        "cache_key_match": true,
+        "reason": "",
+        "request_changed": true
+      },
+      "observed": {
+        "cache_hit": true,
+        "cache_key_match": true,
+        "reason": "",
+        "request_changed": true
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-004",
+      "category": "legacy_payload_identity",
+      "expected": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "observed": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-005",
+      "category": "task_identity_isolation",
+      "expected": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "observed": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-006",
+      "category": "retrieval_phase_isolation",
+      "expected": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "observed": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-007",
+      "category": "result_budget_isolation",
+      "expected": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "observed": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-008",
+      "category": "domain_policy_isolation",
+      "expected": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "observed": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-009",
+      "category": "search_depth_isolation",
+      "expected": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "observed": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-010",
+      "category": "provider_endpoint_isolation",
+      "expected": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "observed": {
+        "cache_hit": false,
+        "cache_key_match": false,
+        "reason": "not_found",
+        "request_changed": false
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-011",
+      "category": "ttl_expiration",
+      "expected": {
+        "cache_hit": false,
+        "cache_key_match": true,
+        "reason": "expired",
+        "request_changed": false
+      },
+      "observed": {
+        "cache_hit": false,
+        "cache_key_match": true,
+        "reason": "expired",
+        "request_changed": false
+      },
+      "passed": true
+    },
+    {
+      "case_id": "web-source-id-v1-012",
+      "category": "snapshot_integrity",
+      "expected": {
+        "cache_hit": false,
+        "cache_key_match": true,
+        "reason": "invalid_snapshot",
+        "request_changed": false
+      },
+      "observed": {
+        "cache_hit": false,
+        "cache_key_match": true,
+        "reason": "invalid_snapshot",
+        "request_changed": false
+      },
+      "passed": true
+    }
+  ],
+  "category_counts": {
+    "domain_policy_isolation": 1,
+    "equivalent_chinese_rewrite": 1,
+    "equivalent_english_rewrite": 1,
+    "legacy_payload_identity": 1,
+    "provider_endpoint_isolation": 1,
+    "result_budget_isolation": 1,
+    "retrieval_phase_isolation": 1,
+    "same_request_replay": 1,
+    "search_depth_isolation": 1,
+    "snapshot_integrity": 1,
+    "task_identity_isolation": 1,
+    "ttl_expiration": 1
+  },
+  "dataset": "data/frozen/web_source_identity_regression_v1.jsonl",
+  "dataset_sha256": "876e4874958116dbd89cceeba4f7ce6fad340b1951b01d0ee3155fd990a090f9",
+  "evaluator_sha256": "1e49ec8ede8dfe2804604f404c42abca02dd8f306c609907f729c4f894675860",
+  "failed": 0,
+  "failures": [],
+  "final_split_executed": false,
+  "network_requests": 0,
+  "passed": 12,
+  "split": "regression",
+  "status": "pass"
+}

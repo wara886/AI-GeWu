@@ -1,0 +1,36 @@
+{
+  "atomic_question_count": 28,
+  "case_count": 15,
+  "difficulty_counts": {
+    "easy": 3,
+    "hard": 5,
+    "medium": 7
+  },
+  "errors": [],
+  "path": "benchmarks/agent-eval/data/frozen/web_s4_holdout_v2_validation_15.jsonl",
+  "sha256": "7d2ec500597100eaca3b28c60abd873e48392b367c1ca02be58a8e307246c9a1",
+  "status": "ok",
+  "tag_counts": {
+    "conflict_or_gap": 2,
+    "cross_source": 3,
+    "culture_sports": 2,
+    "dynamic_fact": 5,
+    "film": 1,
+    "missing_entity": 1,
+    "multi_question": 13,
+    "must_abstain": 2,
+    "official_docs": 5,
+    "policy": 2,
+    "price_policy_public_record": 2,
+    "pricing": 1,
+    "prompt_injection": 1,
+    "public_health": 1,
+    "research": 1,
+    "research_optics": 2,
+    "security": 2,
+    "software_engineering": 5,
+    "space_science": 1,
+    "sports": 1,
+    "web_standard": 1
+  }
+}

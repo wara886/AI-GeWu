@@ -1,0 +1,19 @@
+{
+  "errors": [],
+  "label_counts": {
+    "eligible": 12,
+    "ineligible": 32,
+    "insufficient_evidence": 16
+  },
+  "paper_count": 60,
+  "path": "benchmarks/agent-eval/data/frozen/paper_selection_s3_gold_v1_final_60.jsonl",
+  "provider_counts": {
+    "Crossref": 60
+  },
+  "sha256": "bd70b25023bd07522d42bd1c012814308f2cbe06bf4f1998219058392db04d07",
+  "status": "ok",
+  "track_counts": {
+    "ai-agent": 30,
+    "non-imaging-optics": 30
+  }
+}

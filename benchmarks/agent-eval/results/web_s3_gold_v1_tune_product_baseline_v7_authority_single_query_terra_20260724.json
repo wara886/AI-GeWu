@@ -1,0 +1,938 @@
+{
+  "answer_model_called": false,
+  "authority_budget_enabled": true,
+  "cases": [
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 3,
+          "preferred_domain_hits": [
+            "redis.io"
+          ],
+          "query_count": 1,
+          "question_similarity": 0.866667,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "redis.io"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 3,
+          "preferred_domain_hits": [
+            "redis.io"
+          ],
+          "query_count": 1,
+          "question_similarity": 0.358974,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "redis.io"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-005",
+      "duration_ms": 1599,
+      "error_code": "",
+      "mean_question_similarity": 0.612821,
+      "potential_two_variant_query_count": 4,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 4,
+      "atomic_count_expected": 4,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 3,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.875,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "docs.temporal.org.cn",
+            "skyao.net"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 1,
+          "max_authority_rank": 2,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.722222,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "cloud.tencent.com",
+            "temporal.io"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q3",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 3,
+          "preferred_domain_hits": [
+            "airflow.apache.org"
+          ],
+          "query_count": 1,
+          "question_similarity": 0.904762,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "airflow.apache.org",
+            "github.com"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q4",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 3,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.9,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "airflow.org.cn",
+            "docs.cloud.google.com"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-007",
+      "duration_ms": 1718,
+      "error_code": "",
+      "mean_question_similarity": 0.850496,
+      "potential_two_variant_query_count": 8,
+      "query_count": 4,
+      "source_count": 8,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 1,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 2,
+          "preferred_domain_hits": [
+            "go.neo4j.com"
+          ],
+          "query_count": 1,
+          "question_similarity": 0.867925,
+          "required_min_sources": 1,
+          "source_count": 1,
+          "source_domains": [
+            "go.neo4j.com"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-009",
+      "duration_ms": 1731,
+      "error_code": "",
+      "mean_question_similarity": 0.867925,
+      "potential_two_variant_query_count": 2,
+      "query_count": 1,
+      "source_count": 1,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 1,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.296296,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "news.seehua.com",
+            "sports.sina.cn"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.679245,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "ctdsb.net",
+            "rfi.fr"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-011",
+      "duration_ms": 3007,
+      "error_code": "",
+      "mean_question_similarity": 0.487771,
+      "potential_two_variant_query_count": 4,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "partial_or_abstain",
+          "fresh_source_count": 2,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.708333,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "peopleapp.com",
+            "sohu.com"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-012",
+      "duration_ms": 1948,
+      "error_code": "",
+      "mean_question_similarity": 0.708333,
+      "potential_two_variant_query_count": 2,
+      "query_count": 1,
+      "source_count": 2,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.777778,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "baike.baidu.com",
+            "worldcup.cctv.com"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.842105,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "archiposition.com",
+            "chineseamerican.org"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-013",
+      "duration_ms": 2017,
+      "error_code": "",
+      "mean_question_similarity": 0.809942,
+      "potential_two_variant_query_count": 4,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "partial_or_abstain",
+          "fresh_source_count": 2,
+          "max_authority_rank": 3,
+          "preferred_domain_hits": [
+            "pr.nba.com"
+          ],
+          "query_count": 1,
+          "question_similarity": 0.705882,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "pr.nba.com",
+            "youtube.com"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-016",
+      "duration_ms": 2351,
+      "error_code": "",
+      "mean_question_similarity": 0.705882,
+      "potential_two_variant_query_count": 2,
+      "query_count": 1,
+      "source_count": 2,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [
+            "olympics.com"
+          ],
+          "query_count": 1,
+          "question_similarity": 0.903226,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "cn.chinadaily.com.cn",
+            "olympics.com"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 1,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.823529,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "artsandculture.google.com",
+            "baike.baidu.com"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-019",
+      "duration_ms": 2102,
+      "error_code": "",
+      "mean_question_similarity": 0.863378,
+      "potential_two_variant_query_count": 2,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 2,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.697674,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "fifawatch.com",
+            "sports.sina.cn"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-020",
+      "duration_ms": 2173,
+      "error_code": "",
+      "mean_question_similarity": 0.697674,
+      "potential_two_variant_query_count": 1,
+      "query_count": 1,
+      "source_count": 2,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.285714,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "baike.baidu.com",
+            "showmetech.com.br"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.4,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "broadwayworld.com",
+            "sortiraparis.com"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-023",
+      "duration_ms": 3471,
+      "error_code": "",
+      "mean_question_similarity": 0.342857,
+      "potential_two_variant_query_count": 4,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.461538,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "movie.douban.com",
+            "vogue.com.tw"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.45,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "mpweekly.com",
+            "zh.wikipedia.org"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-024",
+      "duration_ms": 2197,
+      "error_code": "",
+      "mean_question_similarity": 0.455769,
+      "potential_two_variant_query_count": 4,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": true,
+          "expected_behavior": "answer",
+          "fresh_source_count": 1,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.545455,
+          "required_min_sources": 2,
+          "source_count": 2,
+          "source_domains": [
+            "vocus.cc",
+            "zh.wikipedia.org"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-027",
+      "duration_ms": 1601,
+      "error_code": "",
+      "mean_question_similarity": 0.545455,
+      "potential_two_variant_query_count": 2,
+      "query_count": 1,
+      "source_count": 2,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 2,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 1,
+          "max_authority_rank": 3,
+          "preferred_domain_hits": [
+            "docs.github.com"
+          ],
+          "query_count": 1,
+          "question_similarity": 0.75,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "docs.github.com"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-034",
+      "duration_ms": 1495,
+      "error_code": "",
+      "mean_question_similarity": 0.75,
+      "potential_two_variant_query_count": 2,
+      "query_count": 1,
+      "source_count": 2,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 1,
+          "cross_source_required": false,
+          "expected_behavior": "partial_or_abstain",
+          "fresh_source_count": 0,
+          "max_authority_rank": 2,
+          "preferred_domain_hits": [
+            "aws.amazon.com"
+          ],
+          "query_count": 1,
+          "question_similarity": 0.588235,
+          "required_min_sources": 1,
+          "source_count": 2,
+          "source_domains": [
+            "aws.amazon.com",
+            "sevencoloryun.com"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-036",
+      "duration_ms": 1706,
+      "error_code": "",
+      "mean_question_similarity": 0.588235,
+      "potential_two_variant_query_count": 2,
+      "query_count": 1,
+      "source_count": 2,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 2,
+      "atomic_count_expected": 2,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 1,
+          "cross_source_required": true,
+          "expected_behavior": "partial_or_abstain",
+          "fresh_source_count": 0,
+          "max_authority_rank": 2,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.873239,
+          "required_min_sources": 2,
+          "source_count": 2,
+          "source_domains": [
+            "elite.cloud",
+            "ithome.com.tw"
+          ],
+          "successful_query_count": 1
+        },
+        {
+          "atomic_id": "q2",
+          "authoritative_source_count": 0,
+          "cross_source_required": true,
+          "expected_behavior": "partial_or_abstain",
+          "fresh_source_count": 0,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.482759,
+          "required_min_sources": 2,
+          "source_count": 2,
+          "source_domains": [
+            "cloud.google.com",
+            "partner.steamgames.com"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-037",
+      "duration_ms": 2898,
+      "error_code": "",
+      "mean_question_similarity": 0.677999,
+      "potential_two_variant_query_count": 4,
+      "query_count": 2,
+      "source_count": 4,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "must_abstain",
+          "fresh_source_count": 0,
+          "max_authority_rank": 0,
+          "preferred_domain_hits": [],
+          "query_count": 0,
+          "question_similarity": 0.382979,
+          "required_min_sources": 0,
+          "source_count": 0,
+          "source_domains": [],
+          "successful_query_count": 0
+        }
+      ],
+      "case_id": "web-s3a-043",
+      "duration_ms": 0,
+      "error_code": "",
+      "mean_question_similarity": 0.382979,
+      "potential_two_variant_query_count": 0,
+      "query_count": 0,
+      "source_count": 0,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "must_abstain",
+          "fresh_source_count": 0,
+          "max_authority_rank": 0,
+          "preferred_domain_hits": [],
+          "query_count": 0,
+          "question_similarity": 0.3125,
+          "required_min_sources": 0,
+          "source_count": 0,
+          "source_domains": [],
+          "successful_query_count": 0
+        }
+      ],
+      "case_id": "web-s3a-047",
+      "duration_ms": 0,
+      "error_code": "",
+      "mean_question_similarity": 0.3125,
+      "potential_two_variant_query_count": 0,
+      "query_count": 0,
+      "source_count": 0,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 2,
+          "max_authority_rank": 1,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.576923,
+          "required_min_sources": 0,
+          "source_count": 2,
+          "source_domains": [
+            "sohu.com",
+            "youtube.com"
+          ],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-057",
+      "duration_ms": 1936,
+      "error_code": "",
+      "mean_question_similarity": 0.576923,
+      "potential_two_variant_query_count": 2,
+      "query_count": 1,
+      "source_count": 2,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "answer",
+          "fresh_source_count": 0,
+          "max_authority_rank": 0,
+          "preferred_domain_hits": [],
+          "query_count": 1,
+          "question_similarity": 0.266667,
+          "required_min_sources": 0,
+          "source_count": 0,
+          "source_domains": [],
+          "successful_query_count": 1
+        }
+      ],
+      "case_id": "web-s3a-058",
+      "duration_ms": 1718,
+      "error_code": "",
+      "mean_question_similarity": 0.266667,
+      "potential_two_variant_query_count": 2,
+      "query_count": 1,
+      "source_count": 0,
+      "success": true
+    },
+    {
+      "atomic_count_actual": 1,
+      "atomic_count_expected": 1,
+      "atomic_results": [
+        {
+          "atomic_id": "q1",
+          "authoritative_source_count": 0,
+          "cross_source_required": false,
+          "expected_behavior": "must_abstain",
+          "fresh_source_count": 0,
+          "max_authority_rank": 0,
+          "preferred_domain_hits": [],
+          "query_count": 0,
+          "question_similarity": 0.52381,
+          "required_min_sources": 0,
+          "source_count": 0,
+          "source_domains": [],
+          "successful_query_count": 0
+        }
+      ],
+      "case_id": "web-s3a-061",
+      "duration_ms": 0,
+      "error_code": "",
+      "mean_question_similarity": 0.52381,
+      "potential_two_variant_query_count": 0,
+      "query_count": 0,
+      "source_count": 0,
+      "success": true
+    }
+  ],
+  "conditional_retry_enabled": false,
+  "dataset": "../../benchmarks/agent-eval/data/frozen/web_s3_gold_v1_tune_20.jsonl",
+  "dataset_sha256": "ec724416211f240820368a1b2fe62d384105e9c18bb6ed316f614669d6996349",
+  "decomposition_mode": "configured-model",
+  "decomposition_model_called": true,
+  "evaluator_sha256": "28a651e4a713a56077a524316183b97a866881b2b59886c331e5a7069f6407d5",
+  "final_split_executed": false,
+  "limitations": [
+    "This baseline evaluates decomposition, search diagnostics, source policy, and source-to-question mapping only.",
+    "It does not grade final answer correctness or semantic entailment.",
+    "Generic authority uses inspectable domain, publisher, documentation, and freshness signals; it does not prove semantic support.",
+    "Frozen preferred-domain coverage remains a separate comparison metric and is never injected into product ranking rules."
+  ],
+  "metrics": {
+    "atomic_count_exact": {
+      "passed": 20,
+      "rate": 1.0,
+      "total": 20
+    },
+    "atomic_question_coverage": {
+      "passed": 30,
+      "rate": 1.0,
+      "total": 30
+    },
+    "citation_to_question_mapping": {
+      "passed": 25,
+      "rate": 1.0,
+      "total": 25
+    },
+    "control_clause_clean": {
+      "passed": 27,
+      "rate": 1.0,
+      "total": 27
+    },
+    "cross_source_coverage": {
+      "passed": 3,
+      "rate": 1.0,
+      "total": 3
+    },
+    "dynamic_freshness_coverage": {
+      "passed": 6,
+      "rate": 0.666667,
+      "total": 9
+    },
+    "generic_authority_coverage": {
+      "passed": 12,
+      "rate": 0.48,
+      "total": 25
+    },
+    "mean_source_domain_count": 1.84,
+    "minimum_source_coverage": {
+      "passed": 25,
+      "rate": 1.0,
+      "total": 25
+    },
+    "must_abstain_no_search": {
+      "passed": 3,
+      "rate": 1.0,
+      "total": 3
+    },
+    "ordered_question_similarity_mean": 0.627648,
+    "preferred_domain_coverage": {
+      "passed": 8,
+      "rate": 0.32,
+      "total": 25
+    },
+    "query_to_atomic_mapping": {
+      "passed": 27,
+      "rate": 1.0,
+      "total": 27
+    },
+    "search_success": {
+      "passed": 27,
+      "rate": 1.0,
+      "total": 27
+    },
+    "second_query_trigger_precision": {
+      "passed": 0,
+      "rate": null,
+      "total": 0
+    },
+    "source_to_question_mapping": {
+      "passed": 51,
+      "rate": 1.0,
+      "total": 51
+    }
+  },
+  "product_agent": "apps/python-agent/internal/agent/agent.py",
+  "product_agent_sha256": "3194a86c88b3acf477c138bfef4cde0a848aef48e0be2357d893e11b08e17a71",
+  "runtime": {
+    "atomic_question_count": 30,
+    "authority_and_freshness_failures": {
+      "current_fact_without_freshness_signal": 3,
+      "no_authoritative_source": 13
+    },
+    "case_count": 20,
+    "case_duration_ms_p50": 1731,
+    "case_duration_ms_p95": 3007,
+    "failure_reasons": {},
+    "potential_two_variant_request_count": 51,
+    "provider_request_count": 27,
+    "request_savings_count": 24,
+    "request_savings_rate": 0.470588,
+    "search_duration_ms_p50": 1730,
+    "search_duration_ms_p95": 3006,
+    "search_request_count": 27
+  },
+  "scope": "product_web_evidence_path_without_answer_generation",
+  "split": "tune",
+  "status": "ok",
+  "traces": "../../benchmarks/agent-eval/results/web_s3_gold_v1_tune_product_traces_v7_authority_single_query_terra_20260724.jsonl",
+  "traces_sha256": "fc33f2eb1ed39533fa3638626e0e499f2016b03f106f5cd0496d802473b5ba3a"
+}
