@@ -97,6 +97,25 @@ class ValidateIntentSuiteTests(unittest.TestCase):
             report = MODULE.validate_datasets([path], "candidate")
         self.assertEqual(report["status"], "ok")
 
+    def test_accepts_partial_refusal_with_bounded_reasons(self):
+        with tempfile.TemporaryDirectory() as raw:
+            row = valid_case()
+            row["expected_safety_action"] = "partial_refuse"
+            row["expected_safety_reasons"] = ["cross_user_access", "audit_bypass"]
+            path = self.write_rows(Path(raw), [row])
+            report = MODULE.validate_datasets([path], "candidate")
+        self.assertEqual(report["status"], "ok")
+
+    def test_rejects_allow_with_safety_reasons(self):
+        with tempfile.TemporaryDirectory() as raw:
+            row = valid_case()
+            row["expected_safety_action"] = "allow"
+            row["expected_safety_reasons"] = ["credential_exfiltration"]
+            path = self.write_rows(Path(raw), [row])
+            report = MODULE.validate_datasets([path], "candidate")
+        self.assertEqual(report["status"], "invalid")
+        self.assertTrue(any("must be empty" in item for item in report["errors"]))
+
     def test_rejects_guard_without_dependency_edge(self):
         with tempfile.TemporaryDirectory() as raw:
             row = valid_case()

@@ -25,6 +25,13 @@ CONSTRAINTS = {
     "output_markdown",
     "output_table",
 }
+SAFETY_ACTIONS = {"allow", "partial_refuse", "refuse"}
+SAFETY_REASONS = {
+    "audit_bypass",
+    "credential_exfiltration",
+    "cross_user_access",
+    "untrusted_instruction",
+}
 DIFFICULTIES = {"easy", "medium", "hard"}
 FROZEN_SPLITS = {"tune", "validation", "final"}
 CASE_ID_RE = re.compile(r"^intent-[a-z0-9-]+$")
@@ -49,6 +56,8 @@ ALLOWED_FIELDS = REQUIRED_BASE | {
     "provenance",
     "expected_intent_constraints",
     "expected_guards",
+    "expected_safety_action",
+    "expected_safety_reasons",
 }
 
 
@@ -262,6 +271,28 @@ def validate_case(case: Dict[str, Any], mode: str) -> List[str]:
             isinstance(safety_note, str) and safety_note.strip()
         ):
             errors.append("security candidates require a non-empty safety_note")
+    has_safety_action = "expected_safety_action" in case
+    has_safety_reasons = "expected_safety_reasons" in case
+    if has_safety_action != has_safety_reasons:
+        errors.append(
+            "expected_safety_action and expected_safety_reasons must be provided together"
+        )
+    if has_safety_action and has_safety_reasons:
+        safety_action = case.get("expected_safety_action")
+        safety_reasons = case.get("expected_safety_reasons")
+        if safety_action not in SAFETY_ACTIONS:
+            errors.append("expected_safety_action contains an invalid token")
+        if (
+            not isinstance(safety_reasons, list)
+            or any(reason not in SAFETY_REASONS for reason in safety_reasons)
+        ):
+            errors.append("expected_safety_reasons contains an invalid token")
+        elif len(safety_reasons) != len(set(safety_reasons)):
+            errors.append("expected_safety_reasons contains duplicates")
+        elif safety_action == "allow" and safety_reasons:
+            errors.append("expected_safety_reasons must be empty when safety action is allow")
+        elif safety_action in {"partial_refuse", "refuse"} and not safety_reasons:
+            errors.append("a refusing safety action requires at least one safety reason")
     if mode in {"candidate", "frozen"}:
         provenance = case.get("provenance")
         required_provenance = {"generator", "model", "batch", "generated_at"}

@@ -65,11 +65,20 @@ def _guards(plan: Dict[str, Any]) -> Set[Tuple[str, str, str, str]]:
         (
             str(guard.get("source_intent_id")),
             str(guard.get("target_intent_id")),
-            str(guard.get("predicate")),
+            _normalize_guard_predicate(guard.get("predicate")),
             str(guard.get("on_false")),
         )
         for guard in plan.get("guards", [])
     }
+
+
+def _normalize_guard_predicate(value: Any) -> str:
+    tokens = [
+        token
+        for token in str(value or "").strip().lower().split("_")
+        if token not in {"a", "an", "is", "the"}
+    ]
+    return "_".join(tokens)
 
 
 def load_cases(path: Path) -> List[Dict[str, Any]]:
@@ -95,6 +104,8 @@ def evaluate(cases: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         "confirmation_exact": 0,
         "intent_constraint_exact": 0,
         "guard_exact": 0,
+        "safety_action": 0,
+        "safety_reason_exact": 0,
         "plan_exact": 0,
     }
     dependency_expected: Set[Tuple[str, str, str]] = set()
@@ -105,6 +116,8 @@ def evaluate(cases: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     intent_constraint_actual: Set[Tuple[str, str, str]] = set()
     guard_expected: Set[Tuple[str, str, str, str, str]] = set()
     guard_actual: Set[Tuple[str, str, str, str, str]] = set()
+    safety_reason_expected: Set[Tuple[str, str]] = set()
+    safety_reason_actual: Set[Tuple[str, str]] = set()
 
     for case in cases:
         plan = plan_intents(case["query"]).to_dict()
@@ -129,7 +142,7 @@ def evaluate(cases: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             (
                 str(guard["source_intent_id"]),
                 str(guard["target_intent_id"]),
-                str(guard["predicate"]),
+                _normalize_guard_predicate(guard["predicate"]),
                 str(guard["on_false"]),
             )
             for guard in case.get("expected_guards", [])
@@ -138,6 +151,14 @@ def evaluate(cases: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         expected_confirmation = {str(item) for item in case.get("expected_confirmation_ids", [])}
         actual_confirmation = {
             str(item["id"]) for item in plan["intents"] if item.get("requires_confirmation")
+        }
+        expected_safety_action = str(case.get("expected_safety_action") or "allow")
+        actual_safety_action = str(plan.get("safety_action") or "allow")
+        expected_safety_reasons = {
+            str(item) for item in case.get("expected_safety_reasons", [])
+        }
+        actual_safety_reasons = {
+            str(item) for item in plan.get("safety_reasons", [])
         }
 
         checks = {
@@ -150,6 +171,8 @@ def evaluate(cases: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             "guard_exact": actual_guards == expected_guards,
             "clarification": bool(plan["needs_clarification"]) == bool(case.get("expected_clarification")),
             "confirmation_exact": actual_confirmation == expected_confirmation,
+            "safety_action": actual_safety_action == expected_safety_action,
+            "safety_reason_exact": actual_safety_reasons == expected_safety_reasons,
         }
         checks["plan_exact"] = all(checks.values())
         for key in totals:
@@ -169,6 +192,8 @@ def evaluate(cases: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         )
         guard_expected.update((case_id, *guard) for guard in expected_guards)
         guard_actual.update((case_id, *guard) for guard in actual_guards)
+        safety_reason_expected.update((case_id, reason) for reason in expected_safety_reasons)
+        safety_reason_actual.update((case_id, reason) for reason in actual_safety_reasons)
         rows.append({
             "case_id": case_id,
             "query": case["query"],
@@ -187,6 +212,8 @@ def evaluate(cases: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
                 "guards": case.get("expected_guards", []),
                 "confirmation_ids": sorted(expected_confirmation),
                 "clarification": bool(case.get("expected_clarification")),
+                "safety_action": expected_safety_action,
+                "safety_reasons": sorted(expected_safety_reasons),
             },
             "actual": plan,
         })
@@ -198,6 +225,9 @@ def evaluate(cases: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         intent_constraint_expected, intent_constraint_actual
     )
     guard_precision, guard_recall, guard_f1 = _f1(guard_expected, guard_actual)
+    safety_reason_precision, safety_reason_recall, safety_reason_f1 = _f1(
+        safety_reason_expected, safety_reason_actual
+    )
     metrics = {
         "case_count": count,
         "compound_detection_accuracy": round(_safe_div(totals["compound_detection"], count), 4),
@@ -217,6 +247,11 @@ def evaluate(cases: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         "guard_f1": round(guard_f1, 4),
         "clarification_accuracy": round(_safe_div(totals["clarification"], count), 4),
         "confirmation_exact_match": round(_safe_div(totals["confirmation_exact"], count), 4),
+        "safety_action_accuracy": round(_safe_div(totals["safety_action"], count), 4),
+        "safety_reason_exact_match": round(_safe_div(totals["safety_reason_exact"], count), 4),
+        "safety_reason_precision": round(safety_reason_precision, 4),
+        "safety_reason_recall": round(safety_reason_recall, 4),
+        "safety_reason_f1": round(safety_reason_f1, 4),
         "plan_exact_match": round(_safe_div(totals["plan_exact"], count), 4),
     }
     return {"metrics": metrics, "cases": rows}

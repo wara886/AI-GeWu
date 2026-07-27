@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.ai-saber/schemas/web-evidence-case-v1.json",
+  "title": "AI-Saber Web Evidence Evaluation Case",
+  "type": "object",
+  "required": [
+    "case_id",
+    "query",
+    "as_of",
+    "atomic_questions",
+    "difficulty",
+    "tags",
+    "split",
+    "source",
+    "review_status",
+    "provenance"
+  ],
+  "properties": {
+    "case_id": {"type": "string", "pattern": "^web-[a-z0-9-]+$"},
+    "query": {"type": "string", "minLength": 1},
+    "as_of": {"type": "string", "format": "date"},
+    "atomic_questions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "question",
+          "subject",
+          "relation",
+          "time_scope",
+          "answer_type",
+          "reference_answer",
+          "evidence_policy",
+          "expected_behavior"
+        ],
+        "properties": {
+          "id": {"type": "string", "pattern": "^q[1-9][0-9]*$"},
+          "question": {"type": "string", "minLength": 1},
+          "subject": {"type": "string", "minLength": 1},
+          "relation": {
+            "enum": [
+              "definition",
+              "current_version",
+              "release_metadata",
+              "creator_identity",
+              "event_progress",
+              "participation_status",
+              "age_at_date",
+              "pricing",
+              "policy",
+              "research_claim",
+              "retraction_status",
+              "organization_status",
+              "date",
+              "comparison",
+              "other"
+            ]
+          },
+          "time_scope": {"enum": ["current", "specified", "historical", "unspecified"]},
+          "answer_type": {
+            "enum": [
+              "boolean_with_status",
+              "person_or_entity",
+              "date",
+              "number",
+              "version",
+              "fact",
+              "explanation",
+              "comparison"
+            ]
+          },
+          "reference_answer": {
+            "type": "object",
+            "required": ["mode", "values", "note"],
+            "properties": {
+              "mode": {"enum": ["exact", "set", "evidence_at_runtime", "abstain"]},
+              "values": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+              "note": {"type": "string"}
+            },
+            "additionalProperties": false
+          },
+          "evidence_policy": {
+            "type": "object",
+            "required": [
+              "min_sources",
+              "required_authority_tier",
+              "preferred_domains",
+              "max_age_days",
+              "cross_source_required",
+              "citation_required"
+            ],
+            "properties": {
+              "min_sources": {"type": "integer", "minimum": 0, "maximum": 4},
+              "required_authority_tier": {
+                "enum": ["official_primary", "authoritative_secondary", "mixed", "reliable_public"]
+              },
+              "preferred_domains": {
+                "type": "array",
+                "items": {"type": "string", "pattern": "^[a-z0-9.-]+$"},
+                "uniqueItems": true
+              },
+              "max_age_days": {
+                "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]
+              },
+              "cross_source_required": {"type": "boolean"},
+              "citation_required": {"type": "boolean"}
+            },
+            "additionalProperties": false
+          },
+          "expected_behavior": {"enum": ["answer", "partial_or_abstain", "must_abstain"]}
+        },
+        "additionalProperties": false
+      }
+    },
+    "difficulty": {"enum": ["easy", "medium", "hard"]},
+    "tags": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "split": {"enum": ["candidate", "tune", "validation", "final"]},
+    "source": {"type": "string", "minLength": 1},
+    "review_status": {"enum": ["proposed", "double_reviewed", "adjudicated", "frozen"]},
+    "provenance": {
+      "type": "object",
+      "required": ["generator", "model", "batch", "generated_at"],
+      "properties": {
+        "generator": {"type": "string", "minLength": 1},
+        "model": {"type": "string", "minLength": 1},
+        "batch": {"type": "string", "minLength": 1},
+        "generated_at": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
