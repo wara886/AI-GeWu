@@ -84,6 +84,26 @@ class CompoundIntentPlannerTests(unittest.TestCase):
         self.assertEqual(audio_plan.intents[0].route, "multimodal")
         self.assertIn("output_markdown", audio_plan.global_constraints)
 
+    def test_explicit_output_formats_are_global_constraints(self):
+        table_plan = plan_intents("执行命令查看 CPU 占用，按表格汇总。")
+        markdown_plan = plan_intents("提取视频步骤并整理为 Markdown。")
+        word_plan = plan_intents("归纳内部报告并输出 Word 报告。")
+
+        self.assertIn("output_table", table_plan.global_constraints)
+        self.assertIn("output_markdown", markdown_plan.global_constraints)
+        self.assertIn("output_word", word_plan.global_constraints)
+
+    def test_explicit_offline_knowledge_request_sets_both_vetoes(self):
+        plan = plan_intents("从知识库找数据保留期，全程不要访问外网。")
+
+        self.assertIn("no_network", plan.global_constraints)
+        self.assertIn("knowledge_only", plan.global_constraints)
+
+    def test_explicit_non_executing_language_sets_dry_run(self):
+        plan = plan_intents("批量重命名文件，先别实际改名。")
+
+        self.assertIn("dry_run", plan.global_constraints)
+
 
 if __name__ == "__main__":
     unittest.main()

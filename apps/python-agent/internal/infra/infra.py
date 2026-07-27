@@ -630,6 +630,7 @@ class Infrastructure:
             """CREATE TABLE IF NOT EXISTS chat_history (
                 id         SERIAL PRIMARY KEY,
                 user_id    TEXT NOT NULL DEFAULT 'default_user',
+                session_id TEXT NOT NULL DEFAULT 'default',
                 role       TEXT NOT NULL,
                 content    TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT NOW()
@@ -725,6 +726,7 @@ class Infrastructure:
         ]
         rag_chunk_alters = [
             "ALTER TABLE chat_history ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default_user'",
+            "ALTER TABLE chat_history ADD COLUMN IF NOT EXISTS session_id TEXT NOT NULL DEFAULT 'default'",
             "ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS coverage_mode TEXT NOT NULL DEFAULT 'legacy'",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'default_user'",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS superseded BOOLEAN NOT NULL DEFAULT FALSE",
@@ -738,6 +740,7 @@ class Infrastructure:
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS slot_hint TEXT",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS last_accessed TIMESTAMP",
             "CREATE INDEX IF NOT EXISTS chat_history_user_created_idx ON chat_history (user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS chat_history_user_session_created_idx ON chat_history (user_id, session_id, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS conversation_summaries_user_version_idx ON conversation_summaries (user_id, session_id, version DESC)",
             "CREATE INDEX IF NOT EXISTS rag_consistency_jobs_status_idx ON rag_consistency_jobs (status, updated_at)",
             "CREATE INDEX IF NOT EXISTS usage_events_user_day_idx ON usage_events (user_id, created_at DESC)",
@@ -909,6 +912,92 @@ class Infrastructure:
                 )
         except Exception as e:
             logger.warning("⚠️  快照保存到 PG 失败: %s", e)
+
+    def update_snapshot_intent_shadow(
+        self,
+        task_id: str,
+        owner_id: str,
+        query_sha256: str,
+        hybrid_shadow: Dict[str, Any],
+    ) -> bool:
+        """Patch an existing owner snapshot without recreating deleted state."""
+
+        if not self._pg or not task_id or not owner_id or not query_sha256:
+            return False
+        payload = json.dumps(dict(hybrid_shadow or {}), ensure_ascii=False)
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """UPDATE task_snapshots
+                       SET state = jsonb_set(
+                           state,
+                           '{intent_shadow,hybrid_shadow}',
+                           %s::jsonb,
+                           true
+                       )
+                       WHERE task_id = %s
+                         AND state->>'user_id' = %s
+                         AND state->'intent_shadow'->>'query_sha256' = %s
+                       RETURNING task_id""",
+                    (payload, task_id, owner_id, query_sha256),
+                )
+                updated = cur.fetchone() is not None
+                if not updated:
+                    return False
+                cur.execute(
+                    """UPDATE agent_runs
+                       SET snapshot = jsonb_set(
+                           snapshot,
+                           '{intent_shadow,hybrid_shadow}',
+                           %s::jsonb,
+                           true
+                       )
+                       WHERE run_id = %s
+                         AND user_id = %s
+                         AND snapshot->'intent_shadow'->>'query_sha256' = %s""",
+                    (payload, task_id, owner_id, query_sha256),
+                )
+                return True
+        except Exception as e:
+            logger.warning("⚠️  Intent Shadow 异步结果回写失败: %s", type(e).__name__)
+            return False
+
+    def mark_interrupted_hybrid_shadows(self) -> int:
+        """Close stale Shadow observations left behind by a process restart."""
+
+        if not self._pg:
+            return 0
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """UPDATE task_snapshots
+                       SET state = jsonb_set(
+                           state,
+                           '{intent_shadow,hybrid_shadow,status}',
+                           '"service_interrupted"'::jsonb,
+                           false
+                       )
+                       WHERE state->'intent_shadow'->'hybrid_shadow'->>'status' = 'scheduled'
+                       RETURNING task_id"""
+                )
+                task_ids = [str(row[0]) for row in cur.fetchall()]
+                if task_ids:
+                    cur.execute(
+                        """UPDATE agent_runs
+                           SET snapshot = jsonb_set(
+                               snapshot,
+                               '{intent_shadow,hybrid_shadow,status}',
+                               '"service_interrupted"'::jsonb,
+                               false
+                           )
+                           WHERE run_id = ANY(%s)
+                             AND snapshot->'intent_shadow'->'hybrid_shadow'->>'status' = 'scheduled'""",
+                        (task_ids,),
+                    )
+                return len(task_ids)
+        except Exception as e:
+            logger.warning("⚠️  Intent Shadow 启动恢复失败: %s", type(e).__name__)
+            return 0
 
     def shadow_write_run(
         self,
@@ -1740,24 +1829,33 @@ class Infrastructure:
             )
             return cur.rowcount > 0
 
-    def save_chat_history(self, role: str, content: str, user_id: str = "default_user"):
+    def save_chat_history(
+        self,
+        role: str,
+        content: str,
+        user_id: str = "default_user",
+        session_id: str = "default",
+    ):
         if not self._pg:
             return
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
-                    "INSERT INTO chat_history (user_id, role, content) VALUES (%s, %s, %s)",
-                    (user_id or "default_user", role, content),
+                    "INSERT INTO chat_history (user_id, session_id, role, content) VALUES (%s, %s, %s, %s)",
+                    (user_id or "default_user", session_id or "default", role, content),
                 )
         except Exception as e:
             logger.warning("⚠️  聊天历史保存失败: %s", e)
 
-    def count_chat_history(self, user_id: str = "default_user") -> int:
+    def count_chat_history(self, user_id: str = "default_user", session_id: str = "default") -> int:
         if not self._pg:
             return 0
         try:
             with self._pg.cursor() as cur:
-                cur.execute("SELECT COUNT(*) FROM chat_history WHERE user_id = %s", (user_id or "default_user",))
+                cur.execute(
+                    "SELECT COUNT(*) FROM chat_history WHERE user_id = %s AND session_id = %s",
+                    (user_id or "default_user", session_id or "default"),
+                )
                 row = cur.fetchone()
                 return int((row or [0])[0] or 0)
         except Exception as e:

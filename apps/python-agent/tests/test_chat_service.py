@@ -36,6 +36,7 @@ def test_chat_service_preserves_command_options_and_records_usage():
     command = ChatCommand(
         message="contract-query",
         user_id="user-contract",
+        session_id="session-contract",
         use_rag=True,
         use_web=True,
         selected_tools=["get_time"],
@@ -52,6 +53,7 @@ def test_chat_service_preserves_command_options_and_records_usage():
     assert call_kind == "sync"
     assert message == "contract-query"
     assert options.user_id == "user-contract"
+    assert options.session_id == "session-contract"
     assert options.use_rag is True
     assert options.use_web is True
     assert options.selected_tools == ["get_time"]

@@ -110,6 +110,10 @@ class MultimodalService:
     def _process_image(self, **kwargs: Any) -> Dict[str, Any]:
         prompt = kwargs["prompt"] or "请描述图片中的关键内容；若包含文字、公式、图表或界面，请提取并解释。"
         base_answer = self.llm.analyze_image(kwargs["content"], kwargs["mime"], prompt)
+        route_reader = getattr(self.llm, "last_vision_route", None)
+        route_trace = route_reader() if callable(route_reader) else {}
+        if not isinstance(route_trace, dict):
+            route_trace = {}
         enhancement: Dict[str, Any] = {
             "web_requested": bool(kwargs.get("use_web")),
             "web_enhanced": False,
@@ -142,12 +146,25 @@ class MultimodalService:
                 "title": "识别附件任务",
                 "content": "已识别为图片理解任务，并按用户问题确定解析重点。",
             },
-            {
-                "type": "Action",
-                "title": "视觉模型解析",
-                "content": f"已解析 {kwargs['mime']} 图片中的可见文字、结构和场景信息。",
-            },
         ]
+        selected_model = str(route_trace.get("selected_model") or "").strip()
+        selected_provider = str(route_trace.get("selected_provider") or "").strip()
+        if route_trace.get("fallback_used"):
+            steps.append({
+                "type": "Action",
+                "title": "切换备用视觉通道",
+                "content": f"主视觉通道不可用，已自动切换至 {selected_model or selected_provider or '备用 Provider'}。",
+            })
+        provider_label = selected_model or selected_provider
+        steps.append({
+            "type": "Action",
+            "title": "视觉模型解析",
+            "content": (
+                f"已由 {provider_label} 解析 {kwargs['mime']} 图片中的可见文字、结构和场景信息。"
+                if provider_label
+                else f"已解析 {kwargs['mime']} 图片中的可见文字、结构和场景信息。"
+            ),
+        })
         if kwargs.get("use_web"):
             source_count = len(enhancement.get("search_results") or [])
             web_query = str(enhancement.get("web_query") or "").strip()
@@ -195,6 +212,7 @@ class MultimodalService:
             "web_query": str(enhancement.get("web_query") or ""),
             "search_results": list(enhancement.get("search_results") or []),
             "tool_call": enhancement.get("tool_call"),
+            "provider_route": route_trace,
             "steps": steps,
         }
 

@@ -7,6 +7,7 @@
     "selected_tools": null,
     "explicit": false,
     "user_id": "default_user",
+    "session_id": "default",
     "intent_override": "",
     "intent_override_note": "",
     "multimodal_context": []

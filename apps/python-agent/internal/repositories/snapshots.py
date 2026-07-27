@@ -21,6 +21,18 @@ class SnapshotRepository(Protocol):
     def get(self, task_id: str, owner_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         ...
 
+    def update_intent_shadow(
+        self,
+        task_id: str,
+        owner_id: str,
+        query_sha256: str,
+        hybrid_shadow: Dict[str, Any],
+    ) -> bool:
+        ...
+
+    def mark_interrupted_hybrid_shadows(self) -> int:
+        ...
+
 
 def _snapshot_owner(snapshot: Dict[str, Any]) -> str:
     state = snapshot.get("state") if isinstance(snapshot.get("state"), dict) else {}
@@ -52,6 +64,24 @@ class InfrastructureSnapshotRepository:
         if not row or (owner_id and _snapshot_owner(row) != str(owner_id)):
             return None
         return row
+
+    def update_intent_shadow(
+        self,
+        task_id: str,
+        owner_id: str,
+        query_sha256: str,
+        hybrid_shadow: Dict[str, Any],
+    ) -> bool:
+        updater = getattr(self.infrastructure, "update_snapshot_intent_shadow", None)
+        if not callable(updater):
+            return False
+        return bool(updater(task_id, owner_id, query_sha256, hybrid_shadow))
+
+    def mark_interrupted_hybrid_shadows(self) -> int:
+        updater = getattr(self.infrastructure, "mark_interrupted_hybrid_shadows", None)
+        if not callable(updater):
+            return 0
+        return max(0, int(updater() or 0))
 
 
 def snapshot_state_json(state: Dict[str, Any]) -> str:

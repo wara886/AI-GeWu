@@ -25,6 +25,7 @@ class ChatCommand:
 
     message: str
     user_id: str = "default_user"
+    session_id: str = "default"
     use_rag: bool = False
     use_web: bool = False
     selected_tools: Optional[List[str]] = None
@@ -41,6 +42,7 @@ class ChatCommand:
             selected_tools=self.selected_tools,
             explicit=self.explicit,
             user_id=self.user_id,
+            session_id=self.session_id,
             intent_override=self.intent_override,
             intent_override_note=self.intent_override_note,
             multimodal_context=list(self.multimodal_context),

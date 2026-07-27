@@ -3142,7 +3142,8 @@ async function resumeSnapshot(taskId) {
       use_web: webOn,
       selected_tools: selectedTools,
       explicit: true,
-      user_id: currentUserId
+      user_id: currentUserId,
+      session_id: currentId || 'default'
     };
     const data = await fetch(apiUrl(`/api/snapshots/${encodeURIComponent(taskId)}/resume`), {
       method: 'POST',
@@ -5233,6 +5234,7 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
       selected_tools: activeTools,
       explicit: Boolean(overrides.explicit),
       user_id: currentUserId,
+      session_id: currentId || 'default',
       intent_override: overrides.intent_override || '',
       intent_override_note: overrides.intent_override_note || '',
       multimodal_context: currentMultimodalContexts()
@@ -5299,6 +5301,7 @@ async function sendMultimodalAttachment(file, prompt = '') {
     body.append('prompt', requestText);
     body.append('language', 'auto');
     body.append('use_web', webRequested ? 'true' : 'false');
+    body.append('session_id', currentId || 'default');
     const response = await fetch(apiUrl('/api/multimodal/analyze'), {
       method: 'POST',
       headers: authHeaders(),

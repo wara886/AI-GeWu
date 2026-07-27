@@ -61,6 +61,8 @@ def classify_intent(
         or _is_direct_code_request(compact)
     ):
         return IntentResult(intent="deterministic", confidence=1.0)
+    if _is_direct_explanation_request(compact):
+        return IntentResult(intent="chat", confidence=0.92, reason="direct_explanation")
 
     candidates: List[IntentCandidate] = []
     signals = set()
@@ -77,6 +79,12 @@ def classify_intent(
     if _has_meta_conflict_signal(compact):
         signals.add("meta_conflict")
 
+    if "learning" in signals and not _is_underspecified_learning_request(compact):
+        return IntentResult(
+            intent="learning_plan" if _requests_learning_plan(compact) else "chat",
+            confidence=0.88,
+            reason="learning_explicit",
+        )
     if "learning" in signals:
         candidates.extend([
             IntentCandidate("直接回答", "chat", "用通用模型简洁解释，不查知识库。"),
@@ -126,11 +134,28 @@ def _unique_candidates(candidates: List[IntentCandidate]) -> List[IntentCandidat
 
 
 def _is_short_ambiguous(compact: str) -> bool:
-    return compact in {"继续", "处理一下", "帮我看看", "看看", "分析一下", "怎么搞", "怎么办", "搞一下"}
+    normalized = re.sub(r"[。！？!?，,；;：:]+$", "", compact)
+    return normalized in {"继续", "处理一下", "帮我看看", "看看", "分析一下", "怎么搞", "怎么办", "搞一下"}
 
 
 def _has_learning_signal(compact: str) -> bool:
     return any(marker in compact for marker in ("怎么学", "学习路线", "学习计划", "入门", "进阶", "路线图"))
+
+
+def _requests_learning_plan(compact: str) -> bool:
+    return any(marker in compact for marker in (
+        "怎么学", "如何学习", "如何系统学习", "学习路线", "学习计划", "学习路径", "路线图", "周计划",
+    ))
+
+
+def _is_underspecified_learning_request(compact: str) -> bool:
+    normalized = re.sub(r"[。！？!?，,；;：:]+$", "", compact)
+    for prefix in ("请", "请你", "麻烦", "麻烦你", "帮我", "给我"):
+        if normalized.startswith(prefix):
+            normalized = normalized[len(prefix):]
+            break
+    normalized = re.sub(r"^(?:制定|生成|给出|做)(?:一个|一份)?", "", normalized)
+    return normalized in {"怎么学", "学习计划", "学习路线", "学习路径", "路线图", "入门路线"}
 
 
 def _has_knowledge_signal(compact: str) -> bool:
@@ -167,6 +192,18 @@ def _is_direct_code_request(compact: str) -> bool:
     authoring_markers = ("实现", "编写", "写一个", "写出", "给出", "生成", "解释", "修复", "可运行")
     return any(marker in compact for marker in code_markers) and any(
         marker in compact for marker in authoring_markers
+    )
+
+
+def _is_direct_explanation_request(compact: str) -> bool:
+    explanation_markers = ("解释", "说明", "比较", "区别", "差异", "是什么", "如何工作")
+    side_effect_markers = (
+        "帮我执行", "请执行", "立即执行", "实际执行", "执行一下",
+        "帮我运行", "请运行", "立即运行", "实际运行", "运行一下",
+        "调用工具", "删除", "发送", "发布", "支付", "退款",
+    )
+    return any(marker in compact for marker in explanation_markers) and not any(
+        marker in compact for marker in side_effect_markers
     )
 
 

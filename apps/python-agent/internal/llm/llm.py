@@ -13,6 +13,7 @@ import requests
 
 from config.config import APIConfig
 from internal.llm.local_embedding import LocalBGEEmbedder
+from internal.llm.provider_router import ProviderRoutingError, VisionProviderRouter
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ class Client:
         self._provider_state_lock = threading.RLock()
         self._provider_blocked_until = 0.0
         self._provider_block_reason = ""
+        self._vision_router = VisionProviderRouter.from_config(cfg)
+        self._vision_route_local = threading.local()
         self._usage_totals = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -84,6 +87,7 @@ class Client:
         system_prompt: str = "",
         *,
         max_completion_tokens: int = 4096,
+        temperature: Optional[float] = None,
     ) -> str:
         """Request a strict JSON object and surface transport failures to callers."""
         if not self.cfg.is_real_llm():
@@ -96,6 +100,7 @@ class Client:
             response_format={"type": "json_object"},
             max_completion_tokens=max(512, int(max_completion_tokens or 4096)),
             disable_thinking=True,
+            temperature=temperature,
         )
 
     def stream_chat(self, messages: List[Message], system_prompt: str = "") -> Iterator[str]:
@@ -135,28 +140,39 @@ class Client:
         return self.chat(messages, system_prompt=system_prompt)
 
     def analyze_image(self, image: bytes, mime_type: str, prompt: str) -> str:
-        """Analyze a local image with MiMo's OpenAI-compatible content parts."""
-        provider = str(getattr(self.cfg, "llm_provider", "") or "").lower()
-        chat_model = str(self.cfg.llm_model or "")
-        model = str(os.environ.get("MIMO_VISION_MODEL") or "").strip()
-        if not model:
-            model = chat_model if chat_model in {"mimo-v2.5", "mimo-v2-omni"} else "mimo-v2.5"
-        if model not in {"mimo-v2.5", "mimo-v2-omni"}:
-            raise RuntimeError("MIMO_VISION_MODEL 仅支持 mimo-v2.5 或 mimo-v2-omni")
-        if not self.cfg.is_real_llm() or "mimo" not in provider:
-            raise RuntimeError("图片理解需要配置有效的 MIMO_API_KEY")
-        encoded = base64.b64encode(bytes(image)).decode("ascii")
-        content = [
-            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{encoded}"}},
-            {"type": "text", "text": str(prompt or "请准确描述并分析这张图片。")},
-        ]
-        return self._call_content_parts(
-            model=model,
-            content=content,
-            system_prompt="你是严谨的多模态助手。区分图片中可见事实与推断；无法辨认时明确说明。",
-            usage_text=str(prompt or "图片分析"),
-            max_completion_tokens=4096,
+        """Analyze an image through the configured capability-aware provider pool."""
+        self._vision_route_local.last = {}
+        try:
+            result = self._vision_router.analyze(image, mime_type, prompt)
+        except ProviderRoutingError as exc:
+            self._vision_route_local.last = {
+                "capability": "vision",
+                "selected_route": "",
+                "selected_provider": "",
+                "selected_model": "",
+                "fallback_used": False,
+                "fallback_attempted": len([
+                    item for item in exc.attempts
+                    if item.get("status") in {"failed", "circuit_open"}
+                ]) > 1,
+                "attempts": exc.attempts,
+            }
+            raise RuntimeError(str(exc)) from exc
+        self._vision_route_local.last = dict(result.trace)
+        self._record_api_usage(
+            result.usage,
+            [Message(role="user", content=str(prompt or "图片分析"))],
+            "视觉模型图片解析",
+            result.text,
         )
+        return result.text
+
+    def last_vision_route(self) -> Dict[str, Any]:
+        trace = getattr(self._vision_route_local, "last", None)
+        return dict(trace) if isinstance(trace, dict) else {}
+
+    def vision_provider_status(self) -> Dict[str, Any]:
+        return self._vision_router.status()
 
     def transcribe_audio(self, audio: bytes, mime_type: str, *, language: str = "auto") -> str:
         """Transcribe one local MP3/WAV with the dedicated MiMo ASR model."""
@@ -234,6 +250,7 @@ class Client:
         response_format: Optional[Dict[str, Any]] = None,
         max_completion_tokens: Optional[int] = None,
         disable_thinking: bool = False,
+        temperature: Optional[float] = None,
     ) -> str:
         self._raise_if_provider_blocked()
         msgs: List[Dict[str, str]] = []
@@ -244,7 +261,7 @@ class Client:
         payload = {
             "model": self.cfg.llm_model,
             "messages": msgs,
-            "temperature": self.cfg.temperature,
+            "temperature": self.cfg.temperature if temperature is None else max(0.0, min(2.0, float(temperature))),
         }
         self._apply_reasoning_effort(payload)
         if response_format:

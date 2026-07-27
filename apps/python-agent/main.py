@@ -69,6 +69,9 @@ def main():
 
         uvicorn.run(app, host="0.0.0.0", port=int(cfg.server_port))
     finally:
+        shutdown = getattr(locals().get("agent", None), "shutdown", None)
+        if callable(shutdown):
+            shutdown()
         runner = getattr(locals().get("agent", None), "paper_daily_runner", None)
         if runner is not None and hasattr(runner, "shutdown"):
             runner.shutdown()

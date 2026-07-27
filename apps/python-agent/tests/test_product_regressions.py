@@ -113,6 +113,34 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertEqual(post.call_args_list[0].kwargs["json"]["reasoning_effort"], "medium")
         self.assertEqual(post.call_args_list[1].kwargs["json"]["reasoning_effort"], "medium")
 
+    def test_json_chat_allows_deterministic_temperature_override(self):
+        from internal.llm.llm import Client, Message
+
+        cfg = SimpleNamespace(
+            is_real_llm=lambda: True,
+            llm_model="gpt-5.6-terra",
+            llm_provider="openai-compatible",
+            llm_reasoning_effort="medium",
+            temperature=0.7,
+            llm_api_key="configured",
+            llm_api_url="https://example.test/v1/chat/completions",
+            llm_timeout_s=5,
+        )
+        response = SimpleNamespace(
+            status_code=200,
+            text='{"choices":[{"message":{"content":"{}"}}]}',
+            json=lambda: {"choices": [{"message": {"content": "{}"}}]},
+        )
+
+        with patch("internal.llm.llm.requests.post", return_value=response) as post:
+            answer = Client(cfg).chat_json(
+                [Message(role="user", content="parse")],
+                temperature=0.0,
+            )
+
+        self.assertEqual(answer, "{}")
+        self.assertEqual(post.call_args.kwargs["json"]["temperature"], 0.0)
+
     def test_reasoning_chat_aggregates_stream_to_avoid_non_stream_gateway_timeout(self):
         from internal.llm.llm import Client, Message
 
@@ -550,6 +578,41 @@ Always reproduce the issue and gather evidence before changing code.
 
         self.assertEqual(result, {})
 
+    def test_direct_web_language_covers_commands_without_routing_meta_questions(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+
+        for query in (
+            "先联网查 Go 当前支持策略，然后基于结果总结升级建议。",
+            "联网查一下 FastAPI 最新版本。",
+            "请联网检索 Kubernetes 官方支持周期。",
+            "帮我上网查 Python 3.14 的发布说明。",
+            "网上查一下 Docker 当前稳定版。",
+        ):
+            with self.subTest(query=query):
+                self.assertTrue(agent._is_direct_web_search_request(query))
+
+        for query in (
+            "不要联网，直接根据已有信息回答。",
+            "别联网查这个问题。",
+            "为什么联网增强没生效？",
+            "联网功能怎么设计？",
+            "联网模式的路由逻辑是什么？",
+            "如何优化联网搜索功能？",
+        ):
+            with self.subTest(query=query):
+                self.assertFalse(agent._is_direct_web_search_request(query))
+
+    def test_case_017_explicit_network_lookup_selects_priority_web_route(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        web_tool = SimpleNamespace(name="search_web")
+        agent.tool_executor = SimpleNamespace(_tool_map={"search_web": web_tool})
+
+        selected = agent._priority_direct_tools(
+            "先联网查 Go 当前支持策略，然后基于结果总结升级建议。"
+        )
+
+        self.assertEqual(selected, {"search_web": web_tool})
+
     def test_unknown_explicit_skill_is_clarified_before_rag(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
         superpowers = SimpleNamespace(
@@ -614,7 +677,7 @@ Always reproduce the issue and gather evidence before changing code.
         agent = UnifiedAgent.__new__(UnifiedAgent)
         agent.llm = SimpleNamespace()
         agent.stm = ShortTerm(5)
-        agent._ensure_user_context = lambda user_id: user_id
+        agent._ensure_user_context = lambda user_id, session_id="default": user_id
         agent._should_auto_use_rag = lambda *_args: False
         agent._start_runtime = MagicMock(return_value=SimpleNamespace(
             complete=lambda: None,
@@ -656,7 +719,11 @@ Always reproduce the issue and gather evidence before changing code.
         agent = UnifiedAgent.__new__(UnifiedAgent)
         agent.tool_executor = SlowExecutor()
         agent.llm = SimpleNamespace()
-        agent.cfg = SimpleNamespace(search_cost_per_request=0.0)
+        agent.cfg = SimpleNamespace(
+            search_cost_per_request=0.0,
+            web_authority_budget_enabled=True,
+            web_conditional_retry_enabled=True,
+        )
         agent._record_tool_trace = lambda *_args, **_kwargs: None
         agent._current_runtime = lambda: None
 
@@ -721,6 +788,31 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertNotIn("人物甲 国际赛事 最新名单", rows[0]["query_variants"])
         self.assertNotIn("不得进入的第四条", rows[0]["query_variants"])
 
+    def test_case_017_structured_web_intent_uses_clean_atomic_question(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = SimpleNamespace(chat_json=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "Go programming language",
+                "relation": "release_support_policy",
+                "event": "",
+                "time_scope": "current",
+                "answer_type": "explanation",
+                "query_variants": [
+                    "Go 当前支持策略",
+                    "Go language current release support policy",
+                ],
+            }],
+        }, ensure_ascii=False)))
+
+        rows = agent._decompose_web_questions(
+            "先联网查 Go 当前支持策略，然后基于结果总结升级建议。"
+        )
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["question"], "Go 当前支持策略")
+        self.assertEqual(rows[0]["query_variants"][0], "Go 当前支持策略")
+        self.assertNotIn("升级建议", " ".join(rows[0]["query_variants"]))
+
     def test_structured_web_intent_uses_fast_json_path_and_corrects_stale_dynamic_year(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
         agent.llm = SimpleNamespace(chat_json=MagicMock(return_value=json.dumps({
@@ -757,7 +849,11 @@ Always reproduce the issue and gather evidence before changing code.
                 "query_variants": ["人物甲参赛吗？", "人物甲 赛事 官方名单"],
             }],
         }, ensure_ascii=False)))
-        agent.cfg = SimpleNamespace(search_cost_per_request=0.0)
+        agent.cfg = SimpleNamespace(
+            search_cost_per_request=0.0,
+            web_authority_budget_enabled=True,
+            web_conditional_retry_enabled=True,
+        )
         agent._record_tool_trace = lambda *_args, **_kwargs: None
         agent._current_runtime = lambda: None
 
@@ -765,6 +861,239 @@ Always reproduce the issue and gather evidence before changing code.
 
         self.assertEqual(tool_call["metadata"]["query_count"], "2")
         self.assertEqual(evidence.count("https://example.com/report"), 1)
+
+    def test_second_web_query_is_skipped_when_initial_authoritative_source_is_sufficient(self):
+        class Executor:
+            calls = []
+
+            def call_structured(self, _tool_name, args):
+                self.calls.append(args["query"])
+                return ToolResult(
+                    success=True,
+                    payload=(
+                        f"Tavily 搜索结果：{args['query']}\n\n"
+                        "1. Official documentation\nhttps://docs.example.dev/reference\nAPI reference"
+                    ),
+                )
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = Executor()
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "Example", "relation": "definition", "event": "",
+                "time_scope": "unspecified", "answer_type": "explanation",
+                "query_variants": ["Example API 是什么？", "Example API official documentation"],
+            }],
+        }, ensure_ascii=False)))
+        agent.cfg = SimpleNamespace(
+            search_cost_per_request=0.0,
+            web_authority_budget_enabled=True,
+            web_conditional_retry_enabled=True,
+        )
+        agent._record_tool_trace = lambda *_args, **_kwargs: None
+        agent._current_runtime = lambda: None
+
+        _evidence, tool_call = agent._collect_web_evidence("Example API 是什么？")
+
+        self.assertEqual(agent.tool_executor.calls, ["Example API 是什么？"])
+        self.assertEqual(tool_call["metadata"]["conditional_retry_count"], "0")
+        decision = tool_call["payload_json"]["retry_decisions"][0]
+        self.assertFalse(decision["second_query_executed"])
+
+    def test_authority_budget_feature_defaults_to_legacy_unconditional_variants(self):
+        class Executor:
+            calls = []
+
+            def call_structured(self, _tool_name, args):
+                self.calls.append(dict(args))
+                return ToolResult(
+                    success=True,
+                    payload=(
+                        f"Tavily 搜索结果：{args['query']}\n\n"
+                        "1. Official documentation\nhttps://docs.example.dev/reference\nAPI reference"
+                    ),
+                )
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = Executor()
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "Example", "relation": "definition", "event": "",
+                "time_scope": "unspecified", "answer_type": "explanation",
+                "query_variants": ["Example API 是什么？", "Example API official documentation"],
+            }],
+        }, ensure_ascii=False)))
+        agent.cfg = SimpleNamespace(search_cost_per_request=0.0, web_authority_budget_enabled=False)
+        agent._record_tool_trace = lambda *_args, **_kwargs: None
+        agent._current_runtime = lambda: None
+
+        _evidence, tool_call = agent._collect_web_evidence("Example API 是什么？")
+
+        self.assertEqual(len(agent.tool_executor.calls), 2)
+        self.assertTrue(all(call["max_results"] == "2" for call in agent.tool_executor.calls))
+        self.assertEqual(tool_call["metadata"]["authority_budget_enabled"], "false")
+        self.assertEqual(tool_call["metadata"]["conditional_retry_count"], "0")
+
+    def test_authority_budget_uses_one_query_when_conditional_retry_is_disabled(self):
+        class Executor:
+            calls = []
+
+            def call_structured(self, _tool_name, args):
+                self.calls.append(dict(args))
+                return ToolResult(
+                    success=True,
+                    payload=(
+                        f"Tavily 搜索结果：{args['query']}\n\n"
+                        "1. 普通来源\nhttps://example.com/status\n历史介绍"
+                    ),
+                )
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = Executor()
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "对象甲", "relation": "current_status", "event": "",
+                "time_scope": "current", "answer_type": "fact",
+                "query_variants": ["对象甲当前状态？", "对象甲 current official status"],
+            }],
+        }, ensure_ascii=False)))
+        agent.cfg = SimpleNamespace(
+            search_cost_per_request=0.0,
+            web_authority_budget_enabled=True,
+            web_conditional_retry_enabled=False,
+        )
+        agent._record_tool_trace = lambda *_args, **_kwargs: None
+        agent._current_runtime = lambda: None
+
+        _evidence, tool_call = agent._collect_web_evidence("对象甲当前状态？")
+
+        self.assertEqual(len(agent.tool_executor.calls), 1)
+        self.assertEqual(agent.tool_executor.calls[0]["max_results"], "3")
+        self.assertEqual(tool_call["metadata"]["authority_budget_enabled"], "true")
+        self.assertEqual(tool_call["metadata"]["conditional_retry_enabled"], "false")
+
+    def test_second_web_query_runs_for_dynamic_fact_without_authority(self):
+        class Executor:
+            calls = []
+
+            def call_structured(self, _tool_name, args):
+                self.calls.append(args["query"])
+                return ToolResult(
+                    success=True,
+                    payload=(
+                        f"Tavily 搜索结果：{args['query']}\n\n"
+                        f"1. 普通来源 {len(self.calls)}\nhttps://example{len(self.calls)}.com/status\n历史介绍"
+                    ),
+                )
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = Executor()
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "对象甲", "relation": "current_status", "event": "",
+                "time_scope": "current", "answer_type": "fact",
+                "query_variants": ["对象甲目前状态？", "对象甲 current official status"],
+            }],
+        }, ensure_ascii=False)))
+        agent.cfg = SimpleNamespace(
+            search_cost_per_request=0.0,
+            web_authority_budget_enabled=True,
+            web_conditional_retry_enabled=True,
+        )
+        agent._record_tool_trace = lambda *_args, **_kwargs: None
+        agent._current_runtime = lambda: None
+
+        _evidence, tool_call = agent._collect_web_evidence("对象甲目前状态？")
+
+        self.assertEqual(len(agent.tool_executor.calls), 2)
+        self.assertEqual(tool_call["metadata"]["conditional_retry_count"], "1")
+        retry = tool_call["payload_json"]["query_diagnostics"][1]
+        self.assertEqual(retry["retrieval_phase"], "conditional_retry")
+        self.assertIn("no_authoritative_source", retry["retry_trigger"])
+
+    def test_dynamic_fact_with_undated_authority_uses_guard_instead_of_second_query(self):
+        class Executor:
+            calls = []
+
+            def call_structured(self, _tool_name, args):
+                self.calls.append(args["query"])
+                return ToolResult(
+                    success=True,
+                    payload=(
+                        f"Tavily 搜索结果：{args['query']}\n\n"
+                        "1. Official status page\nhttps://docs.example.dev/status\nUndated current status\n\n"
+                        "2. Official status mirror\nhttps://status.example.org/current\nUndated current status"
+                    ),
+                )
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = Executor()
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "Example", "relation": "current_status", "event": "",
+                "time_scope": "current", "answer_type": "fact",
+                "query_variants": ["Example 当前状态？", "Example current official status"],
+            }],
+        }, ensure_ascii=False)))
+        agent.cfg = SimpleNamespace(
+            search_cost_per_request=0.0,
+            web_authority_budget_enabled=True,
+            web_conditional_retry_enabled=True,
+        )
+        agent._record_tool_trace = lambda *_args, **_kwargs: None
+        agent._current_runtime = lambda: None
+
+        _evidence, tool_call = agent._collect_web_evidence("Example 当前状态？")
+
+        self.assertEqual(agent.tool_executor.calls, ["Example 当前状态？"])
+        self.assertEqual(tool_call["metadata"]["conditional_retry_count"], "0")
+        self.assertEqual(tool_call["payload_json"]["retry_decisions"][0]["reasons"], [])
+
+    def test_conditional_retry_overlaps_with_other_atomic_initial_searches(self):
+        class Executor:
+            def call_structured(self, _tool_name, args):
+                query = args["query"]
+                if query == "对象甲当前状态？":
+                    time.sleep(0.05)
+                    source = "1. 普通历史来源\nhttps://example.com/history\n历史介绍"
+                elif query == "对象甲 current official status":
+                    time.sleep(0.15)
+                    source = "1. 当前状态来源\nhttps://status.example.org/current\ncurrent status"
+                else:
+                    time.sleep(0.20)
+                    source = "1. Official documentation\nhttps://docs.example.dev/reference\nAPI reference"
+                return ToolResult(success=True, payload=f"Tavily 搜索结果：{query}\n\n{source}")
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.tool_executor = Executor()
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [
+                {
+                    "subject": "对象甲", "relation": "current_status", "event": "",
+                    "time_scope": "current", "answer_type": "fact",
+                    "query_variants": ["对象甲当前状态？", "对象甲 current official status"],
+                },
+                {
+                    "subject": "Example", "relation": "definition", "event": "",
+                    "time_scope": "unspecified", "answer_type": "explanation",
+                    "query_variants": ["Example API 是什么？", "Example API official docs"],
+                },
+            ],
+        }, ensure_ascii=False)))
+        agent.cfg = SimpleNamespace(
+            search_cost_per_request=0.0,
+            web_authority_budget_enabled=True,
+            web_conditional_retry_enabled=True,
+        )
+        agent._record_tool_trace = lambda *_args, **_kwargs: None
+        agent._current_runtime = lambda: None
+
+        started = time.monotonic()
+        _evidence, tool_call = agent._collect_web_evidence("对象甲当前状态？Example API 是什么？")
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(tool_call["metadata"]["query_count"], "3")
+        self.assertLess(elapsed, 0.27, "条件补查等待所有首查结束，仍存在全局阶段屏障")
 
     def test_invalid_structured_decomposition_falls_back_without_losing_questions(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
@@ -775,6 +1104,45 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertEqual(len(rows), 3)
         self.assertTrue(all(row["decomposition"] == "deterministic_fallback" for row in rows))
         self.assertEqual(rows[1]["relation"], "event_winner")
+
+    def test_structured_decomposition_cannot_promote_static_question_to_current(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "Example", "relation": "definition", "event": "",
+                "time_scope": "current", "answer_type": "explanation",
+                "query_variants": ["Example API 是什么？", "Example API documentation"],
+            }],
+        }, ensure_ascii=False)))
+
+        rows = agent._decompose_web_questions("Example API 是什么？")
+
+        self.assertEqual(rows[0]["time_scope"], "unspecified")
+
+    def test_structured_decomposition_keeps_original_pronoun_query_before_contextualized_retry(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.llm = SimpleNamespace(chat=MagicMock(return_value=json.dumps({
+            "questions": [{
+                "subject": "European Union Artificial Intelligence Act",
+                "relation": "enacted_by",
+                "event": "",
+                "time_scope": "specified",
+                "answer_type": "person_or_entity",
+                "query_variants": [
+                    "As of 2024-08-01, which body enacted it?",
+                    "Which EU body enacted the European Union Artificial Intelligence Act?",
+                ],
+            }],
+        }, ensure_ascii=False)))
+
+        rows = agent._decompose_web_questions("As of 2024-08-01, which body enacted it?")
+
+        self.assertEqual(
+            rows[0]["query_variants"][0],
+            "As of 2024-08-01, which body enacted it?",
+        )
+        self.assertIn("Artificial Intelligence Act", rows[0]["query_variants"][1])
+        self.assertEqual(rows[0]["time_scope"], "specified")
 
     def test_paper_task_message_is_persisted_as_current_state_and_trace(self):
         with tempfile.TemporaryDirectory() as tmp:

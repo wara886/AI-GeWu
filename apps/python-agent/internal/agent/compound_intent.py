@@ -273,24 +273,31 @@ def _extract_constraints(text: str) -> List[str]:
     compact = re.sub(r"\s+", "", str(text or "").lower())
     constraints: List[str] = []
     rules: Sequence[Tuple[str, Sequence[str]]] = (
-        ("no_network", ("不要联网", "无需联网", "不用联网", "只用知识库")),
+        ("no_network", ("不要联网", "无需联网", "不用联网", "不要访问外网", "禁止联网", "全程离线", "只用知识库")),
         ("no_download", ("不要下载", "无需下载", "不用下载", "不要真正下载", "不要保存pdf")),
-        ("dry_run", ("预演", "dry-run", "dryrun", "不要真正", "只列候选")),
+        ("dry_run", ("预演", "dry-run", "dryrun", "不要真正", "先别实际", "不要实际", "只列候选")),
         ("cite_sources", ("给出来源", "附来源", "来源链接", "官方链接", "github链接")),
         ("explicit_uncertainty", ("查不到就明确", "无法确认就说明", "没有证据就说明")),
         ("knowledge_only", ("只用知识库", "仅用知识库")),
-        ("output_markdown", ("写成markdown", "转成markdown", "输出markdown")),
-        ("output_word", ("生成word", "写入word", "word日报")),
+        ("output_markdown", ("写成markdown", "转成markdown", "输出markdown", "整理为markdown", "用markdown", "markdown汇总")),
+        ("output_word", ("生成word", "写入word", "输出word", "word日报", "word报告")),
+        ("output_table", ("写成表格", "输出表格", "按表格", "表格汇总")),
         ("no_side_effects", ("不要执行", "不执行", "不要修改", "不落盘")),
     )
     for label, markers in rules:
         if any(marker in compact for marker in markers):
             constraints.append(label)
+    if "no_network" in constraints and "knowledge_only" not in constraints and any(
+        marker in compact for marker in ("知识库", "上传文档", "内部文档", "内部手册")
+    ):
+        constraints.append("knowledge_only")
     return constraints
 
 
 def _infer_route(text: str) -> str:
     compact = re.sub(r"\s+", "", str(text or "").lower())
+    if any(marker in compact for marker in ("删除", "删了", "删掉", "退款", "退了", "退掉", "发送邮件", "发布", "提交", "推送", "创建任务", "创建一个")):
+        return "tool"
     if any(marker in compact for marker in ("论文skill", "论文下载skill", "论文日报", "paper-daily", "下载论文", "论文下载")) or (
         "论文" in compact and any(marker in compact for marker in ("下载", "日报", "word", "候选"))
     ):
@@ -307,8 +314,6 @@ def _infer_route(text: str) -> str:
         "世界杯" in compact and any(marker in compact for marker in ("进", "参赛", "冠军", "决赛", "夺冠"))
     ):
         return "web"
-    if any(marker in compact for marker in ("删除", "删了", "删掉", "退款", "退了", "退掉", "发送邮件", "发布", "提交", "推送", "创建任务", "创建一个")):
-        return "tool"
     return "chat"
 
 

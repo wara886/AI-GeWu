@@ -1,0 +1,258 @@
+{
+  "schema_version": 1,
+  "policy_version": "2026-07-26.v4",
+  "selection_principles": [
+    "Entries describe publisher or registry classes, never benchmark case IDs or answer facts.",
+    "Rank 3 is reserved for first-party institutions, public registries, or governing bodies.",
+    "Rank 2 denotes established secondary publishers or domain-specialist compliance sources.",
+    "Live-record observation is allowed only for explicitly listed catalog hosts and requires a successful direct response with query overlap."
+  ],
+  "domains": [
+    {
+      "domain": "olympics.com",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "sports_governing_body",
+      "provenance_url": "https://olympics.com/ioc/overview"
+    },
+    {
+      "domain": "wimbledon.com",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "sports_event_organizer",
+      "provenance_url": "https://www.wimbledon.com/en_GB/about_wimbledon/index.html"
+    },
+    {
+      "domain": "pubmed.ncbi.nlm.nih.gov",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "government_bibliographic_registry",
+      "provenance_url": "https://pubmed.ncbi.nlm.nih.gov/about/"
+    },
+    {
+      "domain": "crossref.org",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "doi_registry",
+      "provenance_url": "https://www.crossref.org/about/"
+    },
+    {
+      "domain": "netflix.com",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "first_party_streaming_catalog",
+      "provenance_url": "https://help.netflix.com/en/node/412",
+      "freshness_mode": "live_record_observation",
+      "freshness_path_patterns": [
+        "/title/"
+      ]
+    },
+    {
+      "domain": "docs.github.com",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "first_party_product_documentation",
+      "provenance_url": "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service",
+      "freshness_mode": "live_record_observation",
+      "freshness_path_patterns": [
+        "/billing/",
+        "/plans",
+        "/pricing"
+      ]
+    },
+    {
+      "domain": "go.dev",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "first_party_language_documentation",
+      "provenance_url": "https://go.dev/project",
+      "canonical_documents": [
+        {
+          "id": "go-release-history",
+          "topic": "software_lifecycle",
+          "url": "https://go.dev/doc/devel/release"
+        }
+      ]
+    },
+    {
+      "domain": "aws.amazon.com",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "first_party_cloud_pricing",
+      "provenance_url": "https://aws.amazon.com/about-aws/",
+      "freshness_mode": "live_record_observation",
+      "freshness_path_patterns": [
+        "/pricing",
+        "/billing"
+      ]
+    },
+    {
+      "domain": "amazonaws.cn",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "first_party_cloud_pricing",
+      "provenance_url": "https://www.amazonaws.cn/en/about-aws/china/",
+      "freshness_mode": "live_record_observation",
+      "freshness_path_patterns": [
+        "/pricing",
+        "/billing"
+      ]
+    },
+    {
+      "domain": "artifacthub.io",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "package_registry",
+      "provenance_url": "https://artifacthub.io/docs/",
+      "freshness_mode": "live_record_observation",
+      "freshness_path_patterns": [
+        "/packages/"
+      ]
+    },
+    {
+      "domain": "openai.com",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "first_party_api_pricing",
+      "provenance_url": "https://openai.com/policies/terms-of-use/",
+      "freshness_mode": "live_record_observation",
+      "freshness_path_patterns": [
+        "/pricing",
+        "/api/pricing"
+      ]
+    },
+    {
+      "domain": "azure.microsoft.com",
+      "rank": 3,
+      "tier": "official_primary",
+      "category": "first_party_cloud_pricing",
+      "provenance_url": "https://www.microsoft.com/en-us/legal/terms-of-use",
+      "freshness_mode": "live_record_observation",
+      "freshness_path_patterns": [
+        "/pricing"
+      ]
+    },
+    {
+      "domain": "apnews.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "news_wire",
+      "provenance_url": "https://www.ap.org/about/"
+    },
+    {
+      "domain": "reuters.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "news_wire",
+      "provenance_url": "https://www.reutersagency.com/en/about/"
+    },
+    {
+      "domain": "bbc.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "public_service_news",
+      "provenance_url": "https://www.bbc.com/aboutthebbc"
+    },
+    {
+      "domain": "britannica.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "edited_reference",
+      "provenance_url": "https://corporate.britannica.com/about/"
+    },
+    {
+      "domain": "smithsonianmag.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "institutional_publication",
+      "provenance_url": "https://www.smithsonianmag.com/about/"
+    },
+    {
+      "domain": "nature.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "scholarly_publisher",
+      "provenance_url": "https://www.nature.com/nature/about"
+    },
+    {
+      "domain": "science.org",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "scholarly_publisher",
+      "provenance_url": "https://www.science.org/content/page/about-science-aaas"
+    },
+    {
+      "domain": "openalex.org",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "open_scholarly_index",
+      "provenance_url": "https://openalex.org/about"
+    },
+    {
+      "domain": "shrm.org",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "workforce_compliance_publisher",
+      "provenance_url": "https://www.shrm.org/about"
+    },
+    {
+      "domain": "adp.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "workforce_compliance_publisher",
+      "provenance_url": "https://www.adp.com/about-adp.aspx"
+    },
+    {
+      "domain": "paychex.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "workforce_compliance_publisher",
+      "provenance_url": "https://www.paychex.com/corporate"
+    },
+    {
+      "domain": "paycor.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "workforce_compliance_publisher",
+      "provenance_url": "https://www.paycor.com/company/"
+    },
+    {
+      "domain": "paylocity.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "workforce_compliance_publisher",
+      "provenance_url": "https://www.paylocity.com/company/"
+    },
+    {
+      "domain": "rippling.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "workforce_compliance_publisher",
+      "provenance_url": "https://www.rippling.com/about"
+    },
+    {
+      "domain": "justwatch.com",
+      "rank": 2,
+      "tier": "authoritative_secondary",
+      "category": "streaming_catalog",
+      "provenance_url": "https://www.justwatch.com/us/about-us",
+      "freshness_mode": "live_record_observation",
+      "freshness_path_patterns": [
+        "/movie/",
+        "/tv-show/"
+      ]
+    },
+    {
+      "domain": "flixboss.com",
+      "rank": 1,
+      "tier": "public_source",
+      "category": "streaming_catalog",
+      "provenance_url": "https://flixboss.com/about",
+      "freshness_mode": "live_record_observation",
+      "freshness_path_patterns": [
+        "/movie/",
+        "/series/"
+      ]
+    }
+  ]
+}

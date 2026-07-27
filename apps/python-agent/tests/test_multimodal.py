@@ -19,6 +19,20 @@ class MultimodalTests(unittest.TestCase):
         cfg.llm_provider = "mimo"
         return Client(cfg)
 
+    @staticmethod
+    def _terra_client(*, with_mimo: bool = True, stream: bool = False) -> Client:
+        cfg = APIConfig()
+        cfg.llm_api_url = "https://terra.example/v1/chat/completions"
+        cfg.llm_api_key = "terra-test-key"
+        cfg.llm_model = "gpt-5.6-terra"
+        cfg.llm_provider = "openai-compatible"
+        cfg.llm_reasoning_effort = "medium"
+        cfg.vision_stream = stream
+        cfg.mimo_api_url = "https://api.xiaomimimo.com/v1/chat/completions"
+        cfg.mimo_api_key = "mimo-test-key" if with_mimo else ""
+        cfg.mimo_vision_model = "mimo-v2.5"
+        return Client(cfg)
+
     @patch("internal.llm.llm.requests.post")
     def test_image_payload_uses_openai_content_parts_and_base64_data_url(self, post):
         response = MagicMock(status_code=200)
@@ -54,6 +68,108 @@ class MultimodalTests(unittest.TestCase):
         client.analyze_image(b"\x89PNG\r\n\x1a\ncontent", "image/png", "解释")
 
         self.assertEqual(post.call_args.kwargs["json"]["model"], "mimo-v2.5")
+
+    @patch("internal.llm.provider_router.requests.post")
+    def test_terra_primary_supports_streaming_vision_content_parts(self, post):
+        response = MagicMock(status_code=200)
+        response.iter_lines.return_value = [
+            b'data: {"choices":[{"delta":{"content":"\\u56fe\\u4e2d\\u662f"}}]}',
+            b'data: {"choices":[{"delta":{"content":" Terra \\u89c6\\u89c9\\u6d4b\\u8bd5"}}]}',
+            b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}}',
+            b"data: [DONE]",
+        ]
+        post.return_value = response
+        client = self._terra_client(stream=True)
+
+        answer = client.analyze_image(b"\x89PNG\r\n\x1a\ncontent", "image/png", "识别图片")
+
+        self.assertEqual(answer, "图中是 Terra 视觉测试")
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["model"], "gpt-5.6-terra")
+        self.assertTrue(payload["stream"])
+        self.assertEqual(payload["reasoning_effort"], "medium")
+        trace = client.last_vision_route()
+        self.assertEqual(trace["selected_route"], "primary")
+        self.assertEqual(trace["selected_model"], "gpt-5.6-terra")
+        self.assertFalse(trace["fallback_used"])
+
+    @patch("internal.llm.provider_router.requests.post")
+    def test_vision_provider_failure_falls_back_and_circuit_skips_primary(self, post):
+        primary_failure = MagicMock(status_code=503, text="temporarily unavailable")
+        backup_success = MagicMock(status_code=200)
+        backup_success.json.return_value = {
+            "choices": [{"message": {"content": "MiMo 已接管图片解析。"}}],
+            "usage": {"prompt_tokens": 9, "completion_tokens": 6},
+        }
+        second_backup_success = MagicMock(status_code=200)
+        second_backup_success.json.return_value = {
+            "choices": [{"message": {"content": "MiMo 第二次解析。"}}],
+        }
+        post.side_effect = [primary_failure, backup_success, second_backup_success]
+        client = self._terra_client()
+
+        first = client.analyze_image(b"\x89PNG\r\n\x1a\ncontent", "image/png", "识别图片")
+        first_trace = client.last_vision_route()
+        second = client.analyze_image(b"\x89PNG\r\n\x1a\ncontent", "image/png", "再次识别")
+        second_trace = client.last_vision_route()
+
+        self.assertIn("MiMo 已接管", first)
+        self.assertEqual(first_trace["selected_route"], "mimo")
+        self.assertTrue(first_trace["fallback_used"])
+        self.assertEqual([item["status"] for item in first_trace["attempts"]], ["failed", "success"])
+        self.assertEqual(second, "MiMo 第二次解析。")
+        self.assertEqual([item["status"] for item in second_trace["attempts"]], ["circuit_open", "success"])
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(post.call_args_list[0].args[0], "https://terra.example/v1/chat/completions")
+        self.assertEqual(post.call_args_list[1].args[0], "https://api.xiaomimimo.com/v1/chat/completions")
+
+    @patch("internal.llm.provider_router.requests.post")
+    def test_invalid_image_request_does_not_replay_to_backup_provider(self, post):
+        response = MagicMock(status_code=400, text="invalid image bytes")
+        post.return_value = response
+        client = self._terra_client()
+
+        with self.assertRaisesRegex(RuntimeError, "invalid_request"):
+            client.analyze_image(b"\x89PNG\r\n\x1a\ncontent", "image/png", "识别图片")
+
+        self.assertEqual(post.call_count, 1)
+        trace = client.last_vision_route()
+        self.assertEqual(trace["attempts"][0]["status"], "failed")
+        self.assertEqual(trace["attempts"][0]["reason"], "invalid_request")
+
+    @patch("internal.llm.provider_router.requests.post")
+    def test_content_policy_rejection_does_not_replay_to_backup_provider(self, post):
+        response = MagicMock(status_code=403, text="blocked by content policy")
+        post.return_value = response
+        client = self._terra_client()
+
+        with self.assertRaisesRegex(RuntimeError, "content_rejected"):
+            client.analyze_image(b"\x89PNG\r\n\x1a\ncontent", "image/png", "识别图片")
+
+        self.assertEqual(post.call_count, 1)
+
+    @patch("internal.llm.provider_router.requests.post")
+    def test_content_filter_finish_reason_does_not_replay_to_backup_provider(self, post):
+        response = MagicMock(status_code=200)
+        response.json.return_value = {
+            "choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}],
+        }
+        post.return_value = response
+        client = self._terra_client()
+
+        with self.assertRaisesRegex(RuntimeError, "content_rejected"):
+            client.analyze_image(b"\x89PNG\r\n\x1a\ncontent", "image/png", "识别图片")
+
+        self.assertEqual(post.call_count, 1)
+
+    def test_provider_status_is_sanitized(self):
+        status = self._terra_client().vision_provider_status()
+
+        self.assertEqual(status["provider_order"], ["primary", "mimo"])
+        self.assertTrue(all("api_key" not in row and "api_url" not in row for row in status["providers"]))
+        self.assertEqual(status["providers"][0]["model"], "gpt-5.6-terra")
+        self.assertEqual(status["providers"][0]["health"], "unchecked")
+        self.assertTrue(status["providers"][0]["routing_eligible"])
 
     @patch("internal.llm.llm.requests.post")
     def test_audio_payload_uses_dedicated_asr_model_and_single_audio_part(self, post):
@@ -165,6 +281,33 @@ class MultimodalTests(unittest.TestCase):
         self.assertEqual(result["mode"], "multimodal")
         self.assertIn("检索公开资料", [step["title"] for step in result["steps"]])
         self.assertIn("校验联网证据", [step["title"] for step in result["steps"]])
+
+    def test_image_result_exposes_provider_fallback_in_process_steps(self):
+        llm = MagicMock()
+        llm.analyze_image.return_value = "备用视觉模型完成解析。"
+        llm.last_vision_route.return_value = {
+            "capability": "vision",
+            "selected_route": "mimo",
+            "selected_provider": "mimo",
+            "selected_model": "mimo-v2.5",
+            "fallback_used": True,
+            "attempts": [
+                {"route": "primary", "status": "failed", "reason": "provider_unavailable"},
+                {"route": "mimo", "status": "success", "reason": ""},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            result = MultimodalService(llm, output_root=Path(tmp)).process(
+                user_id="alice",
+                filename="plot.png",
+                content=b"\x89PNG\r\n\x1a\ncontent",
+                content_type="image/png",
+            )
+
+        self.assertTrue(result["provider_route"]["fallback_used"])
+        self.assertEqual(result["provider_route"]["selected_model"], "mimo-v2.5")
+        self.assertIn("切换备用视觉通道", [step["title"] for step in result["steps"]])
+        self.assertTrue(any("mimo-v2.5" in step["content"] for step in result["steps"]))
 
     def test_image_without_web_still_returns_structured_process_steps(self):
         llm = MagicMock()

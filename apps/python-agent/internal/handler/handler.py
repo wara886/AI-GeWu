@@ -212,6 +212,7 @@ class ChatRequest(BaseModel):
     selected_tools: Optional[List[str]] = None
     explicit: bool = False
     user_id: str = "default_user"
+    session_id: str = Field(default="default", min_length=1, max_length=128)
     intent_override: str = ""
     intent_override_note: str = ""
     multimodal_context: List[Dict[str, str]] = Field(default_factory=list)
@@ -224,6 +225,7 @@ class ResumeRequest(BaseModel):
     selected_tools: Optional[List[str]] = None
     explicit: bool = True
     user_id: str = "default_user"
+    session_id: str = Field(default="default", min_length=1, max_length=128)
 
 
 class AuthRequest(BaseModel):
@@ -537,6 +539,7 @@ def _snapshot_trace_payload(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         "steps": state.get("steps") if isinstance(state.get("steps"), list) else [],
         "tool_call": state.get("tool_call") if isinstance(state.get("tool_call"), dict) else None,
         "replan": state.get("replan") if isinstance(state.get("replan"), dict) else None,
+        "intent_shadow": state.get("intent_shadow") if isinstance(state.get("intent_shadow"), dict) else {},
         "recovery": {
             "replayable": bool(replay.get("timeline")),
             "resumable": status.lower() in {"failed", "interrupted", "completed"},
@@ -806,6 +809,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise RuntimeError("生产安全门禁未通过：" + "；".join(security_errors))
     auth = AuthService(inf, secret=auth_secret or None)
     snapshot_repository = InfrastructureSnapshotRepository(inf)
+    interrupted_hybrid_shadows = snapshot_repository.mark_interrupted_hybrid_shadows()
+    if interrupted_hybrid_shadows:
+        logger.info(
+            "已将 %d 条未完成 Hybrid Intent Shadow 标记为 service_interrupted",
+            interrupted_hybrid_shadows,
+        )
     workspace_repository = InfrastructureWorkspaceFileRepository(
         inf,
         root=Path(str(getattr(cfg, "file_workspace_root", "") or Path(__file__).resolve().parents[2] / "data" / "workspace")),
@@ -1043,6 +1052,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             selected_tools=req.selected_tools,
             explicit=req.explicit,
             user_id=user_id,
+            session_id=req.session_id,
             intent_override=req.intent_override,
             intent_override_note=req.intent_override_note,
             multimodal_context=req.multimodal_context,
@@ -1169,6 +1179,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 selected_tools=req.selected_tools,
                 explicit=req.explicit,
                 user_id=user_id,
+                session_id=req.session_id,
                 intent_override=req.intent_override,
                 intent_override_note=req.intent_override_note,
                 multimodal_context=req.multimodal_context,
@@ -1241,6 +1252,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                     selected_tools=req.selected_tools,
                     explicit=req.explicit,
                     user_id=user_id,
+                    session_id=req.session_id,
                     intent_override=req.intent_override,
                     intent_override_note=req.intent_override_note,
                     multimodal_context=req.multimodal_context,
@@ -1750,6 +1762,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         prompt: str = Form(default=""),
         language: str = Form(default="auto"),
         use_web: bool = Form(default=False),
+        session_id: str = Form(default="default", max_length=128),
         authorization: Optional[str] = Header(default=None),
     ):
         user_id = _user_id_from_auth(authorization, "default_user", require_auth=True)
@@ -1777,8 +1790,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                     metadata={
                         "filename": str(file.filename or "attachment"),
                         "kind": result.get("kind"),
+                        "session_id": agent._normalize_session_id(session_id),
                         "web_requested": bool(use_web),
                         "web_enhanced": bool(result.get("web_enhanced")),
+                        "vision_provider": str((result.get("provider_route") or {}).get("selected_provider") or ""),
+                        "vision_model": str((result.get("provider_route") or {}).get("selected_model") or ""),
+                        "vision_fallback_used": bool((result.get("provider_route") or {}).get("fallback_used")),
                     },
                 )
             return result
@@ -2139,6 +2156,11 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "llm_timeout_s": cfg.llm_timeout_s,
             "embedding": cfg.embedding_model,
             "llm_provider": cfg.llm_provider,
+            "vision": (
+                agent.llm.vision_provider_status()
+                if callable(getattr(agent.llm, "vision_provider_status", None))
+                else {"capability": "vision", "provider_order": [], "providers": []}
+            ),
             "embedding_provider": cfg.embedding_provider,
             "embedding_model_path_configured": bool(getattr(cfg, "embedding_model_path", "")),
             "vector_search": agent.rag.vector_search_status(),
@@ -2618,6 +2640,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             selected_tools=req.selected_tools,
             explicit=req.explicit,
             user_id=user_id,
+            session_id=req.session_id,
         )
         try:
             resp = await asyncio.to_thread(agent.resume_from_snapshot, snapshot, req.instruction, opts)

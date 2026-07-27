@@ -92,6 +92,19 @@ class APIConfig:
         self.temperature = 0.7
         self.llm_timeout_s = 60
         self.llm_reasoning_effort = ""
+        # Vision providers are capability-routed independently from text chat.
+        self.vision_api_url = ""
+        self.vision_api_key = ""
+        self.vision_model = ""
+        self.vision_provider = ""
+        self.vision_provider_order: List[str] = ["primary", "mimo"]
+        self.vision_timeout_s = 120
+        self.vision_circuit_cooldown_s = 60
+        self.vision_reasoning_effort = ""
+        self.vision_stream: Optional[bool] = None
+        self.mimo_api_url = "https://api.xiaomimimo.com/v1/chat/completions"
+        self.mimo_api_key = ""
+        self.mimo_vision_model = "mimo-v2.5"
         self.embedding_api_url = ""
         self.embedding_api_key = ""
         self.embedding_model = ""
@@ -204,6 +217,13 @@ class APIConfig:
         self.embedding_cost_per_million_tokens = 0.0
         self.reranker_cost_per_1000_candidates = 0.0
         self.search_cost_per_request = 0.0
+        self.web_authority_budget_enabled = False
+        self.web_conditional_retry_enabled = False
+        self.web_claim_guard_enabled = False
+        self.web_source_cache_enabled = False
+        self.web_source_cache_dir = os.path.join(PROJECT_ROOT, ".cache", "web-source")
+        self.web_source_cache_dynamic_ttl_s = 120
+        self.web_source_cache_static_ttl_s = 900
 
         # Harness / runtime
         self.max_retries = 3
@@ -219,6 +239,12 @@ class APIConfig:
         self.graph_max_parallel = 2
         self.graph_race_timeout_ms = 30000
         self.graph_enable_racing = True
+        self.intent_shadow_enabled = False
+        self.intent_shadow_user_ids = []
+        self.hybrid_intent_shadow_enabled = False
+        self.hybrid_intent_shadow_timeout_s = 45
+        self.hybrid_intent_shadow_max_pending = 4
+        self.hybrid_intent_shadow_max_completion_tokens = 2048
         self.run_shadow_write_enabled = False
         self.run_lease_seconds = 30
         self.run_heartbeat_interval_seconds = 5
@@ -254,6 +280,7 @@ class APIConfig:
 
         # Search
         self.search_api_key = ""
+        self.search_api_keys: List[str] = []
         self.search_api_url = ""
 
         # SkillHub
@@ -323,6 +350,27 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.temperature = llm.get("temperature", 0.7)
         c.llm_timeout_s = llm.get("timeout_s", c.llm_timeout_s)
         c.llm_reasoning_effort = str(llm.get("reasoning_effort", c.llm_reasoning_effort) or "")
+
+    if vision := data.get("vision"):
+        c.vision_api_url = str(vision.get("api_url", c.vision_api_url) or "")
+        c.vision_api_key = str(vision.get("api_key", c.vision_api_key) or "")
+        c.vision_model = str(vision.get("model", c.vision_model) or "")
+        c.vision_provider = str(vision.get("provider", c.vision_provider) or "")
+        raw_order = vision.get("provider_order", c.vision_provider_order)
+        if isinstance(raw_order, str):
+            c.vision_provider_order = [item.strip() for item in raw_order.split(",") if item.strip()]
+        elif isinstance(raw_order, list):
+            c.vision_provider_order = [str(item).strip() for item in raw_order if str(item).strip()]
+        c.vision_timeout_s = int(vision.get("timeout_s", c.vision_timeout_s) or c.vision_timeout_s)
+        c.vision_circuit_cooldown_s = int(
+            vision.get("circuit_cooldown_s", c.vision_circuit_cooldown_s)
+            or c.vision_circuit_cooldown_s
+        )
+        c.vision_reasoning_effort = str(
+            vision.get("reasoning_effort", c.vision_reasoning_effort) or ""
+        )
+        if "stream" in vision:
+            c.vision_stream = bool(vision.get("stream"))
 
     if emb := data.get("embedding"):
         c.embedding_api_url = emb.get("api_url", "")
@@ -488,7 +536,20 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
 
     if search := data.get("search"):
         c.search_api_key = search.get("api_key", "")
+        raw_search_keys = search.get("api_keys", []) or []
+        if isinstance(raw_search_keys, str):
+            c.search_api_keys = [item.strip() for item in raw_search_keys.split(",") if item.strip()]
+        else:
+            c.search_api_keys = [str(item).strip() for item in raw_search_keys if str(item).strip()]
         c.search_api_url = search.get("api_url", "")
+        c.web_source_cache_enabled = bool(search.get("source_cache_enabled", c.web_source_cache_enabled))
+        c.web_source_cache_dir = str(search.get("source_cache_dir", c.web_source_cache_dir) or "")
+        c.web_source_cache_dynamic_ttl_s = int(
+            search.get("source_cache_dynamic_ttl_s", c.web_source_cache_dynamic_ttl_s)
+        )
+        c.web_source_cache_static_ttl_s = int(
+            search.get("source_cache_static_ttl_s", c.web_source_cache_static_ttl_s)
+        )
 
     if skillhub := data.get("skillhub"):
         c.skillhub_enabled = bool(skillhub.get("enabled", c.skillhub_enabled))
@@ -513,12 +574,59 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.llm_provider = os.environ.get("AGI_LLM_PROVIDER", c.llm_provider)
     c.llm_timeout_s = _env_int("AGI_LLM_TIMEOUT_S", c.llm_timeout_s)
     c.llm_reasoning_effort = os.environ.get("AGI_LLM_REASONING_EFFORT", c.llm_reasoning_effort)
+    _apply_llm_provider_fallback(c)
+    mimo_base_url = (
+        os.environ.get("MIMO_BASE_URL")
+        or c.mimo_api_url
+        or "https://api.xiaomimimo.com/v1"
+    ).rstrip("/")
+    c.mimo_api_url = (
+        mimo_base_url
+        if mimo_base_url.endswith("/chat/completions")
+        else f"{mimo_base_url}/chat/completions"
+    )
+    c.mimo_api_key = os.environ.get("MIMO_API_KEY", c.mimo_api_key)
+    c.mimo_vision_model = os.environ.get("MIMO_VISION_MODEL", c.mimo_vision_model)
+    c.vision_api_url = os.environ.get("AGI_VISION_API_URL", c.vision_api_url) or c.llm_api_url
+    c.vision_api_key = os.environ.get("AGI_VISION_API_KEY", c.vision_api_key) or c.llm_api_key
+    c.vision_model = os.environ.get("AGI_VISION_MODEL", c.vision_model) or c.llm_model
+    c.vision_provider = os.environ.get("AGI_VISION_PROVIDER", c.vision_provider) or c.llm_provider
+    c.vision_provider_order = _env_list(
+        "AGI_VISION_PROVIDER_ORDER", c.vision_provider_order,
+    )
+    c.vision_timeout_s = _env_int("AGI_VISION_TIMEOUT_S", c.vision_timeout_s)
+    c.vision_circuit_cooldown_s = _env_int(
+        "AGI_VISION_CIRCUIT_COOLDOWN_S", c.vision_circuit_cooldown_s,
+    )
+    c.vision_reasoning_effort = os.environ.get(
+        "AGI_VISION_REASONING_EFFORT", c.vision_reasoning_effort,
+    ) or c.llm_reasoning_effort
+    if "AGI_VISION_STREAM" in os.environ:
+        c.vision_stream = _env_bool("AGI_VISION_STREAM", bool(c.vision_stream))
     c.llm_input_cost_per_million = _env_float("AGI_LLM_INPUT_COST_PER_MILLION", c.llm_input_cost_per_million)
     c.llm_output_cost_per_million = _env_float("AGI_LLM_OUTPUT_COST_PER_MILLION", c.llm_output_cost_per_million)
     c.embedding_cost_per_million_tokens = _env_float("AGI_EMBEDDING_COST_PER_MILLION_TOKENS", c.embedding_cost_per_million_tokens)
     c.reranker_cost_per_1000_candidates = _env_float("AGI_RERANKER_COST_PER_1000_CANDIDATES", c.reranker_cost_per_1000_candidates)
     c.search_cost_per_request = _env_float("AGI_SEARCH_COST_PER_REQUEST", c.search_cost_per_request)
-    _apply_llm_provider_fallback(c)
+    c.web_authority_budget_enabled = _env_bool(
+        "AGI_WEB_AUTHORITY_BUDGET_ENABLED", c.web_authority_budget_enabled,
+    )
+    c.web_conditional_retry_enabled = _env_bool(
+        "AGI_WEB_CONDITIONAL_RETRY_ENABLED", c.web_conditional_retry_enabled,
+    )
+    c.web_claim_guard_enabled = _env_bool(
+        "AGI_WEB_CLAIM_GUARD_ENABLED", c.web_claim_guard_enabled,
+    )
+    c.web_source_cache_enabled = _env_bool(
+        "AGI_WEB_SOURCE_CACHE_ENABLED", c.web_source_cache_enabled,
+    )
+    c.web_source_cache_dir = os.environ.get("AGI_WEB_SOURCE_CACHE_DIR", c.web_source_cache_dir)
+    c.web_source_cache_dynamic_ttl_s = _env_int(
+        "AGI_WEB_SOURCE_CACHE_DYNAMIC_TTL_S", c.web_source_cache_dynamic_ttl_s,
+    )
+    c.web_source_cache_static_ttl_s = _env_int(
+        "AGI_WEB_SOURCE_CACHE_STATIC_TTL_S", c.web_source_cache_static_ttl_s,
+    )
     c.embedding_api_url = os.environ.get("AGI_EMBEDDING_API_URL", c.embedding_api_url)
     c.embedding_api_key = os.environ.get("AGI_EMBEDDING_API_KEY", c.embedding_api_key)
     c.embedding_model = os.environ.get("AGI_EMBEDDING_MODEL", c.embedding_model)
@@ -544,6 +652,10 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.neo4j_user = os.environ.get("AGI_NEO4J_USER", c.neo4j_user)
     c.neo4j_password = os.environ.get("AGI_NEO4J_PASSWORD", c.neo4j_password)
     c.neo4j_max_hops = _env_int("AGI_NEO4J_MAX_HOPS", c.neo4j_max_hops)
+    if "AGI_SEARCH_API_KEYS" in os.environ:
+        c.search_api_keys = _env_list("AGI_SEARCH_API_KEYS", c.search_api_keys)
+    elif "TAVILY_API_KEYS" in os.environ:
+        c.search_api_keys = _env_list("TAVILY_API_KEYS", c.search_api_keys)
     c.search_api_key = os.environ.get("AGI_SEARCH_API_KEY", os.environ.get("TAVILY_API_KEY", c.search_api_key))
     c.search_api_url = os.environ.get("AGI_SEARCH_API_URL", os.environ.get("TAVILY_API_URL", c.search_api_url))
     c.skillhub_enabled = _env_bool("AGI_SKILLHUB_ENABLED", c.skillhub_enabled)
@@ -576,6 +688,21 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.graph_race_timeout_ms = _env_int("AGI_GRAPH_RACE_TIMEOUT_MS", c.graph_race_timeout_ms)
     c.graph_enable_racing = _env_bool("AGI_GRAPH_ENABLE_RACING", c.graph_enable_racing)
     c.graph_readonly_resume_enabled = _env_bool("AGI_GRAPH_READONLY_RESUME_ENABLED", c.graph_readonly_resume_enabled)
+    c.intent_shadow_enabled = _env_bool("AGI_INTENT_SHADOW_ENABLED", c.intent_shadow_enabled)
+    c.intent_shadow_user_ids = _env_list("AGI_INTENT_SHADOW_USER_IDS", c.intent_shadow_user_ids)
+    c.hybrid_intent_shadow_enabled = _env_bool(
+        "AGI_HYBRID_INTENT_SHADOW_ENABLED", c.hybrid_intent_shadow_enabled,
+    )
+    c.hybrid_intent_shadow_timeout_s = _env_int(
+        "AGI_HYBRID_INTENT_SHADOW_TIMEOUT_S", c.hybrid_intent_shadow_timeout_s,
+    )
+    c.hybrid_intent_shadow_max_pending = _env_int(
+        "AGI_HYBRID_INTENT_SHADOW_MAX_PENDING", c.hybrid_intent_shadow_max_pending,
+    )
+    c.hybrid_intent_shadow_max_completion_tokens = _env_int(
+        "AGI_HYBRID_INTENT_SHADOW_MAX_COMPLETION_TOKENS",
+        c.hybrid_intent_shadow_max_completion_tokens,
+    )
     c.run_shadow_write_enabled = _env_bool("AGI_RUN_SHADOW_WRITE", c.run_shadow_write_enabled)
     c.run_lease_seconds = _env_int("AGI_RUN_LEASE_SECONDS", c.run_lease_seconds)
     c.run_heartbeat_interval_seconds = _env_int(
@@ -880,6 +1007,19 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.conversation_summary_keep_recent_messages = 6
     if c.conversation_summary_max_chars <= 0:
         c.conversation_summary_max_chars = 900
+    if c.web_source_cache_dynamic_ttl_s <= 0:
+        c.web_source_cache_dynamic_ttl_s = 120
+    if c.web_source_cache_static_ttl_s <= 0:
+        c.web_source_cache_static_ttl_s = 900
+    if c.hybrid_intent_shadow_timeout_s <= 0:
+        c.hybrid_intent_shadow_timeout_s = 45
+    if c.hybrid_intent_shadow_max_pending <= 0:
+        c.hybrid_intent_shadow_max_pending = 4
+    if c.hybrid_intent_shadow_max_completion_tokens < 512:
+        c.hybrid_intent_shadow_max_completion_tokens = 2048
+    c.web_source_cache_dir = os.path.abspath(os.path.expanduser(
+        c.web_source_cache_dir or os.path.join(PROJECT_ROOT, ".cache", "web-source")
+    ))
     c.skillhub_data_dir = os.path.abspath(os.path.expanduser(c.skillhub_data_dir or os.path.join(PROJECT_ROOT, "data", "skillhub")))
     c.llm_provider = (c.llm_provider or "").strip()
     c.llm_reasoning_effort = (c.llm_reasoning_effort or "").strip().lower()
@@ -896,5 +1036,26 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
             c.llm_provider = "openai-compatible"
         else:
             c.llm_provider = "mock"
+    c.vision_provider = (c.vision_provider or c.llm_provider or "openai-compatible").strip()
+    c.vision_reasoning_effort = (c.vision_reasoning_effort or "").strip().lower()
+    if c.vision_reasoning_effort not in {"", "low", "medium", "high"}:
+        logger.warning(
+            "忽略无效视觉推理强度 AGI_VISION_REASONING_EFFORT=%r",
+            c.vision_reasoning_effort,
+        )
+        c.vision_reasoning_effort = ""
+    normalized_vision_order: List[str] = []
+    vision_aliases = {"main": "primary", "agi": "primary", "terra": "primary"}
+    for raw_provider in c.vision_provider_order:
+        provider = vision_aliases.get(str(raw_provider).strip().lower(), str(raw_provider).strip().lower())
+        if provider in {"primary", "mimo"} and provider not in normalized_vision_order:
+            normalized_vision_order.append(provider)
+    c.vision_provider_order = normalized_vision_order or ["primary", "mimo"]
+    if c.vision_timeout_s <= 0:
+        c.vision_timeout_s = max(1, c.llm_timeout_s)
+    if c.vision_circuit_cooldown_s <= 0:
+        c.vision_circuit_cooldown_s = 60
+    if c.vision_stream is None:
+        c.vision_stream = bool(c.vision_reasoning_effort)
 
     return c
