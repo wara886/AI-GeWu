@@ -83,3 +83,13 @@ benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/*
 !benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-source-frozen-qrel-listwise.json
 benchmarks/rag-benchmark/results/review/
 benchmarks/rag-benchmark/data/golden_queries/v2_20/double_review.csv
+
+# Owner-scoped client routing traces can contain redacted private queries.
+# Keep review candidates local; only separately adjudicated aggregate reports
+# may be promoted into the tracked Agent Eval corpus.
+benchmarks/agent-eval/private/
+
+# Agent Eval runs generate raw traces, model caches and iterative experiment
+# outputs.  Keep the result workspace local by default; promote only the
+# protocol-linked reports needed for reproducibility with `git add -f`.
+benchmarks/agent-eval/results/*
