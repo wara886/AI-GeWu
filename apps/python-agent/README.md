@@ -1,6 +1,6 @@
 # Python Agent Runtime
 
-This module contains the Python implementation of the AGI-saber Agent runtime.
+This module contains the Python implementation of the AI-GeWu (格物) Agent runtime.
 
 ## Responsibilities
 

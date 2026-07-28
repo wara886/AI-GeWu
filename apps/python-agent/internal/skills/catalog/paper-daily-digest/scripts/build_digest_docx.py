@@ -251,7 +251,7 @@ def configure_document(doc: Document) -> None:
     styles["Heading 3"].paragraph_format.space_after = Pt(4)
     footer = section.footer.paragraphs[0]
     footer.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    run = footer.add_run("AGI-Saber · 论文前沿日报　")
+    run = footer.add_run("AI-GeWu · 论文前沿日报　")
     set_run_font(run, size=8, color="64748B")
     page_field = OxmlElement("w:fldSimple")
     page_field.set(qn("w:instr"), "PAGE")

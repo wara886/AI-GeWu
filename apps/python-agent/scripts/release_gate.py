@@ -56,7 +56,7 @@ def _probe_llm_provider(base_url: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run AGI-Saber local release gates.")
+    parser = argparse.ArgumentParser(description="Run AI-GeWu local release gates.")
     parser.add_argument("--base-url", default="", help="Also run live client checks against this URL.")
     parser.add_argument("--rag-quality", action="store_true", help="Run the 49-case direct RAG gate suite.")
     args = parser.parse_args()

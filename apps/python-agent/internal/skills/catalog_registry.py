@@ -43,7 +43,7 @@ def build_marketplace(manifest_type: Type) -> Dict[str, object]:
                 "论文下载", "论文下载skill", "论文下载 skill", "论文下载技能", "下载论文skill", "下载论文 skill",
                 "非成像光学前沿", "agent前沿论文", "agent 前沿论文", "再下载两篇论文", "追加两篇论文", "paper-daily-digest",
             ],
-            "https://github.com/wara886/AGI-saber",
+            "https://github.com/wara886/AI-GeWu",
             ["network:academic-search", "filesystem:papers", "document:write"],
             version="1.4.0",
             network_required=True,

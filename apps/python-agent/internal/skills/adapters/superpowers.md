@@ -1,4 +1,4 @@
-# Superpowers 在 AI-Saber 中的专属适配
+# Superpowers 在 AI-GeWu 中的专属适配
 
 真实调用链：原生 JS `frontend/index.html::deleteDocument` → FastAPI `handler.py::delete_document` → `infra.py::delete_uploaded_document_status` → `_process_delete_consistency_job` / `_delete_external_strict` → PostgreSQL、Elasticsearch、Milvus、Neo4j；Kafka记录审计。不得改写成 Vue/React、MySQL 或不存在的函数。
 

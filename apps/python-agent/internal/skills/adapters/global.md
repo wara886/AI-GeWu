@@ -1,8 +1,8 @@
-# AI-Saber 全局 Skill 适配
+# AI-GeWu 全局 Skill 适配
 
-仅在 Skill 已命中时应用本层。先判断用户讨论的是 AI-Saber 本项目还是外部系统；只有与本项目相关时，才引用下面的组件，不能把项目技术栈强加给无关问题。
+仅在 Skill 已命中时应用本层。先判断用户讨论的是 AI-GeWu 本项目还是外部系统；只有与本项目相关时，才引用下面的组件，不能把项目技术栈强加给无关问题。
 
-- AI-Saber 主服务是 Python + FastAPI/Uvicorn。PostgreSQL 是结构化状态和 RAG 元数据的事实源；知识库使用 Elasticsearch BM25、Milvus 向量检索与 Neo4j 图检索，Kafka 承载审计事件，命令和代码执行应经过 Docker 沙箱。
+- AI-GeWu 主服务是 Python + FastAPI/Uvicorn。PostgreSQL 是结构化状态和 RAG 元数据的事实源；知识库使用 Elasticsearch BM25、Milvus 向量检索与 Neo4j 图检索，Kafka 承载审计事件，命令和代码执行应经过 Docker 沙箱。
 - 优先使用仓库现有代码、API 返回、任务 trace、服务终端输出、数据库状态和自动化测试作为证据。未检查前不得假设存在 `/var/log/app`、MySQL、Redis、Kubernetes 或其他组件，也不得编造表名、目录、命令和监控数据。
 - Skill 只提供工作方法，不会自动获得额外工具权限。联网、文件、数据库、命令和外部 IO 必须遵守当前请求权限；不得输出密钥，不得执行未经用户授权的破坏性操作。
 - 用户只要求分析时，先给证据和结论，不修改代码。用户要求修复时，先稳定复现，再做最小改动，逐项测试并报告真实结果。

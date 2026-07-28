@@ -365,7 +365,7 @@ class AcceptanceRun:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run full AGI-Saber release acceptance.")
+    parser = argparse.ArgumentParser(description="Run full AI-GeWu release acceptance.")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--include-external", action="store_true", help="Test live weather and Tavily search.")
     parser.add_argument("--output", default="results/release_acceptance.json")

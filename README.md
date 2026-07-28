@@ -1,13 +1,43 @@
-# AGI-saber
+# 格物 GeWu
 
-AI 时代的个人学习与科研智能助手。
+> **AI-GeWu**：面向个人学习与科研的多模态 Agent 系统。
+
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](apps/python-agent/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-SSE-009688?logo=fastapi&logoColor=white)](apps/python-agent/main.py)
+[![RAG](https://img.shields.io/badge/RAG-Milvus%20%2B%20ES%20%2B%20Neo4j-6253E1)](docs/architecture.md)
+[![Tests](https://img.shields.io/badge/Python-711%20passed-2EA44F)](apps/python-agent/tests/)
+
+“格物”取自“格物致知”：不是只生成一段看似正确的回答，而是把**检索证据、工具执行、
+过程状态和最终产物**连接成可追踪、可恢复、可验证的个人研究工作流。
 
 后端位于 `apps/python-agent/`，使用 Python、FastAPI 和 SSE，提供通用对话、
 混合 RAG、记忆、工具、Skill、沙箱、文档库、任务快照和状态接口；前端是
 原有单页客户端与渐进迁移的 Vue 3 + Pinia 工具组件，由同一个 FastAPI 服务托管，启动后
 直接访问 `http://127.0.0.1:8080`。
 
-![AGI-Saber 客户端](docs/assets/client-desktop.jpg)
+![AI-GeWu 客户端](docs/assets/client-desktop.jpg)
+
+## 项目亮点
+
+| 能力 | 实现 |
+| --- | --- |
+| Hybrid GraphRAG | Milvus Dense、Elasticsearch BM25、Neo4j 图召回，经 RRF、metadata 增强与 reranker 融合；无证据时明确回退 |
+| 分层记忆 | 短期会话、滚动摘要、长期语义记忆与用户偏好，按 owner 隔离并支持 TTL、去重和演化 |
+| 可恢复 Agent Runtime | TaskGraph/DAG、受限并行、First-success-wins、trace、snapshot、replay、resume、cancel 与 replan |
+| 科研 Skill | 每日筛选非成像光学与 Agent 论文，去重下载、证据核验并生成含图表的 Word 日报 |
+| 多模态输入 | 支持图片理解和 MP3/WAV 转写，转写产物保存为用户隔离的 Markdown |
+| 安全执行 | Docker 沙箱、网络隔离、只读根文件系统、能力移除、资源限制和 Kafka 审计 |
+
+### 可复现评测基线
+
+- RAG 语料：**1,500 篇文档、18,307 chunks、150 条冻结查询**。
+- v2.19 retrieval-only：**NDCG@10 0.7246、Recall@10 0.6480、Hit@10 0.9800**。
+- v2.20 的 30-query validation 上，离线 Listwise 达到 **NDCG@10 0.7927、Recall@10 0.8417**；
+  该结果尚未接管在线排序，sealed final 仍保持封存。
+- 本次品牌迁移回归：Python **711 passed**、Vue **6/6**、production build 通过；最近完整工程
+  基线还包含 Agent Eval **197 passed**、客户端路由回归 **24/24**、
+  `CLIENT_SMOKE_OK`。详细口径见 [RAG 质量策略](docs/rag_quality_policy.md) 与
+  [项目交接记录](PROJECT_HANDOFF.md)。
 
 ## 当前能力
 
@@ -219,7 +249,7 @@ SkillHub 位于 `apps/python-agent/internal/skills/skillhub.py`。当前清单�
 Skill 广场中的大多数 GitHub 项目属于参考资源，点击后跳转其来源页，不代表已经下载安装到
 本地。当前远程可安装例外只有经过白名单和固定 Commit 审计的 Superpowers 系统化调试：
 安装过程只下载指定的 `SKILL.md`，不 clone 仓库、不安装依赖、不执行远程代码。加载顺序为
-原始 Skill、AI-Saber 全局适配层、可选专属适配层；适配层只补充本项目技术栈、安全边界与
+原始 Skill、AI-GeWu 全局适配层、可选专属适配层；适配层只补充本项目技术栈、安全边界与
 证据规范，不会修改第三方 Skill 源文件，也不会授予额外工具权限。
 
 调用链：
@@ -368,3 +398,10 @@ Skill 必须处于启用状态，且 query 命中其触发词。最终响应中�
 ## 许可证
 
 仓库当前未声明开源许可证。对外发布或商用前请先补充 `LICENSE`。
+
+## 品牌与兼容性
+
+项目展示名称统一为 **格物 GeWu**，客户端助手名称为 **AI-GeWu 助手**，GitHub 仓库为
+[`wara886/AI-GeWu`](https://github.com/wara886/AI-GeWu)。为避免破坏已有本地数据、环境变量、
+SSE 合同和浏览器缓存，1.x 内部仍保留 `AGI_*` 配置前缀及少量 `agi-*` 兼容标识；它们不再
+作为用户侧品牌展示。

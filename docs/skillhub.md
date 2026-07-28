@@ -19,9 +19,9 @@ SkillHub 通过渐进式披露给当前任务增加项目专用工作流。Skill
 
 ## 论文日报工作流
 
-该任务由 AI-Saber 自己执行，不是 Codex 自动化。安装或启用 Skill 不会下载论文；只有点击
-“运行今日”、调用 AI-Saber 的 `execute` API，或用户明确开启 AI-Saber 每日计划时才会真正
-运行。每日计划默认关闭，启动 Codex 或打开 AI-Saber 都不会隐式创建任务。
+该任务由 AI-GeWu 自己执行，不是 Codex 自动化。安装或启用 Skill 不会下载论文；只有点击
+“运行今日”、调用 AI-GeWu 的 `execute` API，或用户明确开启 AI-GeWu 每日计划时才会真正
+运行。每日计划默认关闭，启动 Codex 或打开 AI-GeWu 都不会隐式创建任务。
 
 默认输出目录为 `apps/python-agent/papers/user-<hash>/tasks/<task-id>/YYYY-MM-DD/`，每次执行目录不可变：
 
@@ -55,7 +55,7 @@ Times New Roman 小四。图片以内嵌对象居中放置并限制最大宽高�
 4. 展开过程面板查看命中原因、相似度、版本、权限和本地文件。
 5. 不再需要时停用或卸载；停用后下一轮不会再注入，卸载会删除该用户本地 bundle。
 
-## AI-Saber 适配层
+## AI-GeWu 适配层
 
 适配层只在 Skill 已命中时加载，顺序为：原始 `SKILL.md` → `adapters/global.md` → 可选的
 `adapters/<skill-id>.md`。后加载的适配层优先约束第三方 Skill 中的通用示例。

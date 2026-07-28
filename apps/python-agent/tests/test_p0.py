@@ -4156,7 +4156,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("function processRowsFromData", html)
         self.assertIn("function streamProcessEvent", html)
         self.assertIn("思考 / 动作 / 观察 / 沙箱 / 检索", html)
-        self.assertIn("AI-Saber 助手", html)
+        self.assertIn("AI-GeWu 助手", html)
         self.assertIn("step-sandbox", html)
         self.assertIn("step-retrieval", html)
         self.assertIn("工具结果", html)
@@ -8470,7 +8470,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("不要使用用户偏好", prompt)
 
         answer = agent._identity_answer("你用的什么模型？")
-        self.assertIn("AGI-saber Agent 助手", answer)
+        self.assertIn("AI-GeWu 助手", answer)
         self.assertIn("mimo-v2.5", answer)
         self.assertIn("mimo", answer)
         self.assertIn("不是 mock", answer)
@@ -8486,7 +8486,7 @@ class P0BaselineTests(unittest.TestCase):
 
         answer = agent._identity_answer("你是谁？")
 
-        self.assertEqual(answer, "我是 AGI-saber Agent 助手，可以帮你做知识库问答、工具调用和任务执行。")
+        self.assertEqual(answer, "我是 AI-GeWu 助手，可以帮你做知识库问答、工具调用和任务执行。")
         self.assertNotIn("provider", answer)
         self.assertNotIn("embedding", answer)
         self.assertNotIn("mock", answer.lower())

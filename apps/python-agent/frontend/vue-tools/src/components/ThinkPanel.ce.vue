@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ChevronRight, LoaderCircle, Sparkles } from '@lucide/vue'
 
 const props = defineProps({
-  label: { type: String, default: 'AI-Saber 助手' },
+  label: { type: String, default: 'AI-GeWu 助手' },
   badge: { type: String, default: '处理过程' },
   tone: { type: String, default: 'react' },
   payload: { type: String, default: '' },

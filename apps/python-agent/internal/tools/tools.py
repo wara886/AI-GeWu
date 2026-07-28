@@ -1128,7 +1128,7 @@ def _official_document_metadata(query: str) -> tuple[List[Dict[str, Any]], Dict[
         response = requests.get(
             endpoint,
             headers={
-                "User-Agent": "AGI-Saber/1.0 (+https://github.com/wara886/AGI-saber)",
+                "User-Agent": "AI-GeWu/1.0 (+https://github.com/wara886/AI-GeWu)",
                 "Range": "bytes=0-262143",
             },
             timeout=(3.05, 6),
@@ -1193,7 +1193,7 @@ def _openalex_doi_metadata(query: str) -> tuple[List[Dict[str, Any]], Dict[str, 
         try:
             response = requests.get(
                 endpoint,
-                headers={"User-Agent": "AGI-Saber/1.0 (+https://github.com/wara886/AGI-saber)"},
+                headers={"User-Agent": "AI-GeWu/1.0 (+https://github.com/wara886/AI-GeWu)"},
                 timeout=(3.05, 6),
                 allow_redirects=False,
             )
@@ -1267,7 +1267,7 @@ def _observe_live_policy_result(
                 response = requests.get(
                     url,
                     headers={
-                        "User-Agent": "AGI-Saber/1.0 (+https://github.com/wara886/AGI-saber)",
+                        "User-Agent": "AI-GeWu/1.0 (+https://github.com/wara886/AI-GeWu)",
                         "Range": "bytes=0-262143",
                     },
                     timeout=(3.05, 5 if attempt == 0 else 3),

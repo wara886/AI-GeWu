@@ -7,10 +7,10 @@ description: Build a daily, traceable four-paper research digest by finding and 
 
 Produce one reproducible run under an immutable per-user task directory containing four PDFs, `manifest.json`, analysis JSON, optional figures, and a Chinese `.docx` report.
 
-This workflow belongs to the AI-Saber application. Installing or enabling the
-Skill only makes it available to AI-Saber and must not start a download when
-Codex or AI-Saber opens. A real run requires an explicit AI-Saber UI/API command,
-or an AI-Saber schedule that the user explicitly enabled; schedules are disabled
+This workflow belongs to the AI-GeWu application. Installing or enabling the
+Skill only makes it available to AI-GeWu and must not start a download when
+Codex or AI-GeWu opens. A real run requires an explicit AI-GeWu UI/API command,
+or an AI-GeWu schedule that the user explicitly enabled; schedules are disabled
 by default.
 
 Use `dry-run` first when the user asks what will happen or explicitly says not
@@ -47,7 +47,7 @@ Application endpoints:
 - `POST /api/skills/paper-daily-digest/run` with `mode=dry-run` to preview without network or file writes.
 - The same endpoint with `mode=execute` to queue the trusted workflow.
 - `GET /api/skills/paper-daily-digest/tasks/{task_id}` to inspect progress, errors, trace, and artifacts.
-- `POST /api/skills/paper-daily-digest/schedule` to explicitly enable or disable an AI-Saber persistent daily run; the default proposed time is 08:00 Asia/Shanghai, but the schedule remains off until the user enables it.
+- `POST /api/skills/paper-daily-digest/schedule` to explicitly enable or disable an AI-GeWu persistent daily run; the default proposed time is 08:00 Asia/Shanghai, but the schedule remains off until the user enables it.
 
 ## Selection guardrails
 

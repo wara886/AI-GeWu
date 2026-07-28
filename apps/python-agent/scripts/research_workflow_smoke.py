@@ -341,7 +341,7 @@ def run(base_url: str, output_json: Path, output_report: Path) -> Dict[str, Any]
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run the AGI-Saber non-imaging optics research workflow.")
+    parser = argparse.ArgumentParser(description="Run the AI-GeWu non-imaging optics research workflow.")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080")
     parser.add_argument("--output", default="results/research_workflow_smoke.json")
     parser.add_argument("--report", default="results/cpc_research_report.md")

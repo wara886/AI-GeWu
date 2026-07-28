@@ -3792,7 +3792,7 @@ class UnifiedAgent:
                     for adapter in adapters
                 )
                 block += (
-                    "\n\nAI-Saber adaptation (higher priority than generic examples in the Skill):\n"
+                    "\n\nAI-GeWu adaptation (higher priority than generic examples in the Skill):\n"
                     + adapter_text
                 )
             blocks.append(block)
@@ -4250,8 +4250,8 @@ class UnifiedAgent:
         provider = getattr(self.cfg, "llm_provider", "") or "unknown"
         model = getattr(self.cfg, "llm_model", "") or "unknown"
         if self._wants_model_identity_detail(query):
-            return f"我是 AGI-saber Agent 助手，当前对话模型是 {model}，提供方是 {provider}，不是 mock。"
-        return "我是 AGI-saber Agent 助手，可以帮你做知识库问答、工具调用和任务执行。"
+            return f"我是 AI-GeWu 助手，当前对话模型是 {model}，提供方是 {provider}，不是 mock。"
+        return "我是 AI-GeWu 助手，可以帮你做知识库问答、工具调用和任务执行。"
 
     # ── 路由判断 ────────────────────────────────────────────────────────────
 

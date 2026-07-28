@@ -166,7 +166,7 @@ def run(base_url: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Smoke test the local AGI-saber demo client.")
+    parser = argparse.ArgumentParser(description="Smoke test the local AI-GeWu demo client.")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     args = parser.parse_args()
     try:

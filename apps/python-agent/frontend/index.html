@@ -3,9 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AI-Saber 助手</title>
+<title>AI-GeWu 助手</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260722-s1-auth3">
+<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260728-gewu1">
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2091,7 +2091,7 @@ body {
   <div class="sidebar-logo">
     <div class="logo-mark">✦</div>
     <div>
-      <div class="logo-name">AI-Saber 助手</div>
+      <div class="logo-name">AI-GeWu 助手</div>
       <div class="logo-sub">学习 · 检索 · 执行</div>
     </div>
   </div>
@@ -4229,7 +4229,7 @@ function vuePanelPayload(value) {
   return encodeURIComponent(JSON.stringify(value ?? null));
 }
 
-function buildProcessPanelHtml({ label = 'AI-Saber 助手', badgeText = '处理中', badgeClass = 'badge-react', rows = [], open = false, running = false } = {}) {
+function buildProcessPanelHtml({ label = 'AI-GeWu 助手', badgeText = '处理中', badgeClass = 'badge-react', rows = [], open = false, running = false } = {}) {
   const cleanRows = Array.isArray(rows) ? rows.filter(Boolean) : [];
   if (!cleanRows.length) return '';
   const tone = String(badgeClass || 'badge-react').replace(/^badge-/, '');
@@ -4405,21 +4405,21 @@ function processPanelMeta(data) {
   const mode = data?.mode || 'chat';
   if (mode === 'rag') {
     const gate = ragEvidenceState(data?.rag_diagnostics || data?.diagnostics || {});
-    return { label: 'AI-Saber 助手', badgeText: gate.badgeText, badgeClass: gate.badgeClass };
+    return { label: 'AI-GeWu 助手', badgeText: gate.badgeText, badgeClass: gate.badgeClass };
   }
-  if (mode === 'web') return { label: 'AI-Saber 助手', badgeText: '联网增强', badgeClass: 'badge-tool' };
-  if (mode === 'hybrid') return { label: 'AI-Saber 助手', badgeText: '知识库 + 联网', badgeClass: 'badge-tool' };
-  if (mode === 'skill') return { label: 'AI-Saber 助手', badgeText: 'Skill 已命中', badgeClass: 'badge-react' };
-  if (mode === 'tool') return { label: 'AI-Saber 助手', badgeText: '工具调用', badgeClass: 'badge-tool' };
-  if (mode === 'react') return { label: 'AI-Saber 助手', badgeText: 'ReAct', badgeClass: 'badge-react' };
-  if (mode === 'subagents') return { label: 'AI-Saber 助手', badgeText: '多智能体', badgeClass: 'badge-react' };
-  if (mode === 'memory') return { label: 'AI-Saber 助手', badgeText: '记忆', badgeClass: 'badge-memory' };
+  if (mode === 'web') return { label: 'AI-GeWu 助手', badgeText: '联网增强', badgeClass: 'badge-tool' };
+  if (mode === 'hybrid') return { label: 'AI-GeWu 助手', badgeText: '知识库 + 联网', badgeClass: 'badge-tool' };
+  if (mode === 'skill') return { label: 'AI-GeWu 助手', badgeText: 'Skill 已命中', badgeClass: 'badge-react' };
+  if (mode === 'tool') return { label: 'AI-GeWu 助手', badgeText: '工具调用', badgeClass: 'badge-tool' };
+  if (mode === 'react') return { label: 'AI-GeWu 助手', badgeText: 'ReAct', badgeClass: 'badge-react' };
+  if (mode === 'subagents') return { label: 'AI-GeWu 助手', badgeText: '多智能体', badgeClass: 'badge-react' };
+  if (mode === 'memory') return { label: 'AI-GeWu 助手', badgeText: '记忆', badgeClass: 'badge-memory' };
   if (mode === 'multimodal') return {
-    label: 'AI-Saber 助手',
+    label: 'AI-GeWu 助手',
     badgeText: data?.kind === 'audio' ? '语音转写' : '图片解析',
     badgeClass: 'badge-react'
   };
-  return { label: 'AI-Saber 助手', badgeText: '处理过程', badgeClass: 'badge-react' };
+  return { label: 'AI-GeWu 助手', badgeText: '处理过程', badgeClass: 'badge-react' };
 }
 
 function sandboxArtifactHtml(toolCall = {}) {
@@ -4786,7 +4786,7 @@ function buildStreamEventHtml(events) {
   if (!rows.length) return '';
   const stepRows = rows.map(item => processStepHtml(item.stepType || 'thought', item.title || item.label || '', item.detail || ''));
   return buildProcessPanelHtml({
-    label: 'AI-Saber 助手',
+    label: 'AI-GeWu 助手',
     badgeText: '处理中',
     badgeClass: 'badge-react',
     rows: stepRows,
@@ -5421,6 +5421,6 @@ if (sessions.length > 0) {
   // don't auto-switch, just show sessions in sidebar
 }
 </script>
-<script type="module" src="/assets/vue-tools/app.js?v=20260722-s1-auth3"></script>
+<script type="module" src="/assets/vue-tools/app.js?v=20260728-gewu1"></script>
 </body>
 </html>

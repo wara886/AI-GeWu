@@ -1,4 +1,4 @@
-# AI-Saber — AI learning assistant backend (Python)
+# AI-GeWu — AI learning and research assistant backend (Python)
 #
 # 启动入口：
 # - 加载配置（路径与 cwd 解耦）
@@ -81,7 +81,7 @@ def main():
 def print_banner(cfg, inf):
     addr = f":{cfg.server_port}"
     print("========================================")
-    print("AI-Saber 助手启动成功")
+    print("AI-GeWu 助手启动成功")
     print("========================================")
     print(f"[INFO] Service       http://localhost{addr}")
     print(f"[INFO] 通用模型           {cfg.llm_model}")

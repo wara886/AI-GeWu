@@ -27,7 +27,7 @@ OPENALEX = "https://api.openalex.org/works"
 SEMANTIC_SCHOLAR = "https://api.semanticscholar.org/graph/v1/paper/search"
 ARXIV = "https://export.arxiv.org/api/query"
 UNPAYWALL = "https://api.unpaywall.org/v2"
-USER_AGENT = "AGI-Saber-Paper-Digest/1.2 (lawful open-access research workflow)"
+USER_AGENT = "AI-GeWu-Paper-Digest/1.2 (lawful open-access research workflow)"
 TRACKS = {
     "non-imaging-optics": {
         "queries": (
