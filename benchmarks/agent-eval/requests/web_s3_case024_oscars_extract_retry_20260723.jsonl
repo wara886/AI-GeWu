@@ -1,2 +1,0 @@
-{"snapshot_id":"web-snapshot-s3a-024-q1","query":"2026 Oscars Best Picture winner","urls":["https://www.oscars.org/oscars/ceremonies/2026"],"extract_depth":"basic","max_chunks_per_source":3,"uses_reference_answer":false}
-{"snapshot_id":"web-snapshot-s3a-024-q2","query":"2026 Oscars Directing winner director","urls":["https://www.oscars.org/oscars/ceremonies/2026"],"extract_depth":"basic","max_chunks_per_source":3,"uses_reference_answer":false}

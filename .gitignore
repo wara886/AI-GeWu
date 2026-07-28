@@ -42,18 +42,17 @@ apps/python-agent/data/multimodal/
 # internal/skills/catalog tracked, but never commit research PDFs or reports.
 apps/python-agent/papers/
 
-# Local implementation comparison notes.
-docs/go_alignment_status.md
-docs/go_python_runtime_alignment.md
-PROJECT_HANDOFF.md
+# Local working notes are not part of the public repository.
+/docs/
+/*HANDOFF*.md
 
 最终简历杀器.md
 interview_prep*
 *面试*
 *简历*
 
-# Local benchmark experiment outputs. Keep promoted summaries/docs tracked
-# explicitly; leave large exploratory result folders local by default.
+# Local benchmark experiment outputs. Keep only promoted artifacts tracked;
+# leave large exploratory result folders local by default.
 benchmarks/rag-benchmark/results/experiments/v2-4-p1-routes/
 benchmarks/rag-benchmark/results/experiments/v2-5-metadata-boost-no-rerank/
 benchmarks/rag-benchmark/results/experiments/v2-5-metadata-boost-rerank/
@@ -74,9 +73,8 @@ benchmarks/rag-benchmark/results/experiments/v2-16-metadata-symbol-boost/
 benchmarks/rag-benchmark/results/experiments/v2-17-exact-symbol-weight/
 benchmarks/rag-benchmark/results/experiments/v2-18-exact-symbol-strong/
 
-# v2.20 keeps frozen summaries and adjudication proof in Git. Candidate dumps,
-# listwise caches, review hand-off bundles, and intermediate review directories
-# are reproducible local artifacts and can exceed 100 MB.
+# v2.20 keeps frozen summaries in Git. Candidate dumps, listwise caches and
+# intermediate review directories are reproducible local artifacts.
 benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/*
 !benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-frozen-qrel.json
 !benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-frozen-qrel-listwise.json
@@ -88,6 +86,10 @@ benchmarks/rag-benchmark/data/golden_queries/v2_20/double_review.csv
 # Keep review candidates local; only separately adjudicated aggregate reports
 # may be promoted into the tracked Agent Eval corpus.
 benchmarks/agent-eval/private/
+benchmarks/agent-eval/docs/
+benchmarks/agent-eval/inbox/
+benchmarks/agent-eval/requests/
+benchmarks/agent-eval/reviews/
 
 # Agent Eval runs generate raw traces, model caches and iterative experiment
 # outputs.  Keep the result workspace local by default; promote only the

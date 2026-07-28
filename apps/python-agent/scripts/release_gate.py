@@ -15,7 +15,7 @@ from typing import List
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = APP_ROOT.parents[1]
-BASELINE_PATH = REPO_ROOT / "docs" / "release_baseline.json"
+BASELINE_PATH = APP_ROOT / "config" / "release_baseline.json"
 
 
 def _run(name: str, command: List[str], cwd: Path) -> str:

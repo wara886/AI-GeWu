@@ -1,21 +1,18 @@
 # 格物 GeWu
 
-> **AI-GeWu**：面向个人学习与科研的多模态 Agent 系统。
+> **AI-GeWu**：个人研究 Agent 工作台。
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](apps/python-agent/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-SSE-009688?logo=fastapi&logoColor=white)](apps/python-agent/main.py)
-[![RAG](https://img.shields.io/badge/RAG-Milvus%20%2B%20ES%20%2B%20Neo4j-6253E1)](docs/architecture.md)
+[![RAG](https://img.shields.io/badge/RAG-Milvus%20%2B%20ES%20%2B%20Neo4j-6253E1)](#可复现评测基线)
 [![Tests](https://img.shields.io/badge/Python-711%20passed-2EA44F)](apps/python-agent/tests/)
-
-“格物”取自“格物致知”：不是只生成一段看似正确的回答，而是把**检索证据、工具执行、
-过程状态和最终产物**连接成可追踪、可恢复、可验证的个人研究工作流。
 
 后端位于 `apps/python-agent/`，使用 Python、FastAPI 和 SSE，提供通用对话、
 混合 RAG、记忆、工具、Skill、沙箱、文档库、任务快照和状态接口；前端是
 原有单页客户端与渐进迁移的 Vue 3 + Pinia 工具组件，由同一个 FastAPI 服务托管，启动后
 直接访问 `http://127.0.0.1:8080`。
 
-![AI-GeWu 客户端](docs/assets/client-desktop.jpg)
+![AI-GeWu 客户端](assets/client-desktop.jpg)
 
 ## 项目亮点
 
@@ -35,9 +32,7 @@
 - v2.20 的 30-query validation 上，离线 Listwise 达到 **NDCG@10 0.7927、Recall@10 0.8417**；
   该结果尚未接管在线排序，sealed final 仍保持封存。
 - 本次品牌迁移回归：Python **711 passed**、Vue **6/6**、production build 通过；最近完整工程
-  基线还包含 Agent Eval **197 passed**、客户端路由回归 **24/24**、
-  `CLIENT_SMOKE_OK`。详细口径见 [RAG 质量策略](docs/rag_quality_policy.md) 与
-  [项目交接记录](PROJECT_HANDOFF.md)。
+  基线还包含 Agent Eval **217 passed**、客户端路由回归 **24/24** 和 `CLIENT_SMOKE_OK`。
 
 ## 当前能力
 
@@ -103,8 +98,6 @@ flowchart TB
   API --> SkillHub["Curated SkillHub"]
   API --> Kafka["Kafka Audit"]
 ```
-
-更详细的组件职责和边界见 [架构文档](docs/architecture.md)。
 
 ## 技术栈
 
@@ -333,7 +326,7 @@ SSE 事件主要包括：`start`、`stage`、`route`、`memory`、`graph_ready`�
 │   │   └── handler/             # FastAPI 路由和 SSE 协议
 │   ├── scripts/                 # 导入、smoke、发布门禁
 │   └── docker-compose.yml       # 本地基础设施与应用容器
-└── docs/                        # 架构与运行手册
+└── benchmarks/                  # RAG 与 Agent 可复现评测资产
 ```
 
 ## 数据与持久化
@@ -398,10 +391,3 @@ Skill 必须处于启用状态，且 query 命中其触发词。最终响应中�
 ## 许可证
 
 仓库当前未声明开源许可证。对外发布或商用前请先补充 `LICENSE`。
-
-## 品牌与兼容性
-
-项目展示名称统一为 **格物 GeWu**，客户端助手名称为 **AI-GeWu 助手**，GitHub 仓库为
-[`wara886/AI-GeWu`](https://github.com/wara886/AI-GeWu)。为避免破坏已有本地数据、环境变量、
-SSE 合同和浏览器缓存，1.x 内部仍保留 `AGI_*` 配置前缀及少量 `agi-*` 兼容标识；它们不再
-作为用户侧品牌展示。

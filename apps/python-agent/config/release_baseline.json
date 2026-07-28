@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "release_date": "2026-07-13",
-  "product": "AGI-Saber Python Agent",
+  "product": "AI-GeWu Agent",
   "branch": "main",
   "quality_gates": {
     "minimum_unit_tests": 352,
@@ -18,9 +18,9 @@
     "artifact": "benchmarks/rag-benchmark/results/experiments/v2-19-metadata-final-score/retrieval_bge_candidate_grid_formal.json",
     "metrics": {
       "ndcg@10": 0.7246,
-      "recall@10": 0.6480,
-      "hit_rate@10": 0.9800,
-      "hit_rate@1": 0.8600
+      "recall@10": 0.648,
+      "hit_rate@10": 0.98,
+      "hit_rate@1": 0.86
     }
   }
 }
