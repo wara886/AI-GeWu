@@ -1,16 +1,31 @@
-# 格物 GeWu
+<div align="center">
 
-> **AI-GeWu**：个人研究 Agent 工作台。
+<h1>格物 GeWu</h1>
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](apps/python-agent/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-SSE-009688?logo=fastapi&logoColor=white)](apps/python-agent/main.py)
-[![RAG](https://img.shields.io/badge/RAG-Milvus%20%2B%20ES%20%2B%20Neo4j-6253E1)](#可复现评测基线)
-[![Tests](https://img.shields.io/badge/Python-711%20passed-2EA44F)](apps/python-agent/tests/)
+<p><strong>个人研究 Agent 工作台</strong><br/>让专有知识、工具执行、长期记忆与科研交付进入同一条可追踪工作流</p>
 
-后端位于 `apps/python-agent/`，使用 Python、FastAPI 和 SSE，提供通用对话、
-混合 RAG、记忆、工具、Skill、沙箱、文档库、任务快照和状态接口；前端是
-原有单页客户端与渐进迁移的 Vue 3 + Pinia 工具组件，由同一个 FastAPI 服务托管，启动后
-直接访问 `http://127.0.0.1:8080`。
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](apps/python-agent/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-SSE-009688?style=flat-square&logo=fastapi&logoColor=white)](apps/python-agent/main.py)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)](apps/python-agent/docker-compose.yml)
+[![GraphRAG](https://img.shields.io/badge/Hybrid_GraphRAG-Milvus_·_ES_·_Neo4j-6253E1?style=flat-square)](#可复现评测基线)
+[![Tests](https://img.shields.io/badge/Python_Tests-711_passed-2EA44F?style=flat-square)](apps/python-agent/tests/)
+[![Agent Eval](https://img.shields.io/badge/Agent_Eval-217_passed-D95784?style=flat-square)](benchmarks/agent-eval/)
+
+[项目亮点](#项目亮点) · [可复现评测](#可复现评测基线) · [快速开始](#快速开始) · [Skill 机制](#skill-机制) · [API 摘要](#api-摘要)
+
+</div>
+
+![GeWu Architecture](assets/gewu-architecture.svg)
+
+## 简介
+
+格物（GeWu）是面向个人学习与科研的本地 Agent 工作台。它将 **Hybrid GraphRAG**、
+**分层记忆**、**TaskGraph/DAG 运行时**、**工具与 Skill**、**多模态输入**和
+**可交付产物**整合到统一客户端中：既能基于专有资料给出带来源回答，也能执行联网检索、
+沙箱任务和论文工作流，并通过 trace、snapshot、replay 与 resume 保留长任务状态。
+
+后端位于 `apps/python-agent/`，由 Python、FastAPI 和 SSE 驱动；前端采用原生客户端主链与
+Vue 3 + Pinia 渐进式组件，由同一服务托管。启动后访问 `http://127.0.0.1:8080`。
 
 ![AI-GeWu 客户端](assets/client-desktop.jpg)
 
@@ -101,11 +116,14 @@ flowchart TB
 
 ## 技术栈
 
-- Backend：Python 3.10+、FastAPI、Uvicorn、Pydantic、requests。
-- RAG：BAAI/bge-m3、本地 reranker、Milvus、Elasticsearch、Neo4j、PostgreSQL。
-- Runtime：SSE、线程隔离、任务快照、Docker Sandbox、Kafka。
-- Frontend：原生客户端主链、Vue 3、Pinia、Vite、Lucide、Markdown、KaTeX、代码高亮、Mermaid。
-- LLM API：OpenAI-compatible Chat Completions，当前支持 MiMo、DeepSeek 或自定义服务。
+| 层 | 技术与职责 |
+| --- | --- |
+| Experience | 原生客户端主链 · Vue 3 · Pinia · Vite · Markdown · KaTeX · Mermaid |
+| Agent Runtime | Python 3.10+ · FastAPI · SSE · TaskGraph/DAG · Multi-Agent |
+| Retrieval | BGE-M3 · Milvus · Elasticsearch · Neo4j · RRF · Local Reranker |
+| State & Delivery | PostgreSQL · 分层记忆 · Snapshot/Trace · Word/PDF · Kafka Audit |
+| Tools & Security | Tavily · HTTP MCP · SkillHub · Docker Sandbox |
+| Model API | OpenAI-compatible Chat Completions · MiMo · DeepSeek · Custom Provider |
 
 ## 快速开始
 

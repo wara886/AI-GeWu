@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" role="img" aria-labelledby="title desc">
+  <title id="title">GeWu architecture</title>
+  <desc id="desc">Architecture of the GeWu personal research Agent workbench.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f8f7ff"/>
+      <stop offset="1" stop-color="#f2fbf8"/>
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5b4ff0"/>
+      <stop offset="1" stop-color="#16a085"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="5" stdDeviation="8" flood-color="#20233a" flood-opacity="0.10"/>
+    </filter>
+    <style>
+      .title { font: 700 48px Arial, 'Noto Sans SC', sans-serif; fill: #15172a; }
+      .subtitle { font: 400 23px Arial, 'Noto Sans SC', sans-serif; fill: #5d6476; }
+      .layer-title { font: 700 23px Arial, 'Noto Sans SC', sans-serif; }
+      .card-title { font: 700 20px Arial, 'Noto Sans SC', sans-serif; fill: #20243a; }
+      .card-sub { font: 400 15px Arial, 'Noto Sans SC', sans-serif; fill: #667085; }
+      .pill { font: 600 16px Arial, 'Noto Sans SC', sans-serif; fill: #30354f; }
+      .metric { font: 700 18px Arial, 'Noto Sans SC', sans-serif; fill: #3e36b5; }
+      .metric-sub { font: 400 13px Arial, 'Noto Sans SC', sans-serif; fill: #6e7488; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1080" rx="28" fill="url(#bg)"/>
+  <rect x="42" y="36" width="1516" height="1008" rx="28" fill="#ffffff" stroke="#e2e5ee" filter="url(#shadow)"/>
+
+  <rect x="80" y="72" width="10" height="86" rx="5" fill="url(#titleGrad)"/>
+  <text x="116" y="112" class="title">GeWu Architecture · 个人研究 Agent 工作台</text>
+  <text x="116" y="148" class="subtitle">Knowledge, tools, memory and research delivery in one traceable workflow</text>
+
+  <!-- Experience -->
+  <rect x="80" y="190" width="1440" height="112" rx="18" fill="#fff7f3" stroke="#ff9b72" stroke-width="2"/>
+  <circle cx="123" cy="246" r="25" fill="#f9733f"/>
+  <text x="115" y="254" font-family="Arial" font-size="24" font-weight="700" fill="#fff">1</text>
+  <text x="163" y="254" class="layer-title" fill="#d94f1e">Experience Layer</text>
+  <g>
+    <rect x="410" y="214" width="230" height="64" rx="12" fill="#fff" stroke="#f0c8b8"/>
+    <text x="525" y="241" text-anchor="middle" class="card-title">Vue 3 + Pinia</text>
+    <text x="525" y="263" text-anchor="middle" class="card-sub">渐进式 Web 客户端</text>
+    <rect x="658" y="214" width="250" height="64" rx="12" fill="#fff" stroke="#f0c8b8"/>
+    <text x="783" y="241" text-anchor="middle" class="card-title">Owner Isolation</text>
+    <text x="783" y="263" text-anchor="middle" class="card-sub">游客 / JWT 用户隔离</text>
+    <rect x="926" y="214" width="250" height="64" rx="12" fill="#fff" stroke="#f0c8b8"/>
+    <text x="1051" y="241" text-anchor="middle" class="card-title">SSE Process UI</text>
+    <text x="1051" y="263" text-anchor="middle" class="card-sub">路由、工具、检索与进度</text>
+    <rect x="1194" y="214" width="286" height="64" rx="12" fill="#fff" stroke="#f0c8b8"/>
+    <text x="1337" y="241" text-anchor="middle" class="card-title">Artifact Workspace</text>
+    <text x="1337" y="263" text-anchor="middle" class="card-sub">文档、论文、沙箱产物</text>
+  </g>
+
+  <!-- Runtime -->
+  <rect x="80" y="326" width="1440" height="122" rx="18" fill="#f7f5ff" stroke="#8a7cff" stroke-width="2"/>
+  <circle cx="123" cy="387" r="25" fill="#5b4ff0"/>
+  <text x="115" y="395" font-family="Arial" font-size="24" font-weight="700" fill="#fff">2</text>
+  <text x="163" y="395" class="layer-title" fill="#493ed1">Agent Runtime</text>
+  <g>
+    <rect x="370" y="350" width="184" height="74" rx="12" fill="#fff" stroke="#c9c3ff"/>
+    <text x="462" y="380" text-anchor="middle" class="card-title">FastAPI</text>
+    <text x="462" y="404" text-anchor="middle" class="card-sub">JWT · SSE · API</text>
+    <rect x="570" y="350" width="210" height="74" rx="12" fill="#fff" stroke="#c9c3ff"/>
+    <text x="675" y="380" text-anchor="middle" class="card-title">Intent Router</text>
+    <text x="675" y="404" text-anchor="middle" class="card-sub">规则 + 语义 + 约束</text>
+    <rect x="796" y="350" width="210" height="74" rx="12" fill="#fff" stroke="#c9c3ff"/>
+    <text x="901" y="380" text-anchor="middle" class="card-title">UnifiedAgent</text>
+    <text x="901" y="404" text-anchor="middle" class="card-sub">上下文与执行入口</text>
+    <rect x="1022" y="350" width="210" height="74" rx="12" fill="#fff" stroke="#c9c3ff"/>
+    <text x="1127" y="380" text-anchor="middle" class="card-title">TaskGraph / DAG</text>
+    <text x="1127" y="404" text-anchor="middle" class="card-sub">并行 · 竞速 · Replan</text>
+    <rect x="1248" y="350" width="232" height="74" rx="12" fill="#fff" stroke="#c9c3ff"/>
+    <text x="1364" y="380" text-anchor="middle" class="card-title">Multi-Agent</text>
+    <text x="1364" y="404" text-anchor="middle" class="card-sub">Research · Write · Review</text>
+  </g>
+
+  <!-- Knowledge and action -->
+  <rect x="80" y="472" width="704" height="218" rx="18" fill="#f3f9ff" stroke="#63a9ff" stroke-width="2"/>
+  <circle cx="123" cy="523" r="25" fill="#2783e8"/>
+  <text x="115" y="531" font-family="Arial" font-size="24" font-weight="700" fill="#fff">3</text>
+  <text x="163" y="531" class="layer-title" fill="#146cc8">Hybrid GraphRAG</text>
+  <text x="163" y="560" class="card-sub">Query rewrite → multi-source recall → fusion → evidence gate</text>
+  <g>
+    <rect x="112" y="590" width="142" height="66" rx="12" fill="#fff" stroke="#b9d9ff"/>
+    <text x="183" y="618" text-anchor="middle" class="pill">Milvus</text><text x="183" y="641" text-anchor="middle" class="card-sub">Dense</text>
+    <rect x="270" y="590" width="142" height="66" rx="12" fill="#fff" stroke="#b9d9ff"/>
+    <text x="341" y="618" text-anchor="middle" class="pill">Elastic</text><text x="341" y="641" text-anchor="middle" class="card-sub">BM25</text>
+    <rect x="428" y="590" width="142" height="66" rx="12" fill="#fff" stroke="#b9d9ff"/>
+    <text x="499" y="618" text-anchor="middle" class="pill">Neo4j</text><text x="499" y="641" text-anchor="middle" class="card-sub">Graph recall</text>
+    <rect x="586" y="590" width="166" height="66" rx="12" fill="#fff" stroke="#b9d9ff"/>
+    <text x="669" y="618" text-anchor="middle" class="pill">RRF + Ranker</text><text x="669" y="641" text-anchor="middle" class="card-sub">融合与重排</text>
+  </g>
+
+  <rect x="816" y="472" width="704" height="218" rx="18" fill="#f1fbf8" stroke="#55c7ad" stroke-width="2"/>
+  <circle cx="859" cy="523" r="25" fill="#16a085"/>
+  <text x="851" y="531" font-family="Arial" font-size="24" font-weight="700" fill="#fff">4</text>
+  <text x="899" y="531" class="layer-title" fill="#0f806b">Tools, Skills &amp; Multimodal</text>
+  <text x="899" y="560" class="card-sub">Progressive loading with explicit permissions and auditable results</text>
+  <g>
+    <rect x="848" y="590" width="142" height="66" rx="12" fill="#fff" stroke="#b4e5d8"/>
+    <text x="919" y="618" text-anchor="middle" class="pill">Web Search</text><text x="919" y="641" text-anchor="middle" class="card-sub">Tavily</text>
+    <rect x="1006" y="590" width="142" height="66" rx="12" fill="#fff" stroke="#b4e5d8"/>
+    <text x="1077" y="618" text-anchor="middle" class="pill">SkillHub</text><text x="1077" y="641" text-anchor="middle" class="card-sub">Manifest</text>
+    <rect x="1164" y="590" width="142" height="66" rx="12" fill="#fff" stroke="#b4e5d8"/>
+    <text x="1235" y="618" text-anchor="middle" class="pill">MCP</text><text x="1235" y="641" text-anchor="middle" class="card-sub">HTTP tools</text>
+    <rect x="1322" y="590" width="166" height="66" rx="12" fill="#fff" stroke="#b4e5d8"/>
+    <text x="1405" y="618" text-anchor="middle" class="pill">Image / Audio</text><text x="1405" y="641" text-anchor="middle" class="card-sub">MiMo multimodal</text>
+  </g>
+
+  <!-- State -->
+  <rect x="80" y="714" width="704" height="148" rx="18" fill="#fff9ef" stroke="#f1bb55" stroke-width="2"/>
+  <circle cx="123" cy="765" r="25" fill="#e8a322"/>
+  <text x="115" y="773" font-family="Arial" font-size="24" font-weight="700" fill="#fff">5</text>
+  <text x="163" y="773" class="layer-title" fill="#b47400">Layered Memory</text>
+  <text x="163" y="805" class="card-sub">Short-term · Rolling summary · Long-term · Preferences</text>
+  <text x="163" y="832" class="card-sub">Owner isolation · TTL · Deduplication · Consolidation</text>
+
+  <rect x="816" y="714" width="704" height="148" rx="18" fill="#fff5f8" stroke="#ea83a6" stroke-width="2"/>
+  <circle cx="859" cy="765" r="25" fill="#d95784"/>
+  <text x="851" y="773" font-family="Arial" font-size="24" font-weight="700" fill="#fff">6</text>
+  <text x="899" y="773" class="layer-title" fill="#b83965">Recovery &amp; Delivery</text>
+  <text x="899" y="805" class="card-sub">Snapshot · Trace · Replay · Resume · Cancel · Audit</text>
+  <text x="899" y="832" class="card-sub">Research Word reports · Versioned docs · Sandbox artifacts</text>
+
+  <!-- Infrastructure -->
+  <rect x="80" y="886" width="1440" height="92" rx="18" fill="#f7f8fb" stroke="#aeb6c8" stroke-width="2"/>
+  <circle cx="123" cy="932" r="25" fill="#667085"/>
+  <text x="115" y="940" font-family="Arial" font-size="24" font-weight="700" fill="#fff">7</text>
+  <text x="163" y="940" class="layer-title" fill="#4d566b">Infrastructure</text>
+  <g class="pill">
+    <text x="430" y="940">PostgreSQL</text><text x="590" y="940">Milvus</text>
+    <text x="710" y="940">Elasticsearch</text><text x="900" y="940">Neo4j</text>
+    <text x="1010" y="940">Kafka</text><text x="1110" y="940">Docker Sandbox</text><text x="1310" y="940">Docker Compose</text>
+  </g>
+
+  <!-- Metrics -->
+  <g>
+    <rect x="80" y="1000" width="330" height="54" rx="14" fill="#efedff"/>
+    <text x="245" y="1024" text-anchor="middle" class="metric">1,500 docs · 18,307 chunks</text>
+    <text x="245" y="1043" text-anchor="middle" class="metric-sub">reproducible RAG corpus</text>
+    <rect x="430" y="1000" width="330" height="54" rx="14" fill="#e9f7ff"/>
+    <text x="595" y="1024" text-anchor="middle" class="metric">150 frozen queries</text>
+    <text x="595" y="1043" text-anchor="middle" class="metric-sub">v2.20 Qrel</text>
+    <rect x="780" y="1000" width="330" height="54" rx="14" fill="#eafaf5"/>
+    <text x="945" y="1024" text-anchor="middle" class="metric">NDCG@10 0.7927</text>
+    <text x="945" y="1043" text-anchor="middle" class="metric-sub">30-query listwise validation</text>
+    <rect x="1130" y="1000" width="390" height="54" rx="14" fill="#fff1f5"/>
+    <text x="1325" y="1024" text-anchor="middle" class="metric">711 tests · Agent Eval 217</text>
+    <text x="1325" y="1043" text-anchor="middle" class="metric-sub">release regression baseline</text>
+  </g>
+</svg>
