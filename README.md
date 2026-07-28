@@ -7,11 +7,9 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](apps/python-agent/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-SSE-009688?style=flat-square&logo=fastapi&logoColor=white)](apps/python-agent/main.py)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)](apps/python-agent/docker-compose.yml)
-[![GraphRAG](https://img.shields.io/badge/Hybrid_GraphRAG-Milvus_·_ES_·_Neo4j-6253E1?style=flat-square)](#可复现评测基线)
-[![Tests](https://img.shields.io/badge/Python_Tests-711_passed-2EA44F?style=flat-square)](apps/python-agent/tests/)
-[![Agent Eval](https://img.shields.io/badge/Agent_Eval-217_passed-D95784?style=flat-square)](benchmarks/agent-eval/)
+[![GraphRAG](https://img.shields.io/badge/Hybrid_GraphRAG-Milvus_·_ES_·_Neo4j-6253E1?style=flat-square)](#项目亮点)
 
-[项目亮点](#项目亮点) · [可复现评测](#可复现评测基线) · [快速开始](#快速开始) · [Skill 机制](#skill-机制) · [API 摘要](#api-摘要)
+[项目亮点](#项目亮点) · [快速开始](#快速开始) · [Skill 机制](#skill-机制) · [API 摘要](#api-摘要)
 
 </div>
 
@@ -39,15 +37,6 @@ Vue 3 + Pinia 渐进式组件，由同一服务托管。启动后访问 `http://
 | 科研 Skill | 每日筛选非成像光学与 Agent 论文，去重下载、证据核验并生成含图表的 Word 日报 |
 | 多模态输入 | 支持图片理解和 MP3/WAV 转写，转写产物保存为用户隔离的 Markdown |
 | 安全执行 | Docker 沙箱、网络隔离、只读根文件系统、能力移除、资源限制和 Kafka 审计 |
-
-### 可复现评测基线
-
-- RAG 语料：**1,500 篇文档、18,307 chunks、150 条冻结查询**。
-- v2.19 retrieval-only：**NDCG@10 0.7246、Recall@10 0.6480、Hit@10 0.9800**。
-- v2.20 的 30-query validation 上，离线 Listwise 达到 **NDCG@10 0.7927、Recall@10 0.8417**；
-  该结果尚未接管在线排序，sealed final 仍保持封存。
-- 本次品牌迁移回归：Python **711 passed**、Vue **6/6**、production build 通过；最近完整工程
-  基线还包含 Agent Eval **217 passed**、客户端路由回归 **24/24** 和 `CLIENT_SMOKE_OK`。
 
 ## 当前能力
 
@@ -161,8 +150,6 @@ TAVILY_API_KEY=your-key
 # 本地向量模型
 AGI_EMBEDDING_MODEL_PATH=/absolute/path/to/bge-m3
 ```
-
-密钥和个人绝对路径只放在本地 `.env`，不要提交 Git。
 
 ### 3. 启动基础设施
 
@@ -344,7 +331,7 @@ SSE 事件主要包括：`start`、`stage`、`route`、`memory`、`graph_ready`�
 │   │   └── handler/             # FastAPI 路由和 SSE 协议
 │   ├── scripts/                 # 导入、smoke、发布门禁
 │   └── docker-compose.yml       # 本地基础设施与应用容器
-└── benchmarks/                  # RAG 与 Agent 可复现评测资产
+└── benchmarks/                  # RAG 与 Agent 测试资产
 ```
 
 ## 数据与持久化
