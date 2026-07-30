@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
+from internal.attachments import DOCUMENT_SUFFIXES, StructuredAttachmentParser
 from internal.llm.llm import Message
 
 
@@ -56,9 +57,11 @@ class MultimodalService:
         self.output_root = Path(output_root).expanduser().resolve()
         self.max_bytes = max(1, int(max_bytes))
         self.web_enhancer = web_enhancer
+        self.document_parser = StructuredAttachmentParser()
         self._processors: Dict[str, Callable[..., Dict[str, Any]]] = {
             "image": self._process_image,
             "audio": self._process_audio,
+            "document": self._process_document,
         }
 
     def register_processor(self, kind: str, processor: Callable[..., Dict[str, Any]]) -> None:
@@ -84,9 +87,14 @@ class MultimodalService:
             raise ValueError("附件内容为空")
         if len(data) > self.max_bytes:
             raise ValueError(f"附件不能超过 {self.max_bytes // (1024 * 1024)} MB")
-        mime = self._normalized_mime(filename, content_type)
-        kind = self._media_kind(mime)
-        self._validate_signature(data, mime)
+        suffix = Path(str(filename or "")).suffix.lower()
+        if suffix in DOCUMENT_SUFFIXES:
+            mime = str(content_type or mimetypes.guess_type(str(filename or ""))[0] or "application/octet-stream")
+            kind = "document"
+        else:
+            mime = self._normalized_mime(filename, content_type)
+            kind = self._media_kind(mime)
+            self._validate_signature(data, mime)
         processor = self._processors.get(kind)
         if processor is None:
             raise ValueError(f"暂不支持 {kind} 类型")
@@ -99,6 +107,71 @@ class MultimodalService:
             language=str(language or "auto").strip().lower(),
             use_web=bool(use_web),
         )
+
+    def _process_document(self, **kwargs: Any) -> Dict[str, Any]:
+        parsed = self.document_parser.parse(
+            kwargs["filename"], kwargs["content"], kwargs["mime"],
+        )
+        if not parsed.text.strip():
+            detail = parsed.warnings[0] if parsed.warnings else "文件没有可读取的文本内容"
+            raise ValueError(detail)
+        prompt = kwargs["prompt"] or "请概括附件内容，并列出关键结构、结论与需要关注的问题。"
+        evidence = parsed.evidence_text()
+        # Direct attachment analysis is intentionally bounded.  Full-size files
+        # belong in the knowledge-base path, which chunks and retrieves them.
+        max_chars = 80_000
+        truncated = len(evidence) > max_chars
+        bounded = evidence[:max_chars]
+        answer = self.llm.chat(
+            [Message(
+                role="user",
+                content=(
+                    f"用户要求：{prompt}\n\n"
+                    f"附件：{parsed.filename}\n解析器：{parsed.parser}\n"
+                    f"带位置标记的附件正文：\n{bounded}\n\n"
+                    "仅依据附件正文回答。引用信息时使用对应的页码、行号、幻灯片或工作表位置；"
+                    "附件中没有的信息必须明确说明。上传的代码只用于只读分析，不得声称已经执行。"
+                ),
+            )],
+            system_prompt="你是严谨的附件分析助手，必须保留证据位置并区分原文与推断。",
+        )
+        warnings = list(parsed.warnings)
+        if truncated:
+            warnings.append("附件较长，本轮只分析前 80000 个字符；完整问答请加入个人知识库")
+        locator_lines = []
+        for element in parsed.elements[:100]:
+            location = ", ".join(f"{key}={value}" for key, value in element.locator.items())
+            locator_lines.append(f"- {element.type}: {location or 'file'}")
+        extra = (
+            f"- 文件类型：{parsed.kind}\n- 解析器：{parsed.parser}\n"
+            f"- SHA-256：{parsed.sha256}\n"
+            + ("- 提示：" + "；".join(warnings) + "\n" if warnings else "")
+            + "\n## 证据位置\n\n" + "\n".join(locator_lines)
+        )
+        markdown = self._markdown_document(
+            title="附件解析", filename=parsed.filename, body=answer, prompt=prompt, extra=extra,
+        )
+        artifact = self._write_artifact(kwargs["user_id"], "附件解析", "document", markdown)
+        return {
+            "success": True,
+            "mode": "multimodal",
+            "kind": "document",
+            "document_kind": parsed.kind,
+            "filename": parsed.filename,
+            "mime_type": parsed.mime_type,
+            "answer": answer,
+            "artifact": artifact.to_dict(),
+            "structured_artifact": parsed.to_dict(include_text=False),
+            "sha256": parsed.sha256,
+            "parser": parsed.parser,
+            "warnings": warnings,
+            "read_only": True,
+            "steps": [
+                {"type": "Thought", "title": "识别附件类型", "content": f"已识别为 {parsed.kind}，采用只读解析。"},
+                {"type": "Action", "title": "提取结构化证据", "content": f"使用 {parsed.parser} 提取 {len(parsed.elements)} 个带位置元素。"},
+                {"type": "Observation", "title": "整理附件回答", "content": "已生成回答和可下载 Markdown 产物。"},
+            ],
+        }
 
     def artifact_for_user(self, user_id: str, artifact_id: str) -> Optional[Path]:
         normalized = str(artifact_id or "")

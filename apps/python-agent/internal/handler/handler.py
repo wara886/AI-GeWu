@@ -12,7 +12,6 @@ import time
 import uuid
 from collections import defaultdict, deque
 from contextvars import ContextVar
-from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -195,13 +194,6 @@ def _call_mcp_endpoint(endpoint: str, args: Dict[str, Any]) -> ToolResult:
             metadata=metadata,
         )
 
-try:
-    from pypdf import PdfReader
-    _HAS_PDF = True
-except ImportError:
-    _HAS_PDF = False
-    logger.warning("⚠️  pypdf 未安装，PDF 解析不可用")
-
 
 # ─── 请求 / 响应 模型 ──────────────────────────────────────────────────────
 
@@ -334,23 +326,13 @@ class PaperDailyScheduleRequest(BaseModel):
 # ─── 工具函数 ───────────────────────────────────────────────────────────────
 
 def extract_text_from_file(file: UploadFile, content: bytes) -> str:
-    filename = file.filename or ""
-    if filename.lower().endswith(".pdf"):
-        if not _HAS_PDF:
-            raise HTTPException(status_code=500, detail="pypdf 未安装，无法解析 PDF")
-        try:
-            reader = PdfReader(BytesIO(content))
-            text = ""
-            for page in reader.pages:
-                text += page.extract_text() or ""
-            return text
-        except Exception as e:
-            logger.error("PDF 解析失败: %s", e)
-            raise HTTPException(status_code=500, detail=f"PDF 解析失败: {str(e)}")
     try:
-        return content.decode("utf-8")
-    except UnicodeDecodeError:
-        return content.decode("gbk", errors="ignore")
+        from internal.attachments import StructuredAttachmentParser
+        return StructuredAttachmentParser().parse(
+            str(file.filename or "attachment"), content, str(file.content_type or ""),
+        ).evidence_text()
+    except ValueError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
 
 
 def _response_to_dict(resp: Response) -> Dict[str, Any]:
@@ -1341,8 +1323,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         try:
             user_id = _user_id_from_auth(authorization, "default_user", require_auth=True)
             filename = str(file.filename or "Uploaded Document")
-            if Path(filename).suffix.lower() not in {".txt", ".md", ".pdf"}:
-                raise HTTPException(status_code=415, detail="仅支持 .txt、.md 和 .pdf")
+            from internal.attachments import DOCUMENT_SUFFIXES
+            if Path(filename).suffix.lower() not in DOCUMENT_SUFFIXES:
+                raise HTTPException(
+                    status_code=415,
+                    detail="支持文本、代码、PDF、DOCX、PPTX 和 XLSX 文件",
+                )
             max_bytes = max(1, int(getattr(cfg, "upload_max_mb", 20))) * 1024 * 1024
             content = await file.read(max_bytes + 1)
             if len(content) > max_bytes:
@@ -1763,6 +1749,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         language: str = Form(default="auto"),
         use_web: bool = Form(default=False),
         session_id: str = Form(default="default", max_length=128),
+        scope: str = Form(default="session", max_length=32),
         authorization: Optional[str] = Header(default=None),
     ):
         user_id = _user_id_from_auth(authorization, "default_user", require_auth=True)
@@ -1782,6 +1769,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 language=language,
                 use_web=use_web,
             )
+            normalized_scope = "current_turn" if str(scope).strip().lower() == "current_turn" else "session"
+            result["scope"] = normalized_scope
+            result["session_id"] = agent._normalize_session_id(session_id)
             if hasattr(inf, "record_usage_event"):
                 inf.record_usage_event(
                     user_id,
@@ -1791,6 +1781,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                         "filename": str(file.filename or "attachment"),
                         "kind": result.get("kind"),
                         "session_id": agent._normalize_session_id(session_id),
+                        "scope": normalized_scope,
                         "web_requested": bool(use_web),
                         "web_enhanced": bool(result.get("web_enhanced")),
                         "vision_provider": str((result.get("provider_route") or {}).get("selected_provider") or ""),

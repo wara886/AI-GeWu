@@ -56,7 +56,9 @@ test('clipboard image uses the same attachment validation path as file selection
 
   assert.equal(imageFromClipboard([textItem, imageItem]), image)
   assert.equal(attachmentError(image), '')
-  assert.equal(attachmentError({ type: 'application/pdf', size: 1024 }), '仅支持 JPEG/PNG/GIF/WebP/BMP 图片和 MP3/WAV 音频')
+  assert.equal(attachmentError({ name: 'paper.pdf', type: 'application/pdf', size: 1024 }), '')
+  assert.equal(attachmentError({ name: 'main.py', type: 'text/x-python', size: 1024 }), '')
+  assert.equal(attachmentError({ name: 'clip.mp4', type: 'video/mp4', size: 1024 }), '支持图片、MP3/WAV、文本/代码、PDF、DOCX、PPTX 和 XLSX')
   assert.equal(attachmentError({ type: 'image/png', size: MAX_ATTACHMENT_BYTES + 1 }), '附件不能超过 20 MB')
 })
 
