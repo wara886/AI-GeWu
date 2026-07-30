@@ -2010,19 +2010,27 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         _user_id_from_auth(authorization, "default_user", require_auth=True)
         return await asyncio.to_thread(inf.retry_rag_consistency_jobs, limit=50)
 
+    def _owner_document_tool(owner: str, func, args: Dict[str, Any]):
+        try:
+            agent._activate_light_request_context(owner)
+            return func(args)
+        finally:
+            agent._release_request_runtime()
+
     @app.get("/api/documents")
-    async def documents_list(limit: int = 50):
+    async def documents_list(limit: int = 50, authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         bounded_limit = max(1, min(int(limit or 50), 200))
         docs = []
         if hasattr(inf, "list_documents"):
-            docs = await asyncio.to_thread(inf.list_documents, limit=bounded_limit)
+            docs = await asyncio.to_thread(inf.list_documents, limit=bounded_limit, owner_id=owner)
         if not docs and hasattr(inf, "list_uploaded_documents"):
-            docs = await asyncio.to_thread(inf.list_uploaded_documents, limit=bounded_limit)
+            docs = await asyncio.to_thread(inf.list_uploaded_documents, limit=bounded_limit, owner_id=owner)
         rag_docs = []
         if hasattr(inf, "list_rag_documents"):
             # Fetch enough rows to enrich versioned documents even when the
             # visible list has already reached its requested limit.
-            rag_docs = await asyncio.to_thread(inf.list_rag_documents, limit=200)
+            rag_docs = await asyncio.to_thread(inf.list_rag_documents, limit=200, owner_id=owner)
         indexed_by_source = {
             str(item.get("source_path") or ""): item
             for item in rag_docs
@@ -2062,7 +2070,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/documents")
     async def documents_create(req: DocumentCreateRequest, authorization: Optional[str] = Header(default=None)):
-        _user_id_from_auth(authorization, "default_user", require_auth=True)
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         if hasattr(inf, "write_document"):
             data = await asyncio.to_thread(
                 inf.write_document,
@@ -2070,14 +2078,14 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 title=req.title,
                 doc_type=req.doc_type,
                 source=req.source,
-                created_by=req.created_by,
+                created_by=owner,
                 content_md=req.content_md,
                 summary=req.summary,
                 metadata=req.metadata,
             )
             data["success"] = True
             if req.ingest_to_rag:
-                ingest_result = await asyncio.to_thread(agent._tool_ingest_document, {
+                ingest_result = await asyncio.to_thread(_owner_document_tool, owner, agent._tool_ingest_document, {
                     "document_id": data.get("document", {}).get("id", ""),
                     "version_id": data.get("version", {}).get("id", ""),
                     "title": req.title,
@@ -2085,7 +2093,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 data["ingest"] = json.loads(ingest_result)
             return data
 
-        result = await asyncio.to_thread(agent._tool_write_document, {
+        result = await asyncio.to_thread(_owner_document_tool, owner, agent._tool_write_document, {
             "title": req.title,
             "content_md": req.content_md,
             "source": req.source or "api_document",
@@ -2097,23 +2105,30 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             data["requested_document_id"] = req.document_id
         data.update({
             "doc_type": req.doc_type,
-            "created_by": req.created_by,
+            "created_by": owner,
             "summary": req.summary,
             "metadata": req.metadata,
         })
         return data
 
     @app.get("/api/documents/{document_id}")
-    async def document_get(document_id: str, max_chunks: int = 100):
+    async def document_get(
+        document_id: str,
+        max_chunks: int = 100,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         if hasattr(inf, "get_document"):
             try:
-                data = await asyncio.to_thread(inf.get_document, document_id)
+                data = await asyncio.to_thread(inf.get_document, document_id, owner_id=owner)
                 return {**data, "success": True}
             except Exception:
                 # RAG-only documents predate the versioned document table. Let
                 # the unified reader fall back to their indexed chunks.
                 pass
         result = await asyncio.to_thread(
+            _owner_document_tool,
+            owner,
             agent._tool_read_document,
             {"document_id": document_id, "max_chunks": max(1, min(int(max_chunks or 100), 200))},
         )
@@ -2140,9 +2155,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         req: DocumentIngestRequest,
         authorization: Optional[str] = Header(default=None),
     ):
-        _user_id_from_auth(authorization, "default_user", require_auth=True)
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         if hasattr(inf, "get_document") or hasattr(inf, "get_document_version"):
-            result = await asyncio.to_thread(agent._tool_ingest_document, {
+            result = await asyncio.to_thread(_owner_document_tool, owner, agent._tool_ingest_document, {
                 "document_id": document_id,
                 "version_id": req.version_id,
             })
@@ -2151,11 +2166,14 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 raise HTTPException(status_code=400, detail=data.get("error") or "文档入库失败")
             return data
 
-        read_result = await asyncio.to_thread(agent._tool_read_document, {"document_id": document_id, "max_chunks": 200})
+        read_result = await asyncio.to_thread(
+            _owner_document_tool, owner, agent._tool_read_document,
+            {"document_id": document_id, "max_chunks": 200},
+        )
         read_data = json.loads(read_result)
         if not read_data.get("success"):
             raise HTTPException(status_code=404, detail=read_data.get("error") or "文档不存在")
-        ingest_result = await asyncio.to_thread(agent._tool_write_document, {
+        ingest_result = await asyncio.to_thread(_owner_document_tool, owner, agent._tool_write_document, {
             "title": read_data.get("title") or document_id,
             "content_md": read_data.get("content") or "",
             "source": f"document_ingest:{document_id}",
@@ -2171,10 +2189,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         req: DocumentMetadataUpdateRequest,
         authorization: Optional[str] = Header(default=None),
     ):
-        _user_id_from_auth(authorization, "default_user", require_auth=True)
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         updates = req.model_dump(exclude_none=True)
         try:
-            result = await asyncio.to_thread(inf.update_rag_document_metadata, document_id, updates)
+            result = await asyncio.to_thread(inf.update_rag_document_metadata, document_id, updates, owner_id=owner)
             return {**result, "success": True}
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e))
@@ -2523,7 +2541,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
         documents: List[Dict[str, Any]] = []
         if hasattr(inf, "list_documents"):
-            documents.extend(await asyncio.to_thread(inf.list_documents, limit=bounded))
+            documents.extend(await asyncio.to_thread(inf.list_documents, limit=bounded, owner_id=owner))
         if hasattr(inf, "list_uploaded_documents"):
             uploaded_documents = await asyncio.to_thread(
                 inf.list_uploaded_documents,

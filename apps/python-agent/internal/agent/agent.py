@@ -3314,16 +3314,33 @@ class UnifiedAgent:
             ),
         ]
 
+    def _active_document_owner(self) -> str:
+        local = getattr(self, "_request_local", None)
+        return str(getattr(local, "user_id", "default_user") or "default_user")
+
+    @staticmethod
+    def _owner_scoped_call(func, *, owner_id: str, **kwargs):
+        try:
+            return func(owner_id=owner_id, **kwargs)
+        except TypeError as exc:
+            # Lightweight test doubles and disconnected compatibility adapters
+            # may still expose the legacy signature.
+            if "owner_id" not in str(exc):
+                raise
+            return func(**kwargs)
+
     def _tool_list_documents(self, args: Dict[str, Any]) -> str:
         limit = self._bounded_int(args.get("limit"), 10, 1, 50)
+        owner = self._active_document_owner()
         docs = []
         if hasattr(self.inf, "list_documents"):
-            docs = self.inf.list_documents(limit=limit)
+            docs = self._owner_scoped_call(self.inf.list_documents, owner_id=owner, limit=limit)
         if not docs and hasattr(self.inf, "list_uploaded_documents"):
-            docs = self.inf.list_uploaded_documents(limit=limit)
+            docs = self._owner_scoped_call(self.inf.list_uploaded_documents, owner_id=owner, limit=limit)
         if len(docs) < limit and hasattr(self.inf, "list_rag_documents"):
             seen = {str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "") for item in docs}
-            for item in self.inf.list_rag_documents(limit=limit):
+            rag_docs = self._owner_scoped_call(self.inf.list_rag_documents, owner_id=owner, limit=limit)
+            for item in rag_docs:
                 key = str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "")
                 if key and key in seen:
                     continue
@@ -3334,11 +3351,12 @@ class UnifiedAgent:
 
     def _tool_read_document(self, args: Dict[str, Any]) -> str:
         doc_id = str(args.get("document_id") or args.get("doc_id") or "").strip()
+        owner = self._active_document_owner()
         if not doc_id:
             return self._json_tool_payload({"success": False, "error": "document_id 不能为空"})
         if hasattr(self.inf, "get_document"):
             try:
-                data = self.inf.get_document(doc_id)
+                data = self._owner_scoped_call(self.inf.get_document, owner_id=owner, document_id=doc_id)
                 document = data.get("document") or {}
                 version = data.get("version") or {}
                 return self._json_tool_payload({
@@ -3352,7 +3370,15 @@ class UnifiedAgent:
             except Exception:
                 pass
         max_chunks = self._bounded_int(args.get("max_chunks"), 20, 1, 100)
-        rows = self.inf.load_rag_chunks_by_doc_ids([doc_id], limit=max_chunks) if hasattr(self.inf, "load_rag_chunks_by_doc_ids") else []
+        rows = (
+            self._owner_scoped_call(
+                self.inf.load_rag_chunks_by_doc_ids,
+                owner_id=owner,
+                doc_ids=[doc_id],
+                limit=max_chunks,
+            )
+            if hasattr(self.inf, "load_rag_chunks_by_doc_ids") else []
+        )
         if not rows:
             return self._json_tool_payload({"success": False, "document_id": doc_id, "error": "未找到文档"})
         chunks = [
@@ -3376,6 +3402,7 @@ class UnifiedAgent:
     def _tool_write_document(self, args: Dict[str, Any]) -> str:
         title = str(args.get("title") or "Agent Document").strip() or "Agent Document"
         content = str(args.get("content_md") or args.get("content") or "").strip()
+        owner = self._active_document_owner()
         if hasattr(self.inf, "write_document"):
             try:
                 data = self.inf.write_document(
@@ -3383,7 +3410,7 @@ class UnifiedAgent:
                     title=title,
                     doc_type=str(args.get("doc_type") or "note").strip() or "note",
                     source=str(args.get("source") or "agent_generated").strip() or "agent_generated",
-                    created_by=str(args.get("created_by") or "agent").strip() or "agent",
+                    created_by=owner,
                     content_md=content,
                     summary=str(args.get("summary") or ""),
                     metadata=args.get("metadata") if isinstance(args.get("metadata"), dict) else {},
@@ -3398,6 +3425,7 @@ class UnifiedAgent:
     def _tool_ingest_document(self, args: Dict[str, Any]) -> str:
         content = str(args.get("content_md") or args.get("content") or "").strip()
         title = str(args.get("title") or "").strip()
+        owner = self._active_document_owner()
         if content:
             return self._ingest_document_content(title or "Agent Document", content, str(args.get("source") or "agent_document"))
         doc_id = str(args.get("document_id") or args.get("doc_id") or "").strip()
@@ -3406,11 +3434,18 @@ class UnifiedAgent:
         if hasattr(self.inf, "get_document") or hasattr(self.inf, "get_document_version"):
             try:
                 version_id = str(args.get("version_id") or "").strip()
-                document_data = self.inf.get_document(doc_id) if hasattr(self.inf, "get_document") else {}
+                document_data = (
+                    self._owner_scoped_call(self.inf.get_document, owner_id=owner, document_id=doc_id)
+                    if hasattr(self.inf, "get_document") else {}
+                )
                 document = document_data.get("document") or {}
                 title = title or str(document.get("title") or "")
                 if version_id and hasattr(self.inf, "get_document_version"):
-                    version = self.inf.get_document_version(version_id)
+                    version = self._owner_scoped_call(
+                        self.inf.get_document_version,
+                        owner_id=owner,
+                        version_id=version_id,
+                    )
                 else:
                     version = document_data.get("version") or {}
                 chunk_count = self.rag_ingest(
