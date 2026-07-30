@@ -175,16 +175,21 @@ class AcceptanceRun:
     def intent_and_learning_context(self) -> str:
         token, user_id = self.primary()
         _code, clarified = _request_json(self.base_url, "POST", "/api/chat", payload={
-            "message": "Docker 和 K8s 怎么学？",
+            "message": "帮我制定一个学习计划",
             "user_id": user_id,
         }, headers={"Authorization": f"Bearer {token}"})
         candidates = (clarified.get("intent_result") or {}).get("candidates") or []
         _require(clarified.get("mode") == "clarify" and len(candidates) == 3, "intent clarification did not expose three choices")
+        _code, topic_plan = _request_json(self.base_url, "POST", "/api/chat", payload={
+            "message": "Docker 和 K8s 怎么学？",
+            "user_id": user_id,
+        }, headers={"Authorization": f"Bearer {token}"})
+        _require(topic_plan.get("mode") == "learning_plan", f"explicit learning topic routed to {topic_plan.get('mode')}")
         _code, plan = _request_json(self.base_url, "POST", "/api/chat", payload={
-            "message": "帮我制定一个学习计划",
+            "message": "那帮我制定一个三天学习计划",
             "use_rag": True,
             "intent_override": "learning_plan",
-            "intent_override_note": "制定学习计划",
+            "intent_override_note": "三天学习计划",
             "user_id": user_id,
         }, headers={"Authorization": f"Bearer {token}"})
         answer = plan.get("answer") or ""
@@ -194,7 +199,7 @@ class AcceptanceRun:
         # A freshly reproduced environment intentionally starts with an empty
         # knowledge base. Context inheritance is mandatory; source presence is
         # reported but becomes a quality gate only after benchmark import.
-        return f"three choices; contextual plan sources={len(plan.get('search_results') or [])}"
+        return f"three choices; explicit topic route; contextual plan sources={len(plan.get('search_results') or [])}"
 
     def rag_general_fallback(self) -> str:
         # Use a dedicated tenant so previous learning-plan context cannot turn

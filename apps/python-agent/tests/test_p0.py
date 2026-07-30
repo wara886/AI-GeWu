@@ -4935,6 +4935,13 @@ class P0BaselineTests(unittest.TestCase):
         self.assertNotIn("agent.llm.stream_chat", source)
         self.assertNotIn("_finalize_stream_response", source)
 
+    def test_release_acceptance_uses_ambiguous_and_explicit_learning_queries_consistently(self):
+        script = (Path(FINAL_ROOT) / "scripts" / "release_acceptance.py").read_text(encoding="utf-8")
+
+        self.assertIn('"message": "帮我制定一个学习计划"', script)
+        self.assertIn('"message": "Docker 和 K8s 怎么学？"', script)
+        self.assertIn('"message": "那帮我制定一个三天学习计划"', script)
+
     def test_cancel_route_calls_agent_cancel(self):
         import inspect
         from internal.handler.handler import setup_routes
