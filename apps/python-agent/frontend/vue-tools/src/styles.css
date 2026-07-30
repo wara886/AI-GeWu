@@ -46,6 +46,19 @@ agi-message-bubble {
   color: var(--primary);
 }
 
+.message-feedback { display:flex; align-items:center; gap:4px; min-height:28px; margin-top:5px; }
+.message-feedback button { border:0; background:transparent; color:var(--text3); width:27px; height:27px; border-radius:7px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
+.message-feedback button:hover:not(:disabled), .message-feedback button.active { color:var(--primary); background:var(--primary-l); }
+.message-feedback button:disabled { cursor:default; opacity:.65; }
+.feedback-success { color:var(--green); font-size:10px; margin-left:3px; }
+.feedback-error { color:var(--red); font-size:10px; margin-left:3px; }
+.feedback-panel { width:min(440px,100%); border:1px solid var(--border); background:var(--surface2); border-radius:9px; padding:10px; display:grid; gap:8px; }
+.feedback-panel label { color:var(--text2); font-size:11px; display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:8px; }
+.feedback-panel select, .feedback-panel input { border:1px solid var(--border); background:var(--surface); color:var(--text); min-height:32px; border-radius:7px; padding:5px 8px; font:inherit; font-size:11px; }
+.feedback-panel-actions { display:flex; justify-content:flex-end; gap:6px; }
+.feedback-panel-actions button { border:1px solid var(--border); background:var(--surface); color:var(--text2); border-radius:7px; padding:5px 10px; cursor:pointer; font:inherit; font-size:11px; }
+.feedback-panel-actions button.primary { border-color:var(--primary); background:var(--primary); color:white; }
+
 .vue-think-header {
   width: 100%;
   border: 0;

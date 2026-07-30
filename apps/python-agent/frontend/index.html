@@ -3921,12 +3921,28 @@ function hideWelcome() {
   if (w) w.remove();
 }
 
-function appendBubble(role, html, isHtml = false) {
+function appendBubble(role, html, isHtml = false, feedbackMeta = {}) {
   hideWelcome();
   const wrap = document.createElement('agi-message-bubble');
   const content = isHtml ? String(html || '') : escHtml(html);
   wrap.setAttribute('role-kind', role === 'user' ? 'user' : 'ai');
   wrap.setAttribute('payload', encodeURIComponent(content));
+  wrap.setAttribute('message-id', `${role}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`);
+  wrap.setAttribute('session-id', (typeof currentId !== 'undefined' && currentId) ? currentId : 'default');
+  const feedbackAttributes = {
+    'task-id': feedbackMeta.task_id,
+    'trace-id': feedbackMeta.trace_id,
+    'artifact-id': feedbackMeta.artifact_id,
+    'document-id': feedbackMeta.document_id,
+    'model-name': feedbackMeta.model,
+    'provider-name': feedbackMeta.provider,
+    'parser-version': feedbackMeta.parser_version,
+    'rag-version': feedbackMeta.rag_version,
+    'skill-version': feedbackMeta.skill_version,
+  };
+  Object.entries(feedbackAttributes).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && String(value)) wrap.setAttribute(key, String(value));
+  });
   if (content.includes('class="typing-wrap"')) wrap.setAttribute('transient', '');
   document.getElementById('messages').appendChild(wrap);
   document.getElementById('messages').scrollTop = 999999;
@@ -5257,7 +5273,17 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
 
     typingRow.remove();
     const replyHtml = buildReply(data);
-    const msgEl = appendBubble('ai', replyHtml, true);
+    const msgEl = appendBubble('ai', replyHtml, true, {
+      task_id: data?.task?.task_id || data?.background_task?.task_id || activeChatTaskId || '',
+      trace_id: data?.trace_id || data?.task?.trace_id || '',
+      artifact_id: data?.artifact?.artifact_id || '',
+      document_id: data?.document_id || '',
+      model: data?.model || data?.usage?.model || '',
+      provider: data?.provider || data?.usage?.provider || '',
+      parser_version: data?.parser_version || '',
+      rag_version: data?.rag_version || data?.diagnostics?.version || '',
+      skill_version: data?.skill?.version || '',
+    });
     // 多步推理默认展开；工具和 RAG 详情默认折叠，先让用户看到最终回答。
     if (data.mode === 'react') {
       const body = msgEl.querySelector('.think-body');
@@ -5327,7 +5353,12 @@ async function sendMultimodalAttachment(file, prompt = '', scope = 'session') {
       ? `<button class="multimodal-download" type="button" onclick="downloadMultimodalArtifact('${escJs(artifact.artifact_id)}')">下载 Markdown</button>`
       : '';
     const replyHtml = `${buildReply({ ...data, mode: data.mode || 'multimodal' })}${artifactButton}`;
-    appendBubble('ai', replyHtml, true);
+    appendBubble('ai', replyHtml, true, {
+      artifact_id: artifact.artifact_id || '',
+      model: data?.model || '',
+      provider: data?.provider || '',
+      parser_version: data?.parser_version || '',
+    });
     pushMessage('ai', replyHtml);
   } catch (error) {
     typingRow.remove();
