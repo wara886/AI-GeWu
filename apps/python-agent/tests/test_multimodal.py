@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -197,10 +199,46 @@ class MultimodalTests(unittest.TestCase):
             service.process(
                 user_id="alice", filename="fake.png", content=b"not-a-png", content_type="image/png",
             )
-        with self.assertRaisesRegex(ValueError, "仅支持"):
+        with self.assertRaisesRegex(ValueError, "支持常见"):
             service.process(
-                user_id="alice", filename="clip.mp4", content=b"video", content_type="video/mp4",
+                user_id="alice", filename="archive.zip", content=b"PK-data", content_type="application/zip",
             )
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg toolchain is required")
+    def test_short_video_uses_bounded_keyframes_and_returns_timestamped_artifact(self):
+        llm = MagicMock()
+        llm.analyze_image.return_value = "蓝色画面。"
+        llm.transcribe_audio.return_value = "测试音轨。"
+        llm.chat.return_value = "视频全程为蓝色画面，关键帧证据见时间位置。"
+        with tempfile.TemporaryDirectory() as tmp:
+            video_path = Path(tmp) / "sample.mp4"
+            completed = subprocess.run(
+                [
+                    shutil.which("ffmpeg"), "-nostdin", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=blue:s=160x120:d=1",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-shortest",
+                    "-c:v", "mpeg4", "-pix_fmt", "yuv420p", "-c:a", "aac", str(video_path),
+                ],
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr.decode(errors="replace"))
+            service = MultimodalService(llm, output_root=Path(tmp) / "artifacts")
+            result = service.process(
+                user_id="alice", filename="sample.mp4", content=video_path.read_bytes(),
+                content_type="video/mp4", prompt="概括画面",
+            )
+            artifact_text = service.artifact_for_user("alice", result["artifact"]["artifact_id"]).read_text()
+
+        self.assertEqual(result["kind"], "video")
+        self.assertGreaterEqual(len(result["frames"]), 1)
+        self.assertLessEqual(len(result["frames"]), 6)
+        self.assertEqual(result["parser_version"], "ffmpeg-keyframe-audio-v1")
+        self.assertEqual(result["transcript"], "测试音轨。")
+        llm.transcribe_audio.assert_called_once()
+        self.assertIn("关键帧索引", artifact_text)
+        self.assertIn("[timestamp=", llm.chat.call_args.args[0][0].content)
 
     def test_audio_generates_user_isolated_markdown_artifact(self):
         llm = MagicMock()

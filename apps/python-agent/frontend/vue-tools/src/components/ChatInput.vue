@@ -20,10 +20,11 @@ const previewOpen = ref(false)
 const hasAttachments = computed(() => attachments.value.length > 0)
 function attachmentKind(item) {
   if (String(item?.file?.type || '').startsWith('audio/')) return '音频'
+  if (String(item?.file?.type || '').startsWith('video/')) return '视频'
   if (String(item?.file?.type || '').startsWith('image/')) return '图片'
   return '文档'
 }
-const attachmentAccept = `image/jpeg,image/png,image/gif,image/webp,image/bmp,audio/mpeg,audio/wav,${DOCUMENT_ACCEPT}`
+const attachmentAccept = `image/jpeg,image/png,image/gif,image/webp,image/bmp,audio/mpeg,audio/wav,video/mp4,video/quicktime,video/webm,video/x-m4v,${DOCUMENT_ACCEPT}`
 
 const prompts = [
   ['你是谁', '你是谁？'],
@@ -215,8 +216,8 @@ onBeforeUnmount(() => {
         class="attachment-button"
         type="button"
         :disabled="store.running"
-        aria-label="添加图片、音频或文档"
-        title="添加图片、音频、文本、代码、PDF 或 Office 文档，也可直接粘贴图片"
+        aria-label="添加图片、音频、视频或文档"
+        title="添加图片、音频、短视频、文本、代码、PDF 或 Office 文档，也可直接粘贴图片"
         @click="fileInput?.click()"
       ><Paperclip :size="20" :stroke-width="2" aria-hidden="true" /></button>
       <textarea

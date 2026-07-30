@@ -8,9 +8,13 @@ changing the upload endpoint contract.
 from __future__ import annotations
 
 import hashlib
+import json
 import mimetypes
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,7 +27,10 @@ from internal.llm.llm import Message
 
 IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp"}
 AUDIO_MIMES = {"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav"}
+VIDEO_MIMES = {"video/mp4", "video/quicktime", "video/webm", "video/x-m4v"}
 MAX_BATCH_ATTACHMENTS = 5
+MAX_VIDEO_SECONDS = 5 * 60
+MAX_VIDEO_FRAMES = 6
 
 
 @dataclass(frozen=True)
@@ -63,6 +70,7 @@ class MultimodalService:
             "image": self._process_image,
             "audio": self._process_audio,
             "document": self._process_document,
+            "video": self._process_video,
         }
 
     def register_processor(self, kind: str, processor: Callable[..., Dict[str, Any]]) -> None:
@@ -501,6 +509,176 @@ class MultimodalService:
             "steps": steps,
         }
 
+    def _process_video(self, **kwargs: Any) -> Dict[str, Any]:
+        """Analyze a short video as bounded keyframes plus an optional audio track."""
+        ffmpeg = shutil.which("ffmpeg")
+        ffprobe = shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe:
+            raise RuntimeError("视频解析组件 ffmpeg/ffprobe 未就绪")
+        suffix = Path(kwargs["filename"]).suffix.lower() or ".mp4"
+        prompt = kwargs["prompt"] or "请概括视频内容、时间线、画面重点和语音中的关键信息。"
+        warnings: List[str] = []
+        with tempfile.TemporaryDirectory(prefix="gewu-video-") as tmp:
+            root = Path(tmp)
+            source = root / f"source{suffix}"
+            source.write_bytes(kwargs["content"])
+            metadata = self._probe_video(ffprobe, source)
+            duration = float(metadata.get("duration") or 0.0)
+            if duration <= 0:
+                raise ValueError("视频时长信息无效")
+            if duration > MAX_VIDEO_SECONDS:
+                raise ValueError(f"视频时长不能超过 {MAX_VIDEO_SECONDS // 60} 分钟")
+
+            frame_count = max(1, min(MAX_VIDEO_FRAMES, int(duration // 20) + 2))
+            timestamps = [duration * (index + 1) / (frame_count + 1) for index in range(frame_count)]
+            frame_evidence = []
+            for index, timestamp in enumerate(timestamps, 1):
+                frame_path = root / f"frame-{index:02d}.jpg"
+                command = [
+                    ffmpeg, "-nostdin", "-loglevel", "error", "-y",
+                    "-ss", f"{timestamp:.3f}", "-i", str(source),
+                    "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", str(frame_path),
+                ]
+                completed = subprocess.run(command, capture_output=True, timeout=60, check=False)
+                if completed.returncode != 0 or not frame_path.is_file():
+                    warnings.append(f"{self._format_timestamp(timestamp)} 关键帧提取失败")
+                    continue
+                try:
+                    description = self.llm.analyze_image(
+                        frame_path.read_bytes(),
+                        "image/jpeg",
+                        f"这是视频 {kwargs['filename']} 在 {self._format_timestamp(timestamp)} 的关键帧。"
+                        f"用户要求：{prompt}。请只描述当前帧可见内容，不推断前后发生的事件。",
+                    )
+                except Exception as exc:
+                    warnings.append(f"{self._format_timestamp(timestamp)} 关键帧解析失败：{type(exc).__name__}")
+                    continue
+                frame_evidence.append({
+                    "timestamp_seconds": round(timestamp, 3),
+                    "timestamp": self._format_timestamp(timestamp),
+                    "answer": str(description or "").strip(),
+                })
+
+            transcript = ""
+            if metadata.get("has_audio"):
+                audio_path = root / "audio.wav"
+                completed = subprocess.run(
+                    [
+                        ffmpeg, "-nostdin", "-loglevel", "error", "-y", "-i", str(source),
+                        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(audio_path),
+                    ],
+                    capture_output=True,
+                    timeout=120,
+                    check=False,
+                )
+                if completed.returncode == 0 and audio_path.is_file() and audio_path.stat().st_size > 44:
+                    try:
+                        transcript = str(self.llm.transcribe_audio(
+                            audio_path.read_bytes(), "audio/wav", language=kwargs["language"],
+                        ) or "").strip()
+                    except Exception as exc:
+                        warnings.append(f"音轨转写失败：{type(exc).__name__}")
+                else:
+                    warnings.append("音轨提取失败")
+
+        if not frame_evidence and not transcript:
+            raise RuntimeError("视频中没有形成可用的关键帧或音轨证据")
+        visual_text = "\n\n".join(
+            f"[timestamp={item['timestamp']}]\n{item['answer']}" for item in frame_evidence
+        ) or "（本轮没有可用关键帧）"
+        transcript_text = transcript or "（视频没有可用音轨转写）"
+        base_answer = self.llm.chat(
+            [Message(
+                role="user",
+                content=(
+                    f"用户要求：{prompt}\n\n<video_frames>\n{visual_text}\n</video_frames>\n\n"
+                    f"<audio_transcript>\n{transcript_text[:20_000]}\n</audio_transcript>\n\n"
+                    "请按时间线综合回答，分别标明画面证据和音轨证据；不同时间点的信息不要拼接成同一事件。"
+                ),
+            )],
+            system_prompt=(
+                "你是短视频证据分析助手。关键帧是离散采样，不代表中间所有画面；"
+                "音轨转写可能有识别误差。只陈述证据支持的内容并保留时间位置。"
+            ),
+        )
+        enhancement = self._web_enhancement(prompt, base_answer, bool(kwargs.get("use_web")))
+        answer = str(enhancement.get("answer") or base_answer).strip()
+        frame_index = "\n".join(
+            f"- {item['timestamp']}：{item['answer'][:240]}" for item in frame_evidence
+        )
+        extra = (
+            f"- 时长：{self._format_timestamp(duration)}\n"
+            f"- 关键帧：{len(frame_evidence)}\n"
+            f"- 音轨：{'已转写' if transcript else '无有效转写'}\n"
+            + (f"- 提示：{'；'.join(warnings)}\n" if warnings else "")
+            + f"\n## 关键帧索引\n\n{frame_index or '无'}\n"
+            + (f"\n## 音轨转写\n\n{transcript}\n" if transcript else "")
+        )
+        markdown = self._markdown_document(
+            title="视频解析", filename=kwargs["filename"], body=answer, prompt=prompt, extra=extra,
+        )
+        artifact = self._write_artifact(kwargs["user_id"], "视频解析", "video", markdown)
+        steps = [
+            {"type": "Thought", "title": "探测视频轨道", "content": f"视频时长 {self._format_timestamp(duration)}，已识别画面与音轨。"},
+            {"type": "Action", "title": "抽取关键帧", "content": f"已均匀采样并解析 {len(frame_evidence)} 个关键帧。"},
+            {"type": "Action", "title": "处理音轨", "content": "已完成音轨转写。" if transcript else "本轮没有有效音轨转写。"},
+        ]
+        if kwargs.get("use_web"):
+            steps.append({
+                "type": "Retrieval", "title": "核验公开资料",
+                "content": "已在视频证据综合后核验公开资料。" if enhancement.get("web_enhanced") else "已请求公开检索，本轮保留视频证据。",
+            })
+        steps.append({"type": "Observation", "title": "形成视频摘要", "content": "已生成带时间位置的回答和 Markdown 产物。"})
+        return {
+            "success": True,
+            "mode": "multimodal",
+            "kind": "video",
+            "filename": kwargs["filename"],
+            "mime_type": kwargs["mime"],
+            "answer": answer,
+            "transcript": transcript,
+            "duration_seconds": round(duration, 3),
+            "frames": frame_evidence,
+            "warnings": warnings,
+            "parser": "ffmpeg-keyframe-audio-v1",
+            "artifact": artifact.to_dict(),
+            "web_requested": bool(enhancement.get("web_requested")),
+            "web_enhanced": bool(enhancement.get("web_enhanced")),
+            "web_reason": str(enhancement.get("web_reason") or ""),
+            "web_query": str(enhancement.get("web_query") or ""),
+            "search_results": list(enhancement.get("search_results") or []),
+            "tool_call": enhancement.get("tool_call"),
+            "steps": steps,
+        }
+
+    @staticmethod
+    def _probe_video(ffprobe: str, source: Path) -> Dict[str, Any]:
+        completed = subprocess.run(
+            [
+                ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_type",
+                "-of", "json", str(source),
+            ],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise ValueError("视频容器读取失败")
+        try:
+            payload = json.loads(completed.stdout.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError as exc:
+            raise ValueError("视频元数据读取失败") from exc
+        streams = list(payload.get("streams") or [])
+        return {
+            "duration": float((payload.get("format") or {}).get("duration") or 0.0),
+            "has_audio": any(str(stream.get("codec_type")) == "audio" for stream in streams),
+        }
+
+    @staticmethod
+    def _format_timestamp(seconds: float) -> str:
+        total = max(0, int(round(float(seconds or 0))))
+        return f"{total // 60:02d}:{total % 60:02d}"
+
     def _write_artifact(self, user_id: str, title: str, kind: str, markdown: str) -> MultimodalArtifact:
         artifact_id = uuid.uuid4().hex
         owner_hash = self._owner_hash(user_id)
@@ -539,17 +717,21 @@ class MultimodalService:
         mime = str(content_type or "").split(";", 1)[0].strip().lower()
         aliases = {"image/jpg": "image/jpeg", "audio/x-wav": "audio/wav"}
         mime = aliases.get(mime, mime)
-        allowed = IMAGE_MIMES | AUDIO_MIMES
+        allowed = IMAGE_MIMES | AUDIO_MIMES | VIDEO_MIMES
         if mime not in allowed:
             guessed = str(mimetypes.guess_type(str(filename or ""))[0] or "").lower()
             mime = aliases.get(guessed, guessed)
         if mime not in allowed:
-            raise ValueError("仅支持 JPEG/PNG/GIF/WebP/BMP 图片和 MP3/WAV 音频")
+            raise ValueError("支持常见图片、MP3/WAV 音频和 MP4/MOV/WebM 视频")
         return mime
 
     @staticmethod
     def _media_kind(mime: str) -> str:
-        return "image" if mime.startswith("image/") else "audio"
+        if mime.startswith("image/"):
+            return "image"
+        if mime.startswith("video/"):
+            return "video"
+        return "audio"
 
     @staticmethod
     def _validate_signature(content: bytes, mime: str) -> None:
@@ -562,6 +744,10 @@ class MultimodalService:
             "audio/wav": lambda b: len(b) >= 12 and b[:4] == b"RIFF" and b[8:12] == b"WAVE",
             "audio/mpeg": lambda b: b.startswith(b"ID3") or (len(b) >= 2 and b[0] == 0xFF and (b[1] & 0xE0) == 0xE0),
             "audio/mp3": lambda b: b.startswith(b"ID3") or (len(b) >= 2 and b[0] == 0xFF and (b[1] & 0xE0) == 0xE0),
+            "video/mp4": lambda b: len(b) >= 12 and b[4:8] == b"ftyp",
+            "video/quicktime": lambda b: len(b) >= 12 and b[4:8] == b"ftyp",
+            "video/x-m4v": lambda b: len(b) >= 12 and b[4:8] == b"ftyp",
+            "video/webm": lambda b: b.startswith(b"\x1aE\xdf\xa3"),
         }
         validator = signatures.get(mime)
         if validator is None or not validator(content):

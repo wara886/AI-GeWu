@@ -4454,7 +4454,7 @@ function processPanelMeta(data) {
   if (mode === 'memory') return { label: 'AI-GeWu 助手', badgeText: '记忆', badgeClass: 'badge-memory' };
   if (mode === 'multimodal') return {
     label: 'AI-GeWu 助手',
-    badgeText: data?.kind === 'audio' ? '语音转写' : (data?.kind === 'attachment_batch' ? '多附件分析' : (data?.kind === 'document' ? '附件解析' : '图片解析')),
+    badgeText: data?.kind === 'audio' ? '语音转写' : (data?.kind === 'video' ? '视频解析' : (data?.kind === 'attachment_batch' ? '多附件分析' : (data?.kind === 'document' ? '附件解析' : '图片解析'))),
     badgeClass: 'badge-react'
   };
   return { label: 'AI-GeWu 助手', badgeText: '处理过程', badgeClass: 'badge-react' };

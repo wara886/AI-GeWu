@@ -10,6 +10,10 @@ export const ALLOWED_ATTACHMENT_TYPES = new Set([
   'audio/mp3',
   'audio/wav',
   'audio/x-wav',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/x-m4v',
 ])
 
 export const DOCUMENT_ATTACHMENT_SUFFIXES = new Set([
@@ -25,7 +29,7 @@ export function attachmentError(file) {
   if (!file) return '附件内容为空'
   const suffix = String(file.name || '').toLowerCase().split('.').pop()
   if (!ALLOWED_ATTACHMENT_TYPES.has(String(file.type || '').toLowerCase()) && !DOCUMENT_ATTACHMENT_SUFFIXES.has(suffix)) {
-    return '支持图片、MP3/WAV、文本/代码、PDF、DOCX、PPTX 和 XLSX'
+    return '支持图片、MP3/WAV、MP4/MOV/WebM、文本/代码、PDF、DOCX、PPTX 和 XLSX'
   }
   if (Number(file.size || 0) > MAX_ATTACHMENT_BYTES) return '附件不能超过 20 MB'
   return ''
