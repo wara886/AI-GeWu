@@ -750,7 +750,8 @@ class UnifiedAgent:
             is_learning_topic = bool(self._learning_topics(query)) and any(
                 marker in compact_query for marker in ("怎么学", "入门", "学习", "路线", "系统学习")
             )
-            if session is not None and (self._is_learning_plan_request(query) or is_learning_topic):
+            has_resolved_topic = self._has_resolved_learning_topic(query)
+            if session is not None and is_learning_topic and has_resolved_topic:
                 session["pending_learning_topic"] = query
             runtime.complete()
             resp.task = runtime.snapshot()

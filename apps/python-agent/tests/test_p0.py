@@ -1942,6 +1942,11 @@ class P0BaselineTests(unittest.TestCase):
             "default_user": {"stm": agent.stm, "ltm": agent.ltm, "preference": agent.preference}
         }
 
+        clarified = agent.process_with_options("帮我制定一个学习计划", ChatOptions(explicit=False))
+
+        self.assertEqual(clarified.mode, "clarify")
+        self.assertNotIn("pending_learning_topic", agent._profiles["default_user"])
+
         resp = agent.process_with_options("Docker 和 K8s 怎么学？", ChatOptions(explicit=False))
 
         self.assertEqual(resp.mode, "learning_plan")
