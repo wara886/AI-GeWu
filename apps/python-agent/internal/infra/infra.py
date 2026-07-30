@@ -678,6 +678,28 @@ class Infrastructure:
                 metadata      JSONB NOT NULL DEFAULT '{}'::jsonb,
                 created_at    TIMESTAMP DEFAULT NOW()
             )""",
+            """CREATE TABLE IF NOT EXISTS quality_feedback_events (
+                feedback_id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                payload JSONB NOT NULL,
+                created_at TIMESTAMP DEFAULT NOW()
+            )""",
+            """CREATE INDEX IF NOT EXISTS idx_quality_feedback_owner_created
+                ON quality_feedback_events(owner_id, created_at DESC)""",
+            """CREATE TABLE IF NOT EXISTS quality_feedback_tombstones (
+                feedback_id TEXT PRIMARY KEY REFERENCES quality_feedback_events(feedback_id) ON DELETE CASCADE,
+                owner_id TEXT NOT NULL,
+                deleted_at TIMESTAMP DEFAULT NOW()
+            )""",
+            """CREATE TABLE IF NOT EXISTS quality_cases (
+                case_id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                payload JSONB NOT NULL,
+                created_at TIMESTAMP DEFAULT NOW(),
+                updated_at TIMESTAMP DEFAULT NOW(),
+                UNIQUE(owner_id, fingerprint)
+            )""",
             """CREATE TABLE IF NOT EXISTS user_skills (
                 user_id     TEXT NOT NULL,
                 skill_id    TEXT NOT NULL,
@@ -862,6 +884,9 @@ class Infrastructure:
                 cur.execute("DELETE FROM background_run_queue WHERE user_id = %s", (owner,))
                 cur.execute("DELETE FROM workspace_files WHERE user_id = %s", (owner,))
                 cur.execute("DELETE FROM rag_chunks WHERE owner_id = %s", (owner,))
+                cur.execute("DELETE FROM quality_cases WHERE owner_id = %s", (owner,))
+                cur.execute("DELETE FROM quality_feedback_tombstones WHERE owner_id = %s", (owner,))
+                cur.execute("DELETE FROM quality_feedback_events WHERE owner_id = %s", (owner,))
                 for table in (
                     "user_preferences",
                     "chat_history",

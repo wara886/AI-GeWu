@@ -29,6 +29,7 @@ from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
+from internal.quality import FeedbackValidationError, QualityFeedbackService
 from internal.middleware import ContextDelegationMiddleware
 from internal.repositories import (
     InfrastructureSnapshotRepository,
@@ -329,6 +330,37 @@ class PaperDailyScheduleRequest(BaseModel):
     time_local: str = "08:00"
     timezone: str = "Asia/Shanghai"
     mailto: str = ""
+
+
+class FeedbackRequest(BaseModel):
+    rating: str = Field(..., pattern="^(up|down)$")
+    reason: str = ""
+    comment: str = Field(default="", max_length=1000)
+    session_id: str = Field(default="default", max_length=128)
+    message_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(default="", max_length=128)
+    trace_id: str = Field(default="", max_length=128)
+    artifact_id: str = Field(default="", max_length=128)
+    document_id: str = Field(default="", max_length=128)
+    model: str = Field(default="", max_length=128)
+    provider: str = Field(default="", max_length=128)
+    parser_version: str = Field(default="", max_length=128)
+    rag_version: str = Field(default="", max_length=128)
+    skill_version: str = Field(default="", max_length=128)
+    signals: Dict[str, Any] = Field(default_factory=dict)
+
+
+class QualityCaseCreateRequest(BaseModel):
+    feedback_id: str = Field(..., min_length=1, max_length=128)
+
+
+class QualityCaseReviewRequest(BaseModel):
+    review_status: str
+    root_cause: str = ""
+    review_note: str = Field(default="", max_length=1000)
+    baseline_version: str = Field(default="", max_length=128)
+    candidate_version: str = Field(default="", max_length=128)
+    regression_status: str = Field(default="pending", max_length=64)
 
 
 # ─── 工具函数 ───────────────────────────────────────────────────────────────
@@ -808,6 +840,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if security_errors:
             raise RuntimeError("生产安全门禁未通过：" + "；".join(security_errors))
     auth = AuthService(inf, secret=auth_secret or None)
+    quality_feedback = QualityFeedbackService(inf)
     snapshot_repository = InfrastructureSnapshotRepository(inf)
     interrupted_hybrid_shadows = snapshot_repository.mark_interrupted_hybrid_shadows()
     if interrupted_hybrid_shadows:
@@ -1015,6 +1048,88 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if int(usage.get("output_tokens") or 0) >= int(getattr(cfg, "user_daily_output_tokens", 250_000)):
             raise HTTPException(status_code=429, detail={"code": "output_token_quota", "error": "今日输出 Token 配额已用完"})
         return usage
+
+    @app.post("/api/feedback", status_code=201)
+    async def create_feedback(
+        req: FeedbackRequest,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        try:
+            event = await asyncio.to_thread(quality_feedback.create_feedback, owner, req.model_dump())
+        except FeedbackValidationError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_feedback", "error": str(exc)})
+        return {"success": True, "feedback": event}
+
+    @app.get("/api/feedback")
+    async def list_feedback(
+        user_id: str = "default_user",
+        limit: int = 100,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        events = await asyncio.to_thread(quality_feedback.list_feedback, owner, limit)
+        return {"success": True, "feedback": events}
+
+    @app.delete("/api/feedback/{feedback_id}")
+    async def delete_feedback(
+        feedback_id: str,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        deleted = await asyncio.to_thread(quality_feedback.delete_feedback, owner, feedback_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="反馈不存在")
+        return {"success": True, "deleted": True}
+
+    @app.post("/api/quality/cases", status_code=201)
+    async def create_quality_case(
+        req: QualityCaseCreateRequest,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        try:
+            case = await asyncio.to_thread(quality_feedback.create_case, owner, req.feedback_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="反馈不存在")
+        return {"success": True, "case": case}
+
+    @app.get("/api/quality/cases")
+    async def list_quality_cases(
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        cases = await asyncio.to_thread(quality_feedback.list_cases, owner)
+        return {"success": True, "cases": cases}
+
+    @app.patch("/api/quality/cases/{case_id}")
+    async def review_quality_case(
+        case_id: str,
+        req: QualityCaseReviewRequest,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        try:
+            case = await asyncio.to_thread(quality_feedback.review_case, owner, case_id, req.model_dump())
+        except KeyError:
+            raise HTTPException(status_code=404, detail="质量样本不存在")
+        except FeedbackValidationError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_review", "error": str(exc)})
+        return {"success": True, "case": case}
+
+    @app.get("/api/quality/export")
+    async def export_quality_fixtures(
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        package = await asyncio.to_thread(quality_feedback.export_reviewed, owner)
+        return {"success": True, **package}
 
     def _record_chat_usage(user_id: str, data: Dict[str, Any]) -> None:
         if str(user_id or "").startswith("anon_"):
