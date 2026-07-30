@@ -1613,3 +1613,20 @@ body.attachment-preview-open {
 .artifact-state.compact {
   min-height: 180px;
 }
+
+.source-locator-citation {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin: 0 0.16rem;
+  padding: 0.12rem 0.42rem;
+  border: 1px solid color-mix(in srgb, var(--accent, #5b5df0) 22%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #5b5df0) 8%, var(--surface, #fff));
+  color: color-mix(in srgb, var(--accent, #5b5df0) 76%, var(--text, #171923));
+  font-size: 0.78em;
+  font-weight: 650;
+  line-height: 1.45;
+  vertical-align: 0.08em;
+  white-space: nowrap;
+}

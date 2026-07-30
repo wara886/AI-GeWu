@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { Check, Copy, ThumbsDown, ThumbsUp } from '@lucide/vue'
 import { postJson } from '../api'
+import { decorateLocatorCitations } from '../citationLocators'
 
 const props = defineProps({
   roleKind: { type: String, default: 'ai' },
@@ -33,7 +34,12 @@ const name = computed(() => role.value === 'user' ? '你' : 'AI')
 const initial = computed(() => role.value === 'user' ? 'U' : '✦')
 const html = computed(() => {
   try {
-    return decodeURIComponent(props.payload || '')
+    const decoded = decodeURIComponent(props.payload || '')
+    if (role.value !== 'ai' || typeof document === 'undefined') return decoded
+    const template = document.createElement('template')
+    template.innerHTML = decoded
+    decorateLocatorCitations(template.content, document)
+    return template.innerHTML
   } catch {
     return ''
   }
