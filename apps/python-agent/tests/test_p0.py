@@ -4913,13 +4913,15 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("node_done", runtime_names)
         self.assertEqual(runtime_names[-1], "replan")
 
-    def test_stream_chat_route_uses_agent_process_with_options(self):
+    def test_chat_routes_use_single_application_service_boundary(self):
         import inspect
         from internal.handler.handler import setup_routes
 
         source = inspect.getsource(setup_routes)
 
-        self.assertIn("agent.process_with_options", source)
+        self.assertIn("chat_service.process", source)
+        self.assertIn("chat_service.process_stream", source)
+        self.assertNotIn("AGI_CHAT_SERVICE_V2", source)
         self.assertIn('_sse_event("start"', source)
         self.assertIn("_stream_runtime_events(data)", source)
         self.assertIn("_stream_compat_events(data)", source)

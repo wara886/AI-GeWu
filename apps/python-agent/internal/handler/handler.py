@@ -1138,9 +1138,6 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     )
     recovery_service = ReadOnlyRecoveryService(agent, agent.run_repository)
 
-    def _chat_service_v2_enabled() -> bool:
-        return str(os.environ.get("AGI_CHAT_SERVICE_V2", "")).strip().lower() in {"1", "true", "yes", "on"}
-
     def _chat_command(req: ChatRequest, user_id: str, runtime_task_id: str = "") -> ChatCommand:
         return ChatCommand(
             message=req.message,
@@ -1268,23 +1265,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             background = await _maybe_submit_background_chat(req, user_id)
             if background is not None:
                 return background
-            if _chat_service_v2_enabled():
-                return await asyncio.to_thread(chat_service.process, _chat_command(req, user_id))
-            opts = ChatOptions(
-                use_rag=req.use_rag,
-                use_web=req.use_web,
-                selected_tools=req.selected_tools,
-                explicit=req.explicit,
-                user_id=user_id,
-                session_id=req.session_id,
-                intent_override=req.intent_override,
-                intent_override_note=req.intent_override_note,
-                multimodal_context=req.multimodal_context,
-            )
-            resp = await asyncio.to_thread(agent.process_with_options, req.message, opts)
-            data = _response_to_dict(resp)
-            _record_chat_usage(user_id, data)
-            return data
+            return await asyncio.to_thread(chat_service.process, _chat_command(req, user_id))
         except HTTPException:
             raise
         except Exception as e:
@@ -1318,7 +1299,6 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
         user_id = _user_id_from_auth(authorization, req.user_id)
         _check_token_quota(user_id)
-        service_v2 = _chat_service_v2_enabled()
         stream_task_id = f"task_{uuid.uuid4().hex}"
 
         async def event_generator():
@@ -1338,26 +1318,13 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 if chunk:
                     loop.call_soon_threadsafe(token_queue.put_nowait, str(chunk))
 
-            if service_v2:
-                task = asyncio.create_task(
-                    asyncio.to_thread(chat_service.process_stream, _chat_command(req, user_id, stream_task_id), on_token)
+            task = asyncio.create_task(
+                asyncio.to_thread(
+                    chat_service.process_stream,
+                    _chat_command(req, user_id, stream_task_id),
+                    on_token,
                 )
-            else:
-                opts = ChatOptions(
-                    use_rag=req.use_rag,
-                    use_web=req.use_web,
-                    selected_tools=req.selected_tools,
-                    explicit=req.explicit,
-                    user_id=user_id,
-                    session_id=req.session_id,
-                    intent_override=req.intent_override,
-                    intent_override_note=req.intent_override_note,
-                    multimodal_context=req.multimodal_context,
-                    runtime_task_id=stream_task_id,
-                )
-                task = asyncio.create_task(
-                    asyncio.to_thread(agent.process_with_options_stream, req.message, opts, on_token)
-                )
+            )
             stages = _stream_stage_plan(req)
             stage_idx = 0
             next_stage_at = time.monotonic()
