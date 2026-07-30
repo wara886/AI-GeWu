@@ -60,6 +60,17 @@ def _pdf(text: str = "CPC concentration ratio result 0.79") -> bytes:
     return data
 
 
+def _sparse_pdf(page_count: int = 4) -> bytes:
+    document = fitz.open()
+    for index in range(page_count):
+        page = document.new_page()
+        if index == 0:
+            page.insert_text((72, 72), "only text page")
+    data = document.tobytes()
+    document.close()
+    return data
+
+
 def test_text_and_code_have_line_locators_and_hash():
     parsed = StructuredAttachmentParser().parse(
         "main.py", b"def add(a, b):\n    return a + b\n", "text/x-python",
@@ -94,6 +105,22 @@ def test_pdf_with_no_extractable_text_returns_actionable_warning():
 
     assert not parsed.text.strip()
     assert not parsed.evidence_text().strip()
+    assert any("扫描件" in warning for warning in parsed.warnings)
+
+
+def test_short_text_pdf_does_not_report_false_scan_warning():
+    parsed = StructuredAttachmentParser().parse(
+        "short.pdf", _pdf("GEWU_PDF_MARKER_730"), "application/pdf",
+    )
+
+    assert "GEWU_PDF_MARKER_730" in parsed.text
+    assert not any("扫描件" in warning for warning in parsed.warnings)
+
+
+def test_pdf_with_overwhelmingly_empty_pages_keeps_extraction_warning():
+    parsed = StructuredAttachmentParser().parse("sparse.pdf", _sparse_pdf(), "application/pdf")
+
+    assert "only text page" in parsed.text
     assert any("扫描件" in warning for warning in parsed.warnings)
 
 

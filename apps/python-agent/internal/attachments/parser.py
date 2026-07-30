@@ -230,9 +230,15 @@ class StructuredAttachmentParser:
         parser, elements, warnings = max(
             candidates, key=lambda candidate: sum(len(item.text.strip()) for item in candidate[1]),
         )
-        char_count = sum(len(item.text.strip()) for item in elements)
-        real_pages = len({item.locator.get("page") for item in elements if "page" in item.locator})
-        if char_count < max(50, real_pages * 10):
+        page_elements = [item for item in elements if item.type == "page" and "page" in item.locator]
+        real_pages = len(page_elements)
+        usable_pages = sum(1 for item in page_elements if item.text.strip())
+        empty_ratio = (real_pages - usable_pages) / real_pages if real_pages else 1.0
+        # Short PDFs (receipts, one-page notes, marker fixtures) are valid even
+        # when they contain only a few characters.  Warn only when extraction
+        # produced no page text, or when a multi-page file is overwhelmingly
+        # empty; character-count thresholds caused false scan warnings.
+        if usable_pages == 0 or (real_pages >= 4 and empty_ratio >= 0.75):
             warnings.append("PDF 未提取到足够文本，可能是扫描件、受保护文件或复杂版式")
         if errors:
             warnings.append("解析器回退记录：" + "；".join(errors))
