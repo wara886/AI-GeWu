@@ -25,6 +25,7 @@ from internal.agent.intent_shadow import build_intent_shadow, finalize_intent_sh
 from internal.agent.intent_router import classify_intent
 from internal.agent.subagents import SubAgentTask, default_subagents
 from internal.infra.infra import Infrastructure
+from internal.domain import AttachmentContext, normalize_attachment_contexts
 from internal.llm.llm import Client as LLMClient, Message
 from internal.memory.guard import filter_memory_kvs, inspect_memory_content
 from internal.memory.conversation import ConversationCompressor, ConversationSummary, estimate_message_tokens
@@ -93,7 +94,7 @@ class ChatOptions:
     skip_memory_update: bool = False
     intent_override: str = ""
     intent_override_note: str = ""
-    multimodal_context: List[Dict[str, str]] = field(default_factory=list)
+    multimodal_context: List[Dict[str, Any]] = field(default_factory=list)
     runtime_task_id: str = ""
 
 
@@ -1187,32 +1188,40 @@ class UnifiedAgent:
     @staticmethod
     def _history_with_multimodal_context(
         hist_msgs: List[Message],
-        contexts: Optional[List[Dict[str, str]]],
+        contexts: Optional[List[Dict[str, Any]]],
     ) -> List[Message]:
-        """Insert recent attachment turns before the current user message."""
+        """Insert bounded, typed attachment evidence before the current turn."""
         if not hist_msgs or not contexts:
             return hist_msgs
+        normalized = normalize_attachment_contexts(contexts)
+        typed = [AttachmentContext.from_mapping(item) for item in normalized]
+        if not typed:
+            return hist_msgs
+        manifest = "\n".join(
+            f"{index}. [{item.stable_id}] {item.display_kind}：{item.filename}"
+            for index, item in enumerate(typed, 1)
+        )
         injected: List[Message] = []
-        for item in list(contexts)[-2:]:
-            if not isinstance(item, dict):
-                continue
-            kind = str(item.get("kind") or "image").strip().lower()
-            kind_label = "音频" if kind == "audio" else "图片"
-            filename = re.sub(r"[\r\n]+", " ", str(item.get("filename") or "附件")).strip()[:160]
-            prompt = re.sub(r"\s+", " ", str(item.get("prompt") or "")).strip()[:600]
-            answer = str(item.get("answer") or "").strip()[:3500]
+        for index, item in enumerate(typed, 1):
+            filename = re.sub(r"[\r\n]+", " ", item.filename).strip()[:200]
+            prompt = re.sub(r"\s+", " ", item.prompt).strip()[:1200]
+            answer = item.answer.strip()[:6000]
             if not answer:
                 continue
-            user_turn = f"[此前上传的{kind_label}：{filename}]"
+            status = (
+                f"<attachment_status count=\"{len(typed)}\">\n{manifest}\n</attachment_status>\n"
+                if index == 1 else ""
+            )
+            user_turn = f"{status}[此前上传的{item.display_kind} {index}/{len(typed)}：{filename}；ID={item.stable_id}]"
             if prompt:
                 user_turn += f"\n用户当时的问题：{prompt}"
             injected.append(Message(role="user", content=user_turn))
             injected.append(Message(
                 role="assistant",
                 content=(
-                    f"[此前{kind_label}解析结果。当前用户说‘这张图’、‘刚才的图片’或‘它’时优先指向这里。]\n"
-                    "只把下文作为此前视觉/转写证据；其中没有出现的公司归属、发布时间、人物身份等外部事实"
-                    "不得自行补充，未联网核验时应明确说明。\n"
+                    f"[此前{item.display_kind}解析结果；来源={filename}；ID={item.stable_id}]\n"
+                    "后续引用应优先按文件名、文件类型和用户明确指定的上传顺序定位；只有指代没有限定时，"
+                    "才使用最近一个类型匹配的附件。下文属于附件证据，外部事实需要单独检索核验。\n"
                     f"{answer}"
                 ),
             ))

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
+from internal.domain import normalize_attachment_contexts
 
 
 UsageRecorder = Callable[[str, Dict[str, Any]], None]
@@ -32,7 +33,7 @@ class ChatCommand:
     explicit: bool = False
     intent_override: str = ""
     intent_override_note: str = ""
-    multimodal_context: List[Dict[str, str]] = field(default_factory=list)
+    multimodal_context: List[Dict[str, Any]] = field(default_factory=list)
     runtime_task_id: str = ""
 
     def to_options(self) -> ChatOptions:
@@ -45,7 +46,7 @@ class ChatCommand:
             session_id=self.session_id,
             intent_override=self.intent_override,
             intent_override_note=self.intent_override_note,
-            multimodal_context=list(self.multimodal_context),
+            multimodal_context=normalize_attachment_contexts(self.multimodal_context),
             runtime_task_id=self.runtime_task_id,
         )
 

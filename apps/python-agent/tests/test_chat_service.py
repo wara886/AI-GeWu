@@ -60,7 +60,10 @@ def test_chat_service_preserves_command_options_and_records_usage():
     assert options.explicit is True
     assert options.intent_override == "tool"
     assert options.intent_override_note == "contract"
-    assert options.multimodal_context == context
+    assert len(options.multimodal_context) == 1
+    assert options.multimodal_context[0]["kind"] == "image"
+    assert options.multimodal_context[0]["filename"] == "fixture.png"
+    assert options.multimodal_context[0]["answer"] == "fixture"
     assert options.runtime_task_id == "task-contract"
     assert data["answer"] == "service-answer"
     assert data["tool_call"]["tool_name"] == "get_time"
@@ -99,3 +102,20 @@ def test_chat_service_has_no_fastapi_dependency():
     source = inspect.getsource(inspect.getmodule(ChatService))
     assert "from fastapi" not in source
     assert "import fastapi" not in source
+
+
+def test_chat_command_repairs_legacy_document_kind_and_deduplicates_context():
+    command = ChatCommand(
+        message="比较两个附件",
+        multimodal_context=[
+            {"kind": "image", "filename": "report.pdf", "answer": "旧解析", "artifact_id": "a-1"},
+            {"kind": "document", "filename": "report.pdf", "answer": "新解析", "artifact_id": "a-1"},
+            {"kind": "image", "filename": "chart.png", "answer": "图表", "artifact_id": "a-2"},
+        ],
+    )
+
+    options = command.to_options()
+
+    assert [item["artifact_id"] for item in options.multimodal_context] == ["a-1", "a-2"]
+    assert options.multimodal_context[0]["kind"] == "document"
+    assert options.multimodal_context[0]["answer"] == "新解析"

@@ -351,9 +351,37 @@ class MultimodalTests(unittest.TestCase):
 
         self.assertEqual([message.role for message in updated], ["user", "assistant", "user"])
         self.assertIn("game.jpg", updated[0].content)
+        self.assertIn('attachment_status count="1"', updated[0].content)
         self.assertIn("洛克王国", updated[1].content)
-        self.assertIn("不得自行补充", updated[1].content)
+        self.assertIn("外部事实需要单独检索核验", updated[1].content)
         self.assertIn("奥拉星", updated[2].content)
+
+    def test_multiple_attachment_contexts_keep_source_identity_and_repair_legacy_pdf(self):
+        history = [Message(role="user", content="比较 PDF 和 PPT 的结论")]
+        contexts = [
+            {
+                "kind": "image",
+                "filename": "paper.pdf",
+                "artifact_id": "doc-1",
+                "answer": "PDF 结论",
+            },
+            {
+                "kind": "document",
+                "document_kind": "pptx",
+                "filename": "slides.pptx",
+                "artifact_id": "doc-2",
+                "answer": "PPT 结论",
+            },
+        ]
+
+        updated = UnifiedAgent._history_with_multimodal_context(history, contexts)
+
+        self.assertEqual([message.role for message in updated], ["user", "assistant", "user", "assistant", "user"])
+        self.assertIn("PDF 文档", updated[0].content)
+        self.assertIn("doc-1", updated[1].content)
+        self.assertIn("PPTX 文档", updated[2].content)
+        self.assertIn("doc-2", updated[3].content)
+        self.assertEqual(updated[-1].content, "比较 PDF 和 PPT 的结论")
 
 
 if __name__ == "__main__":
