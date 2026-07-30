@@ -1359,11 +1359,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 yield _sse_event("done", {"success": False})
                 return
 
-            if service_v2:
-                data = result
-            else:
-                data = _response_to_dict(result)
-                _record_chat_usage(user_id, data)
+            # ChatService owns response serialization and usage recording for
+            # both sync and streaming routes.  Keeping one result contract here
+            # avoids a transport-only flag leaking back into the application boundary.
+            data = result
             if req.use_rag and data.get("rag_diagnostics"):
                 yield _sse_event("stage", {
                     "stage": "diagnostics",

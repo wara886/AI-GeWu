@@ -4922,6 +4922,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("chat_service.process", source)
         self.assertIn("chat_service.process_stream", source)
         self.assertNotIn("AGI_CHAT_SERVICE_V2", source)
+        self.assertNotIn("service_v2", source)
         self.assertIn('_sse_event("start"', source)
         self.assertIn("_stream_runtime_events(data)", source)
         self.assertIn("_stream_compat_events(data)", source)
