@@ -2105,7 +2105,7 @@ body {
       <div class="uz-text">上传学习资料</div>
       <div class="uz-sub">并入技术知识库检索</div>
     </button>
-    <input type="file" id="fileInput" accept=".txt,.md,.pdf" multiple>
+    <input type="file" id="fileInput" accept=".txt,.md,.markdown,.rst,.adoc,.py,.c,.h,.cpp,.cc,.hpp,.m,.mm,.java,.go,.rs,.js,.jsx,.ts,.tsx,.vue,.sql,.sh,.json,.yaml,.yml,.toml,.ini,.cfg,.pdf,.docx,.pptx,.xlsx" multiple>
     <div id="appWarning"></div>
     <div class="doc-list" id="docList"></div>
   </div>
@@ -5283,17 +5283,19 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
   }
 }
 
-async function sendMultimodalAttachment(file, prompt = '') {
+async function sendMultimodalAttachment(file, prompt = '', scope = 'session') {
   if (!file || isLoading) return;
-  if (!ensureAuthenticated('分析图片或音频')) return;
+  if (!ensureAuthenticated('分析附件')) return;
   if (!currentId) newSession();
-  const requestText = String(prompt || '').trim() || (String(file.type || '').startsWith('audio/') ? '请转写为 Markdown 文档。' : '请解析这张图片。');
+  const isAudio = String(file.type || '').startsWith('audio/');
+  const isImage = String(file.type || '').startsWith('image/');
+  const requestText = String(prompt || '').trim() || (isAudio ? '请转写为 Markdown 文档。' : (isImage ? '请解析这张图片。' : '请概括附件内容，并引用对应位置。'));
   const webRequested = Boolean(webOn && String(file.type || '').startsWith('image/'));
   const userHtml = `<div class="multimodal-user-file">📎 ${escHtml(file.name)}${webRequested ? ' · 联网增强' : ''}</div><div>${escHtml(requestText)}</div>`;
   appendBubble('user', userHtml, true);
   pushMessage('user', userHtml);
   setLoadingState(true);
-  const stageText = webRequested ? '正在识别图片并检索公开资料…' : '正在处理多模态附件…';
+  const stageText = webRequested ? '正在识别图片并检索公开资料…' : (isImage || isAudio ? '正在处理多模态附件…' : '正在只读解析附件并提取位置…');
   const typingRow = appendBubble('ai', `<div class="typing-wrap"><div class="typing"><span></span><span></span><span></span></div><div class="typing-stage">${stageText}</div></div>`, true);
   try {
     const body = new FormData();
@@ -5302,6 +5304,7 @@ async function sendMultimodalAttachment(file, prompt = '') {
     body.append('language', 'auto');
     body.append('use_web', webRequested ? 'true' : 'false');
     body.append('session_id', currentId || 'default');
+    body.append('scope', scope === 'current_turn' ? 'current_turn' : 'session');
     const response = await fetch(apiUrl('/api/multimodal/analyze'), {
       method: 'POST',
       headers: authHeaders(),
@@ -5309,13 +5312,15 @@ async function sendMultimodalAttachment(file, prompt = '') {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.detail || data.message || `HTTP ${response.status}`);
-    rememberMultimodalContext({
-      kind: data.kind,
-      filename: file.name,
-      prompt: requestText,
-      answer: data.answer || '',
-      artifact_id: data.artifact?.artifact_id || '',
-    });
+    if (scope !== 'current_turn') {
+      rememberMultimodalContext({
+        kind: data.kind,
+        filename: file.name,
+        prompt: requestText,
+        answer: data.answer || '',
+        artifact_id: data.artifact?.artifact_id || '',
+      });
+    }
     typingRow.remove();
     const artifact = data.artifact || {};
     const artifactButton = artifact.artifact_id
@@ -5326,7 +5331,7 @@ async function sendMultimodalAttachment(file, prompt = '') {
     pushMessage('ai', replyHtml);
   } catch (error) {
     typingRow.remove();
-    const message = `❌ 多模态处理失败：${escHtml(error.message || '请检查模型配置')}`;
+    const message = `❌ 附件处理失败：${escHtml(error.message || '请检查文件或模型配置')}`;
     appendBubble('ai', message, true);
     pushMessage('ai', message);
   } finally {
@@ -5378,7 +5383,7 @@ window.AGISaberBridge = {
     selected_tools: [...selectedTools],
     explicit: webOn || selectedTools.length > 0
   }, true),
-  submitAttachment: (file, prompt) => sendMultimodalAttachment(file, prompt),
+  submitAttachment: (file, prompt, scope) => sendMultimodalAttachment(file, prompt, scope),
   stopMessage: () => stopChat(),
   runPaperSkill: mode => runPaperDigest(mode, null),
   schedulePaperSkill: enabled => setPaperDigestSchedule(Boolean(enabled), null),

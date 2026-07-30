@@ -632,6 +632,28 @@ body.vue-skill-hub-ready .legacy-skill-hub-ui.legacy-skill-hub-ui {
   cursor: pointer;
 }
 
+.attachment-scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px 8px;
+  color: var(--text3);
+  font-size: 12px;
+}
+
+.attachment-scope select {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 3px 7px;
+  font: inherit;
+}
+
+.attachment-scope small {
+  font-size: 11px;
+}
+
 .attachment-error {
   margin: 0 0 6px 3px;
   color: var(--red, #dc2626);

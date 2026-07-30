@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import uuid
-from io import BytesIO
-from pathlib import Path
 from typing import Any, Dict
 
-from pypdf import PdfReader
+from internal.attachments import StructuredAttachmentParser
 
 
 DOCUMENT_INGEST_KIND = "document_ingest"
@@ -19,6 +17,7 @@ class DocumentIngestService:
         self.infrastructure = infrastructure
         self.workspace = workspace
         self.run_queue = run_queue
+        self.parser = StructuredAttachmentParser()
 
     def submit(self, file_id: str, owner_id: str) -> Dict[str, Any]:
         owner = str(owner_id or "default_user")
@@ -75,9 +74,13 @@ class DocumentIngestService:
             self._event(run_id, "stage", {
                 "stage": "extract", "progress": 12, "message": "正在解析文档正文",
             }, lease_owner)
-            text = self._extract_text(str(row.get("filename") or "upload.txt"), content)
+            parsed = self.parser.parse(
+                str(row.get("filename") or "upload.txt"), content, str(row.get("content_type") or ""),
+            )
+            text = parsed.evidence_text()
             if not text.strip():
-                raise RuntimeError("文件内容为空")
+                warning = parsed.warnings[0] if parsed.warnings else "文件内容为空"
+                raise RuntimeError(warning)
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("文档入库租约已失效")
             if not self._owns(run_id, lease_owner):
@@ -86,7 +89,12 @@ class DocumentIngestService:
             if self.infrastructure.has_published_rag_document(doc_id, owner):
                 self.workspace.mark(
                     file_id, owner_id=owner, status="indexed", document_id=doc_id,
-                    metadata={"run_id": run_id, "stage": "completed", "deduplicated": True},
+                    metadata={
+                        "run_id": run_id, "stage": "completed", "deduplicated": True,
+                        "parser": parsed.parser, "document_kind": parsed.kind,
+                        "element_count": len(parsed.elements), "warnings": parsed.warnings,
+                        "sha256": parsed.sha256,
+                    },
                 )
                 self._event(run_id, "completed", {
                     "stage": "completed", "progress": 100, "message": "文档已存在，复用现有索引",
@@ -131,7 +139,12 @@ class DocumentIngestService:
                 owner_id=owner,
                 status="indexed",
                 document_id=doc_id,
-                metadata={"run_id": run_id, "stage": "completed", "chunk_count": chunk_count},
+                metadata={
+                    "run_id": run_id, "stage": "completed", "chunk_count": chunk_count,
+                    "parser": parsed.parser, "document_kind": parsed.kind,
+                    "element_count": len(parsed.elements), "warnings": parsed.warnings,
+                    "sha256": parsed.sha256,
+                },
             )
             self._event(run_id, "completed", {
                 "stage": "completed", "progress": 100,
@@ -167,11 +180,5 @@ class DocumentIngestService:
 
     @staticmethod
     def _extract_text(filename: str, content: bytes) -> str:
-        suffix = Path(filename).suffix.lower()
-        if suffix == ".pdf":
-            reader = PdfReader(BytesIO(content))
-            return "".join(str(page.extract_text() or "") for page in reader.pages)
-        try:
-            return content.decode("utf-8")
-        except UnicodeDecodeError:
-            return content.decode("gbk", errors="ignore")
+        """Compatibility hook retained for local integrations and tests."""
+        return StructuredAttachmentParser().parse(filename, content).evidence_text()

@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, Eye, FileText, LoaderCircle, RefreshCw, Trash2, Upload } from '@lucide/vue'
 import { bridge, hasAuthToken } from '../api'
 import { useDocumentStore } from '../stores/documents'
+import { DOCUMENT_ACCEPT, DOCUMENT_ATTACHMENT_SUFFIXES } from '../attachments'
 
 const store = useDocumentStore()
 const personalOpen = ref(true)
@@ -27,7 +28,8 @@ function documentId(item) {
 
 async function uploadFiles(files) {
   for (const file of Array.from(files || [])) {
-    if (!/\.(txt|md|pdf)$/i.test(file.name)) {
+    const suffix = String(file.name || '').toLowerCase().split('.').pop()
+    if (!DOCUMENT_ATTACHMENT_SUFFIXES.has(suffix)) {
       store.error = `${file.name} 不是支持的文档格式`
       continue
     }
@@ -91,9 +93,9 @@ onBeforeUnmount(() => window.removeEventListener('agi:user-changed', syncAuthent
         <LoaderCircle v-if="store.uploading" :size="21" class="spinning" aria-hidden="true" />
         <Upload v-else :size="21" aria-hidden="true" />
         <span class="uz-text">{{ !authenticated ? '登录后上传学习资料' : (store.uploading ? '正在处理资料' : '上传学习资料') }}</span>
-        <span class="uz-sub">{{ authenticated ? 'PDF、Markdown 或 TXT' : '匿名会话不保存个人文件' }}</span>
+        <span class="uz-sub">{{ authenticated ? '代码、文本、PDF、Word、PPT 或 Excel' : '匿名会话不保存个人文件' }}</span>
       </button>
-      <input ref="input" class="vue-file-input" type="file" accept=".txt,.md,.pdf" multiple :disabled="!authenticated" @change="onFileChange">
+      <input ref="input" class="vue-file-input" type="file" :accept="DOCUMENT_ACCEPT" multiple :disabled="!authenticated" @change="onFileChange">
 
       <div v-if="store.error" class="vue-document-message error" role="alert">{{ store.error }}</div>
       <div v-else-if="store.notice" class="vue-document-message">{{ store.notice }}</div>

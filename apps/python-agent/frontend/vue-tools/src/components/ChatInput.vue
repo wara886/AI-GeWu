@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowUp, Paperclip, Square, X } from '@lucide/vue'
-import { attachmentError as validateAttachment, imageFromClipboard } from '../attachments'
+import { attachmentError as validateAttachment, DOCUMENT_ACCEPT, imageFromClipboard } from '../attachments'
 import { bridge } from '../api'
 import { useChatStore } from '../stores/chat'
 
@@ -13,10 +13,17 @@ const draft = ref(localStorage.getItem(DRAFT_KEY) || '')
 const composing = ref(false)
 const attachment = ref(null)
 const attachmentError = ref('')
+const attachmentScope = ref('session')
 const attachmentPreviewUrl = ref('')
 const previewOpen = ref(false)
 
 const attachmentIsImage = computed(() => String(attachment.value?.type || '').startsWith('image/'))
+const attachmentKind = computed(() => {
+  if (String(attachment.value?.type || '').startsWith('audio/')) return '音频'
+  if (attachmentIsImage.value) return '图片'
+  return '文档'
+})
+const attachmentAccept = `image/jpeg,image/png,image/gif,image/webp,image/bmp,audio/mpeg,audio/wav,${DOCUMENT_ACCEPT}`
 
 const prompts = [
   ['你是谁', '你是谁？'],
@@ -56,7 +63,7 @@ async function submit(value = draft.value) {
   clearAttachment()
   attachmentError.value = ''
   if (selected) {
-    await bridge().submitAttachment?.(selected, message)
+    await bridge().submitAttachment?.(selected, message, attachmentScope.value)
     return
   }
   await bridge().submitMessage?.(message)
@@ -159,24 +166,32 @@ onBeforeUnmount(() => {
       <span class="attachment-preview-name" :title="attachment.name">{{ attachment.name }}</span>
     </div>
     <div v-else-if="attachment" class="attachment-chip">
-      <span>{{ attachment.type.startsWith('audio/') ? '音频' : '图片' }} · {{ attachment.name }}</span>
+      <span>{{ attachmentKind }} · {{ attachment.name }}</span>
       <button type="button" aria-label="移除附件" title="移除附件" @click="clearAttachment"><X :size="14" /></button>
     </div>
+    <label v-if="attachment" class="attachment-scope">
+      <span>使用范围</span>
+      <select v-model="attachmentScope" aria-label="附件使用范围">
+        <option value="current_turn">仅本轮</option>
+        <option value="session">当前会话</option>
+      </select>
+      <small>加入个人知识库请使用左侧“上传学习资料”</small>
+    </label>
     <div v-if="attachmentError" class="attachment-error">{{ attachmentError }}</div>
     <div class="input-row vue-input-row">
       <input
         ref="fileInput"
         class="attachment-file-input"
         type="file"
-        accept="image/jpeg,image/png,image/gif,image/webp,image/bmp,audio/mpeg,audio/wav"
+        :accept="attachmentAccept"
         @change="selectAttachment"
       />
       <button
         class="attachment-button"
         type="button"
         :disabled="store.running"
-        aria-label="添加图片或音频"
-        title="添加图片或音频，也可直接粘贴图片"
+        aria-label="添加图片、音频或文档"
+        title="添加图片、音频、文本、代码、PDF 或 Office 文档，也可直接粘贴图片"
         @click="fileInput?.click()"
       ><Paperclip :size="20" :stroke-width="2" aria-hidden="true" /></button>
       <textarea
