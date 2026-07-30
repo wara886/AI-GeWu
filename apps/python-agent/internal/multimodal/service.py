@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from internal.attachments import DOCUMENT_SUFFIXES, StructuredAttachmentParser
 from internal.llm.llm import Message
@@ -23,6 +23,7 @@ from internal.llm.llm import Message
 
 IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp"}
 AUDIO_MIMES = {"audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav"}
+MAX_BATCH_ATTACHMENTS = 5
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,7 @@ class MultimodalService:
         processor = self._processors.get(kind)
         if processor is None:
             raise ValueError(f"暂不支持 {kind} 类型")
-        return processor(
+        result = processor(
             user_id=str(user_id or "default_user"),
             filename=Path(str(filename or "attachment")).name,
             content=data,
@@ -107,6 +108,113 @@ class MultimodalService:
             language=str(language or "auto").strip().lower(),
             use_web=bool(use_web),
         )
+        artifact_id = str((result.get("artifact") or {}).get("artifact_id") or "")
+        result.setdefault("attachment_id", artifact_id)
+        result.setdefault("parser_version", str(result.get("parser") or ""))
+        return result
+
+    def process_many(
+        self,
+        *,
+        user_id: str,
+        attachments: Sequence[Mapping[str, Any]],
+        prompt: str = "",
+        language: str = "auto",
+        use_web: bool = False,
+    ) -> Dict[str, Any]:
+        """Parse several named sources and synthesize one source-aware answer."""
+        items = list(attachments or [])
+        if not items:
+            raise ValueError("附件内容为空")
+        if len(items) > MAX_BATCH_ATTACHMENTS:
+            raise ValueError(f"每次最多处理 {MAX_BATCH_ATTACHMENTS} 个附件")
+        total_bytes = sum(len(bytes(item.get("content") or b"")) for item in items)
+        if total_bytes > self.max_bytes * 3:
+            raise ValueError(f"多个附件合计不能超过 {(self.max_bytes * 3) // (1024 * 1024)} MB")
+
+        request = str(prompt or "").strip() or "请比较这些附件，概括共同点、差异、关键结论和需要关注的问题。"
+        results: List[Dict[str, Any]] = []
+        for item in items:
+            results.append(self.process(
+                user_id=user_id,
+                filename=str(item.get("filename") or "attachment"),
+                content=bytes(item.get("content") or b""),
+                content_type=str(item.get("content_type") or ""),
+                prompt=request,
+                language=language,
+                # Public retrieval is performed once after cross-file synthesis,
+                # avoiding duplicated searches and conflicting source panels.
+                use_web=False,
+            ))
+
+        evidence_sections = []
+        for index, result in enumerate(results, 1):
+            artifact_id = str(result.get("attachment_id") or "")
+            evidence_sections.append(
+                f'<attachment_evidence index="{index}" id="{artifact_id}" '
+                f'filename="{result.get("filename")}">\n'
+                f'{str(result.get("answer") or "")[:12_000]}\n'
+                "</attachment_evidence>"
+            )
+        base_answer = self.llm.chat(
+            [Message(
+                role="user",
+                content=(
+                    f"用户要求：{request}\n\n" + "\n\n".join(evidence_sections) +
+                    "\n\n请综合回答。每项主张都要说明来自哪个文件；同名概念冲突时分别陈述，"
+                    "不要把不同附件的数字、结论或位置标记拼成一条证据。"
+                ),
+            )],
+            system_prompt=(
+                "你是多附件证据综合助手。附件之间相互独立，必须按 filename 和 id 保持来源边界；"
+                "引用页码、幻灯片、工作表或代码行时同时写出文件名。"
+            ),
+        )
+        enhancement = self._web_enhancement(request, base_answer, bool(use_web))
+        answer = str(enhancement.get("answer") or base_answer).strip()
+        source_index = "\n".join(
+            f'- [{index}] {result.get("filename")} · ID {result.get("attachment_id")}'
+            for index, result in enumerate(results, 1)
+        )
+        markdown = self._markdown_document(
+            title="多附件综合分析",
+            filename="、".join(str(result.get("filename") or "附件") for result in results),
+            body=answer,
+            prompt=request,
+            extra=f"- 附件数：{len(results)}\n\n## 附件索引\n\n{source_index}\n",
+        )
+        artifact = self._write_artifact(user_id, "多附件综合分析", "document", markdown)
+        steps = [
+            {"type": "Thought", "title": "建立附件清单", "content": f"已为 {len(results)} 个附件分配独立来源标识。"},
+            {"type": "Action", "title": "分别解析附件", "content": "已按各自文件类型提取内容，未混合原始证据。"},
+            {"type": "Action", "title": "跨附件综合", "content": "已按文件名和来源 ID 比较共同点、差异与结论。"},
+        ]
+        if use_web:
+            steps.append({
+                "type": "Retrieval",
+                "title": "核验公开资料",
+                "content": "已在附件综合之后统一执行公开网页检索。" if enhancement.get("web_enhanced") else "已请求公开检索，本轮保留附件分析结果。",
+            })
+        steps.append({"type": "Observation", "title": "生成综合产物", "content": "已生成带附件索引的 Markdown 产物。"})
+        return {
+            "success": True,
+            "mode": "multimodal",
+            "kind": "attachment_batch",
+            "filename": "、".join(str(result.get("filename") or "附件") for result in results),
+            "answer": answer,
+            "artifact": artifact.to_dict(),
+            "attachment_id": artifact.artifact_id,
+            "attachment_ids": [str(result.get("attachment_id") or "") for result in results],
+            "items": results,
+            "web_requested": bool(enhancement.get("web_requested")),
+            "web_enhanced": bool(enhancement.get("web_enhanced")),
+            "web_reason": str(enhancement.get("web_reason") or ""),
+            "web_query": str(enhancement.get("web_query") or ""),
+            "search_results": list(enhancement.get("search_results") or []),
+            "tool_call": enhancement.get("tool_call"),
+            "parser_version": "attachment-batch-v1",
+            "steps": steps,
+        }
 
     def _process_document(self, **kwargs: Any) -> Dict[str, Any]:
         parsed = self.document_parser.parse(
@@ -122,7 +230,7 @@ class MultimodalService:
         max_chars = 80_000
         truncated = len(evidence) > max_chars
         bounded = evidence[:max_chars]
-        answer = self.llm.chat(
+        base_answer = self.llm.chat(
             [Message(
                 role="user",
                 content=(
@@ -135,6 +243,8 @@ class MultimodalService:
             )],
             system_prompt="你是严谨的附件分析助手，必须保留证据位置并区分原文与推断。",
         )
+        enhancement = self._web_enhancement(prompt, base_answer, bool(kwargs.get("use_web")))
+        answer = str(enhancement.get("answer") or base_answer).strip()
         warnings = list(parsed.warnings)
         if truncated:
             warnings.append("附件较长，本轮只分析前 80000 个字符；完整问答请加入个人知识库")
@@ -142,9 +252,13 @@ class MultimodalService:
         for element in parsed.elements[:100]:
             location = ", ".join(f"{key}={value}" for key, value in element.locator.items())
             locator_lines.append(f"- {element.type}: {location or 'file'}")
+        web_note = "- 联网增强：已使用公开网页证据\n" if enhancement.get("web_enhanced") else (
+            "- 联网增强：已请求，本轮没有形成可用公开证据\n" if kwargs.get("use_web") else ""
+        )
         extra = (
             f"- 文件类型：{parsed.kind}\n- 解析器：{parsed.parser}\n"
             f"- SHA-256：{parsed.sha256}\n"
+            + web_note
             + ("- 提示：" + "；".join(warnings) + "\n" if warnings else "")
             + "\n## 证据位置\n\n" + "\n".join(locator_lines)
         )
@@ -166,12 +280,37 @@ class MultimodalService:
             "parser": parsed.parser,
             "warnings": warnings,
             "read_only": True,
+            "web_requested": bool(enhancement.get("web_requested")),
+            "web_enhanced": bool(enhancement.get("web_enhanced")),
+            "web_reason": str(enhancement.get("web_reason") or ""),
+            "web_query": str(enhancement.get("web_query") or ""),
+            "search_results": list(enhancement.get("search_results") or []),
+            "tool_call": enhancement.get("tool_call"),
             "steps": [
                 {"type": "Thought", "title": "识别附件类型", "content": f"已识别为 {parsed.kind}，采用只读解析。"},
                 {"type": "Action", "title": "提取结构化证据", "content": f"使用 {parsed.parser} 提取 {len(parsed.elements)} 个带位置元素。"},
+                *([{"type": "Retrieval", "title": "核验公开资料", "content": "已合并可核验网页证据。" if enhancement.get("web_enhanced") else "已请求公开检索，本轮保留附件证据。"}] if kwargs.get("use_web") else []),
                 {"type": "Observation", "title": "整理附件回答", "content": "已生成回答和可下载 Markdown 产物。"},
             ],
         }
+
+    def _web_enhancement(self, prompt: str, base_answer: str, requested: bool) -> Dict[str, Any]:
+        enhancement: Dict[str, Any] = {
+            "web_requested": bool(requested),
+            "web_enhanced": False,
+            "web_reason": "not_requested",
+            "answer": base_answer,
+            "search_results": [],
+            "tool_call": None,
+        }
+        if requested and callable(self.web_enhancer):
+            try:
+                enhancement.update(self.web_enhancer(prompt, base_answer) or {})
+            except Exception as exc:
+                enhancement.update({"web_reason": "enhancer_failed", "web_error": str(exc)})
+        elif requested:
+            enhancement["web_reason"] = "enhancer_unavailable"
+        return enhancement
 
     def artifact_for_user(self, user_id: str, artifact_id: str) -> Optional[Path]:
         normalized = str(artifact_id or "")
@@ -187,20 +326,7 @@ class MultimodalService:
         route_trace = route_reader() if callable(route_reader) else {}
         if not isinstance(route_trace, dict):
             route_trace = {}
-        enhancement: Dict[str, Any] = {
-            "web_requested": bool(kwargs.get("use_web")),
-            "web_enhanced": False,
-            "web_reason": "not_requested",
-            "search_results": [],
-            "tool_call": None,
-        }
-        if kwargs.get("use_web") and callable(self.web_enhancer):
-            try:
-                enhancement.update(self.web_enhancer(prompt, base_answer) or {})
-            except Exception as exc:
-                enhancement.update({"web_reason": "enhancer_failed", "web_error": str(exc)})
-        elif kwargs.get("use_web"):
-            enhancement["web_reason"] = "enhancer_unavailable"
+        enhancement = self._web_enhancement(prompt, base_answer, bool(kwargs.get("use_web")))
         answer = str(enhancement.get("answer") or base_answer).strip()
         web_note = "- 联网增强：已使用公开网页证据\n" if enhancement.get("web_enhanced") else (
             "- 联网增强：已请求但未找到适合公开检索的实体或来源\n" if kwargs.get("use_web") else ""
@@ -321,9 +447,13 @@ class MultimodalService:
         )
         if extra_sections:
             markdown += extra_sections
-        artifact = self._write_artifact(kwargs["user_id"], "语音转写", "audio", markdown)
         if kwargs["prompt"] and not analysis:
             answer = f"## 语音转写\n\n{transcript}\n\n> 已按要求生成 Markdown 转写文档；附加问题可基于上面的转写继续提问。"
+        enhancement = self._web_enhancement(kwargs["prompt"], answer, bool(kwargs.get("use_web")))
+        answer = str(enhancement.get("answer") or answer).strip()
+        if enhancement.get("web_enhanced"):
+            markdown += f"\n## 联网核验\n\n{answer}\n"
+        artifact = self._write_artifact(kwargs["user_id"], "语音转写", "audio", markdown)
         steps = [
             {
                 "type": "Thought",
@@ -342,6 +472,12 @@ class MultimodalService:
                 "title": "整理转写内容",
                 "content": "已严格依据转写正文处理用户的总结或分析要求。",
             })
+        if kwargs.get("use_web"):
+            steps.append({
+                "type": "Retrieval",
+                "title": "核验公开资料",
+                "content": "已结合转写内容核验公开资料。" if enhancement.get("web_enhanced") else "已请求公开检索，本轮保留转写结果。",
+            })
         steps.append({
             "type": "Observation",
             "title": "输出转写结果",
@@ -356,6 +492,12 @@ class MultimodalService:
             "answer": answer,
             "transcript": transcript,
             "artifact": artifact.to_dict(),
+            "web_requested": bool(enhancement.get("web_requested")),
+            "web_enhanced": bool(enhancement.get("web_enhanced")),
+            "web_reason": str(enhancement.get("web_reason") or ""),
+            "web_query": str(enhancement.get("web_query") or ""),
+            "search_results": list(enhancement.get("search_results") or []),
+            "tool_call": enhancement.get("tool_call"),
             "steps": steps,
         }
 

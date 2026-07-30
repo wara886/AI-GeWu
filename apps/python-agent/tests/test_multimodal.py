@@ -242,6 +242,27 @@ class MultimodalTests(unittest.TestCase):
             sent = llm.chat.call_args.args[0][0].content
             self.assertIn("只根据转写回答", sent)
 
+    def test_audio_can_use_one_post_transcription_web_enhancement(self):
+        llm = MagicMock()
+        llm.transcribe_audio.return_value = "讨论了 FastAPI Depends。"
+        enhancer = MagicMock(return_value={
+            "web_requested": True,
+            "web_enhanced": True,
+            "answer": "转写提到 Depends，官网将其用于依赖注入。",
+            "search_results": [{"title": "FastAPI", "source_url": "https://fastapi.tiangolo.com/"}],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            service = MultimodalService(llm, output_root=Path(tmp), web_enhancer=enhancer)
+            result = service.process(
+                user_id="alice", filename="talk.wav", content=b"RIFF0000WAVEdata",
+                content_type="audio/wav", prompt="结合官网核验", use_web=True,
+            )
+            artifact_text = service.artifact_for_user("alice", result["artifact"]["artifact_id"]).read_text()
+
+        enhancer.assert_called_once()
+        self.assertTrue(result["web_enhanced"])
+        self.assertIn("联网核验", artifact_text)
+
     def test_image_processor_is_replaceable_for_future_media_extensions(self):
         service = MultimodalService(MagicMock(), output_root=Path("/tmp/unused"))
         service.register_processor("image", lambda **kwargs: {"success": True, "kind": "custom"})
@@ -281,6 +302,55 @@ class MultimodalTests(unittest.TestCase):
         self.assertEqual(result["mode"], "multimodal")
         self.assertIn("检索公开资料", [step["title"] for step in result["steps"]])
         self.assertIn("校验联网证据", [step["title"] for step in result["steps"]])
+
+    def test_document_web_enhancer_combines_attachment_and_public_evidence(self):
+        llm = MagicMock()
+        llm.chat.return_value = "附件说明 FastAPI 使用 Depends 注入依赖。"
+        enhancer = MagicMock(return_value={
+            "web_requested": True,
+            "web_enhanced": True,
+            "web_reason": "grounded",
+            "web_query": "FastAPI Depends official",
+            "answer": "附件内容与官方资料相互印证。",
+            "search_results": [{"title": "FastAPI", "source_url": "https://fastapi.tiangolo.com/"}],
+            "tool_call": {"tool_name": "search_web", "success": True},
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            service = MultimodalService(llm, output_root=Path(tmp), web_enhancer=enhancer)
+            result = service.process(
+                user_id="alice", filename="notes.md", content=b"# Depends\nDependency injection",
+                content_type="text/markdown", prompt="结合官方资料解释 Depends", use_web=True,
+            )
+
+        enhancer.assert_called_once_with("结合官方资料解释 Depends", "附件说明 FastAPI 使用 Depends 注入依赖。")
+        self.assertTrue(result["web_enhanced"])
+        self.assertEqual(result["search_results"][0]["title"], "FastAPI")
+        self.assertEqual(result["parser_version"], result["parser"])
+        self.assertEqual(result["attachment_id"], result["artifact"]["artifact_id"])
+
+    def test_multiple_attachments_are_parsed_separately_before_source_aware_synthesis(self):
+        llm = MagicMock()
+        llm.chat.side_effect = ["A 文件结论。", "B 文件结论。", "A 与 B 的差异已按文件列出。"]
+        with tempfile.TemporaryDirectory() as tmp:
+            service = MultimodalService(llm, output_root=Path(tmp))
+            result = service.process_many(
+                user_id="alice",
+                attachments=[
+                    {"filename": "a.md", "content": b"# A\nalpha", "content_type": "text/markdown"},
+                    {"filename": "b.py", "content": b"def beta():\n    return 2\n", "content_type": "text/x-python"},
+                ],
+                prompt="比较两个附件",
+            )
+
+        self.assertEqual(result["kind"], "attachment_batch")
+        self.assertEqual([item["filename"] for item in result["items"]], ["a.md", "b.py"])
+        self.assertEqual(len(set(result["attachment_ids"])), 2)
+        self.assertIn("A 与 B", result["answer"])
+        synthesis = llm.chat.call_args_list[2].args[0][0].content
+        self.assertIn('filename="a.md"', synthesis)
+        self.assertIn('filename="b.py"', synthesis)
+        self.assertIn("不要把不同附件", synthesis)
+        self.assertEqual(result["parser_version"], "attachment-batch-v1")
 
     def test_image_result_exposes_provider_fallback_in_process_steps(self):
         llm = MagicMock()

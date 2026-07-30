@@ -273,13 +273,16 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
 
-        self.assertIn("webOn && String(file.type || '').startsWith('image/')", html)
+        self.assertIn("const webRequested = Boolean(webOn)", html)
         self.assertIn("body.append('use_web', webRequested ? 'true' : 'false')", html)
+        self.assertIn("/api/multimodal/analyze-batch", html)
+        self.assertIn("submitAttachments:", html)
         self.assertIn("buildReply({ ...data, mode: data.mode || 'multimodal' })", html)
         self.assertIn("multimodal: '多模态解析'", html)
         self.assertIn("/^#{1,6}\\s+/", html)
         self.assertIn("multimodal_context: currentMultimodalContexts()", html)
         self.assertIn("deriveMultimodalContextsFromMessages", html)
+        self.assertIn(".slice(-8)", html)
 
     def test_artifact_workspace_aggregates_safe_user_visible_records(self):
         documents = [{

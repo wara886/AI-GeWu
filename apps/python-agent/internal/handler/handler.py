@@ -969,7 +969,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.middleware("http")
     async def bounded_api_rate_limit(request, call_next):
-        if request.method == "POST" and request.url.path in {"/api/chat", "/api/chat/stream", "/api/upload", "/api/multimodal/analyze", "/api/skills/paper-daily-digest/run"}:
+        if request.method == "POST" and request.url.path in {"/api/chat", "/api/chat/stream", "/api/upload", "/api/multimodal/analyze", "/api/multimodal/analyze-batch", "/api/skills/paper-daily-digest/run"}:
             auth_header = str(request.headers.get("authorization") or "")
             anonymous_session = _normalize_anonymous_session(request.headers.get(_ANONYMOUS_SESSION_HEADER) or request.cookies.get(_ANONYMOUS_SESSION_COOKIE) or "")
             remote = str(getattr(request.client, "host", "unknown") or "unknown")
@@ -1876,6 +1876,68 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             raise HTTPException(status_code=415, detail=str(exc)) from exc
         except RuntimeError as exc:
             logger.error("多模态处理失败: %s", exc)
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/multimodal/analyze-batch")
+    async def multimodal_analyze_batch(
+        files: List[UploadFile] = File(...),
+        prompt: str = Form(default=""),
+        language: str = Form(default="auto"),
+        use_web: bool = Form(default=False),
+        session_id: str = Form(default="default", max_length=128),
+        scope: str = Form(default="session", max_length=32),
+        authorization: Optional[str] = Header(default=None),
+    ):
+        user_id = _user_id_from_auth(authorization, "default_user", require_auth=True)
+        _check_token_quota(user_id)
+        if not 1 <= len(files) <= 5:
+            raise HTTPException(status_code=422, detail="每次请选择 1 到 5 个附件")
+        max_bytes = max(1, int(getattr(cfg, "upload_max_mb", 20))) * 1024 * 1024
+        attachments = []
+        total_bytes = 0
+        for file in files:
+            content = await file.read(max_bytes + 1)
+            if len(content) > max_bytes:
+                raise HTTPException(status_code=413, detail=f"单个附件不能超过 {getattr(cfg, 'upload_max_mb', 20)} MB")
+            total_bytes += len(content)
+            attachments.append({
+                "filename": str(file.filename or "attachment"),
+                "content": content,
+                "content_type": str(file.content_type or ""),
+            })
+        if total_bytes > max_bytes * 3:
+            raise HTTPException(status_code=413, detail=f"多个附件合计不能超过 {(max_bytes * 3) // (1024 * 1024)} MB")
+        try:
+            result = await asyncio.to_thread(
+                multimodal_service.process_many,
+                user_id=user_id,
+                attachments=attachments,
+                prompt=prompt,
+                language=language,
+                use_web=use_web,
+            )
+            normalized_scope = "current_turn" if str(scope).strip().lower() == "current_turn" else "session"
+            result["scope"] = normalized_scope
+            result["session_id"] = agent._normalize_session_id(session_id)
+            if hasattr(inf, "record_usage_event"):
+                inf.record_usage_event(
+                    user_id,
+                    "multimodal_batch_upload",
+                    units=total_bytes,
+                    metadata={
+                        "file_count": len(attachments),
+                        "session_id": agent._normalize_session_id(session_id),
+                        "scope": normalized_scope,
+                        "web_requested": bool(use_web),
+                        "web_enhanced": bool(result.get("web_enhanced")),
+                        "attachment_ids": list(result.get("attachment_ids") or []),
+                    },
+                )
+            return result
+        except ValueError as exc:
+            raise HTTPException(status_code=415, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            logger.error("多附件处理失败: %s", exc)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.get("/api/multimodal/artifacts/{artifact_id}")

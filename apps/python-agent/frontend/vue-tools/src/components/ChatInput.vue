@@ -11,18 +11,18 @@ const input = ref(null)
 const fileInput = ref(null)
 const draft = ref(localStorage.getItem(DRAFT_KEY) || '')
 const composing = ref(false)
-const attachment = ref(null)
+const attachments = ref([])
 const attachmentError = ref('')
 const attachmentScope = ref('session')
-const attachmentPreviewUrl = ref('')
+const previewAttachment = ref(null)
 const previewOpen = ref(false)
 
-const attachmentIsImage = computed(() => String(attachment.value?.type || '').startsWith('image/'))
-const attachmentKind = computed(() => {
-  if (String(attachment.value?.type || '').startsWith('audio/')) return '音频'
-  if (attachmentIsImage.value) return '图片'
+const hasAttachments = computed(() => attachments.value.length > 0)
+function attachmentKind(item) {
+  if (String(item?.file?.type || '').startsWith('audio/')) return '音频'
+  if (String(item?.file?.type || '').startsWith('image/')) return '图片'
   return '文档'
-})
+}
 const attachmentAccept = `image/jpeg,image/png,image/gif,image/webp,image/bmp,audio/mpeg,audio/wav,${DOCUMENT_ACCEPT}`
 
 const prompts = [
@@ -57,57 +57,87 @@ function resize() {
 
 async function submit(value = draft.value) {
   const message = String(value || '').trim()
-  if ((!message && !attachment.value) || store.running) return
-  const selected = attachment.value
-  draft.value = ''
-  clearAttachment()
+  if ((!message && !hasAttachments.value) || store.running) return
+  const selected = attachments.value.map(item => item.file)
   attachmentError.value = ''
-  if (selected) {
-    await bridge().submitAttachment?.(selected, message, attachmentScope.value)
+  if (selected.length) {
+    const completed = bridge().submitAttachments
+      ? await bridge().submitAttachments(selected, message, attachmentScope.value)
+      : await bridge().submitAttachment?.(selected[0], message, attachmentScope.value)
+    if (completed !== false) {
+      draft.value = ''
+      clearAttachments()
+    }
     return
   }
+  draft.value = ''
   await bridge().submitMessage?.(message)
 }
 
 function selectAttachment(event) {
-  const file = event?.target?.files?.[0]
+  const files = Array.from(event?.target?.files || [])
   if (event?.target) event.target.value = ''
-  setAttachment(file)
+  setAttachments(files)
+}
+
+function setAttachments(files) {
+  let added = false
+  for (const file of Array.from(files || [])) added = setAttachment(file) || added
+  return added
 }
 
 function setAttachment(file) {
   if (!file) return false
+  if (attachments.value.length >= 5) {
+    attachmentError.value = '每次最多选择 5 个附件'
+    return false
+  }
   const error = validateAttachment(file)
   if (error) {
     attachmentError.value = error
     return false
   }
-  revokeAttachmentPreview()
-  attachment.value = file
-  if (String(file.type || '').startsWith('image/')) {
-    attachmentPreviewUrl.value = URL.createObjectURL(file)
+  const duplicate = attachments.value.some(item => (
+    item.file.name === file.name && item.file.size === file.size && item.file.lastModified === file.lastModified
+  ))
+  if (duplicate) {
+    attachmentError.value = `${file.name} 已在附件列表中`
+    return false
   }
+  attachments.value.push({
+    file,
+    key: `${file.name}:${file.size}:${file.lastModified}:${attachments.value.length}`,
+    previewUrl: String(file.type || '').startsWith('image/') ? URL.createObjectURL(file) : '',
+  })
   attachmentError.value = ''
   return true
 }
 
-function revokeAttachmentPreview() {
-  previewOpen.value = false
-  if (attachmentPreviewUrl.value) URL.revokeObjectURL(attachmentPreviewUrl.value)
-  attachmentPreviewUrl.value = ''
+function revokeAttachmentPreview(item) {
+  if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl)
 }
 
-function clearAttachment() {
-  attachment.value = null
-  revokeAttachmentPreview()
+function clearAttachment(index) {
+  const [item] = attachments.value.splice(index, 1)
+  if (previewAttachment.value?.key === item?.key) closePreview()
+  revokeAttachmentPreview(item)
 }
 
-function openPreview() {
-  if (attachmentIsImage.value && attachmentPreviewUrl.value) previewOpen.value = true
+function clearAttachments() {
+  for (const item of attachments.value) revokeAttachmentPreview(item)
+  attachments.value = []
+  closePreview()
+}
+
+function openPreview(item) {
+  if (!item?.previewUrl) return
+  previewAttachment.value = item
+  previewOpen.value = true
 }
 
 function closePreview() {
   previewOpen.value = false
+  previewAttachment.value = null
 }
 
 function handlePaste(event) {
@@ -148,28 +178,22 @@ onBeforeUnmount(() => {
   window.removeEventListener('agi:loading-changed', syncLoading)
   window.removeEventListener('keydown', handleGlobalKey)
   document.body.classList.remove('attachment-preview-open')
-  revokeAttachmentPreview()
+  clearAttachments()
 })
 </script>
 
 <template>
   <div class="input-area vue-chat-input">
-    <div v-if="attachmentIsImage" class="attachment-preview-row">
-      <div class="attachment-image-card">
-        <button class="attachment-thumbnail" type="button" :aria-label="`查看图片 ${attachment.name}`" :title="`查看 ${attachment.name}`" @click="openPreview">
-          <img :src="attachmentPreviewUrl" :alt="attachment.name">
+    <div v-if="hasAttachments" class="attachment-list" aria-label="待分析附件">
+      <div v-for="(item, index) in attachments" :key="item.key" class="attachment-chip">
+        <button v-if="item.previewUrl" class="attachment-mini-thumbnail" type="button" :aria-label="`查看图片 ${item.file.name}`" @click="openPreview(item)">
+          <img :src="item.previewUrl" :alt="item.file.name">
         </button>
-        <button class="attachment-image-remove" type="button" aria-label="移除图片" title="移除图片" @click="clearAttachment">
-          <X :size="15" :stroke-width="2.2" aria-hidden="true" />
-        </button>
+        <span :title="item.file.name">{{ index + 1 }}. {{ attachmentKind(item) }} · {{ item.file.name }}</span>
+        <button type="button" :aria-label="`移除 ${item.file.name}`" title="移除附件" @click="clearAttachment(index)"><X :size="14" /></button>
       </div>
-      <span class="attachment-preview-name" :title="attachment.name">{{ attachment.name }}</span>
     </div>
-    <div v-else-if="attachment" class="attachment-chip">
-      <span>{{ attachmentKind }} · {{ attachment.name }}</span>
-      <button type="button" aria-label="移除附件" title="移除附件" @click="clearAttachment"><X :size="14" /></button>
-    </div>
-    <label v-if="attachment" class="attachment-scope">
+    <label v-if="hasAttachments" class="attachment-scope">
       <span>使用范围</span>
       <select v-model="attachmentScope" aria-label="附件使用范围">
         <option value="current_turn">仅本轮</option>
@@ -184,6 +208,7 @@ onBeforeUnmount(() => {
         class="attachment-file-input"
         type="file"
         :accept="attachmentAccept"
+        multiple
         @change="selectAttachment"
       />
       <button
@@ -209,7 +234,7 @@ onBeforeUnmount(() => {
         class="send-btn vue-send-button"
         :class="{ stop: store.running }"
         type="button"
-        :disabled="!store.running && !draft.trim() && !attachment"
+        :disabled="!store.running && !draft.trim() && !hasAttachments"
         :aria-label="store.running ? '停止生成' : '发送消息'"
         :title="store.running ? '停止生成' : '发送'"
         @click="handlePrimaryAction"
@@ -227,19 +252,19 @@ onBeforeUnmount(() => {
   </div>
 
   <Teleport to="body">
-    <div v-if="previewOpen && attachmentIsImage" class="attachment-lightbox" @click.self="closePreview">
+    <div v-if="previewOpen && previewAttachment" class="attachment-lightbox" @click.self="closePreview">
       <section class="attachment-lightbox-dialog" role="dialog" aria-modal="true" aria-labelledby="attachment-preview-title">
         <header class="attachment-lightbox-header">
           <div>
             <div id="attachment-preview-title" class="attachment-lightbox-title">图片预览</div>
-            <div class="attachment-lightbox-name" :title="attachment.name">{{ attachment.name }}</div>
+            <div class="attachment-lightbox-name" :title="previewAttachment.file.name">{{ previewAttachment.file.name }}</div>
           </div>
           <button type="button" aria-label="关闭图片预览" title="关闭" @click="closePreview">
             <X :size="20" aria-hidden="true" />
           </button>
         </header>
         <div class="attachment-lightbox-stage">
-          <img :src="attachmentPreviewUrl" :alt="attachment.name">
+          <img :src="previewAttachment.previewUrl" :alt="previewAttachment.file.name">
         </div>
       </section>
     </div>
