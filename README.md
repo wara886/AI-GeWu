@@ -35,7 +35,7 @@ Vue 3 + Pinia 渐进式组件，由同一服务托管。启动后访问 `http://
 | 分层记忆 | 短期会话、滚动摘要、长期语义记忆与用户偏好，按 owner 隔离并支持 TTL、去重和演化 |
 | 可恢复 Agent Runtime | TaskGraph/DAG、受限并行、First-success-wins、trace、snapshot、replay、resume、cancel 与 replan |
 | 科研 Skill | 每日筛选非成像光学与 Agent 论文，去重下载、证据核验并生成含图表的 Word 日报 |
-| 多模态输入 | 支持图片理解和 MP3/WAV 转写，转写产物保存为用户隔离的 Markdown |
+| 多模态与附件 | 图片理解、MP3/WAV 转写、短视频关键帧/音轨分析，以及代码、文本、PDF、Word、PPT、Excel 的轻量解析；多附件按来源隔离后综合 |
 | 安全执行 | Docker 沙箱、网络隔离、只读根文件系统、能力移除、资源限制和 Kafka 审计 |
 
 ## 当前能力
@@ -44,8 +44,9 @@ Vue 3 + Pinia 渐进式组件，由同一服务托管。启动后访问 `http://
   用户隔离对话、长期记忆、偏好、取消信号和任务快照。
 - **流式对话**：`/api/chat/stream` 使用 SSE 推送阶段、路由、任务图、工具、检索、
   token 和最终结果等结构化事件。
-- **图片与语音**：输入框可附加 JPEG/PNG/GIF/WebP/BMP 图片或 MP3/WAV 音频；MiMo
-  负责图片理解与语音转写，转写结果按用户隔离保存为可下载 Markdown。
+- **多模态与通用附件**：输入框可同时附加图片、MP3/WAV、短视频、代码、文本、PDF、
+  Word、PPT 和 Excel。服务端先按文件分别解析并分配附件 ID，再按文件名和来源边界综合；
+  图片、音频、视频时间线和多附件结论均保存为用户隔离、可下载的 Markdown 产物。
 - **意图路由**：支持通用对话、知识库、联网搜索、直接工具、ReAct、学习计划和多
   Agent；只有意图确实不明确时才显示三个候选操作和自定义输入。
 - **RAG 知识库**：支持 PDF、Markdown、文本上传；并行执行 Milvus 向量检索、
@@ -217,17 +218,24 @@ curl http://127.0.0.1:8080/readyz
 3. 打开技术知识库后，问题优先使用内置技术文档和上传文件；明确的天气、时间、联网和
    命令请求仍走对应工具。
 4. 打开联网增强后，动态问题会检索网页并展示来源；一个输入包含多个问题时会拆分检索。
-5. 上传 PDF / Markdown / 文本后，可询问“总结刚上传的文档”并查看来源。
+5. 上传 PDF / Markdown / 文本后，可询问“总结刚上传的文档”并查看来源；较大的资料建议走
+   技术知识库入库链路，以便切块、检索和引用。
 6. Skill 安装并启用后，只有命中触发词时才渐进式加载，不需要用户每次手动选择。
 7. 工具、沙箱、检索和多 Agent 的过程统一收进可折叠面板，最终答案单独展示。
-8. 点击输入框左侧附件按钮可上传图片进行解析，或上传 MP3/WAV 生成 Markdown 转写；
-   音频提示词包含“总结、行动项、回答”等词时，会严格基于转写继续整理。
+8. 点击输入框左侧附件按钮可一次选择 1～5 个附件。直接提问会沿用最近的附件上下文；
+   继续上传同名文件时按附件 ID 去重，不会把 PDF、PPT、代码和图片误标成同一种来源。
+9. 图片交给视觉模型理解；MP3/WAV 生成转写；短视频提取受限关键帧和音轨后生成带时间
+   位置的分析；代码、文本、PDF、Word、PPT、Excel 使用轻量本地解析器提取结构化证据。
+10. 多附件先逐个解析，再进行一次跨文件综合；每项主张保留文件名和来源 ID。开启联网
+    增强时，在附件综合完成后统一检索公开资料，避免每个文件重复搜索或互相污染。
 
-多模态当前限制为单文件 20 MB。图片使用独立的 `MIMO_VISION_MODEL`（默认 `mimo-v2.5`，
-也可设为 `mimo-v2-omni`），不会要求主聊天模型从 `mimo-v2.5-pro` 切换；音频使用
-`MIMO_ASR_MODEL`（默认 `mimo-v2.5-asr`），当前只接受 MP3/WAV。服务端会校验 MIME 与文件
-签名，并把 Markdown 存入 `apps/python-agent/data/multimodal/user-<hash>/`。处理器注册表已为
-后续视频和其他媒体保留扩展点，但未开放的格式不会被静默当作图片或音频处理。
+附件限制为单文件 20 MB、每批最多 5 个且合计不超过 60 MB；会话最多保留最近 8 个有效
+附件上下文。短视频支持 MP4/MOV/WebM/M4V，最长 5 分钟、最多抽取 6 个关键帧，需要本机
+提供 `ffmpeg` 和 `ffprobe`。图片使用独立的 `MIMO_VISION_MODEL`（默认 `mimo-v2.5`，也可设为
+`mimo-v2-omni`）；音频使用 `MIMO_ASR_MODEL`（默认 `mimo-v2.5-asr`）。服务端会校验文件
+类型和签名，并将产物写入用户隔离目录 `apps/python-agent/data/multimodal/user-<hash>/`。
+直接附件分析采用有界输入；复杂扫描 PDF、超长文档和需要跨页精细版面的任务应进入技术
+知识库链路。处理器注册表保留后续媒体类型扩展点。
 
 ## Skill 机制
 
@@ -286,6 +294,9 @@ sequenceDiagram
 | `POST` | `/api/chat/stream` | SSE 流式对话 |
 | `POST` | `/api/chat/cancel` | 取消当前用户任务 |
 | `POST` | `/api/upload` | 上传文件并写入 RAG |
+| `POST` | `/api/multimodal/analyze` | 分析单个图片、音频、视频或文档附件 |
+| `POST` | `/api/multimodal/analyze-batch` | 分别解析并综合 1～5 个附件 |
+| `GET` | `/api/multimodal/artifacts/{id}` | 下载当前用户的多模态 Markdown 产物 |
 | `POST` | `/api/rag/query` | 直接 RAG 查询与诊断 |
 | `GET/POST` | `/api/documents` | 文档库列表与写入 |
 | `GET` | `/api/documents/{id}` | 获取文档最新版本 |
