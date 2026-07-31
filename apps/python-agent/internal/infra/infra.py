@@ -657,6 +657,7 @@ class Infrastructure:
                 compressed_message_count INT NOT NULL DEFAULT 0,
                 tokens_before INT NOT NULL DEFAULT 0,
                 tokens_after INT NOT NULL DEFAULT 0,
+                structured JSONB NOT NULL DEFAULT '{}'::jsonb,
                 created_at    TIMESTAMP DEFAULT NOW(),
                 PRIMARY KEY (user_id, session_id, version)
             )""",
@@ -665,6 +666,7 @@ class Infrastructure:
             """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS compressed_message_count INT NOT NULL DEFAULT 0""",
             """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS tokens_before INT NOT NULL DEFAULT 0""",
             """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS tokens_after INT NOT NULL DEFAULT 0""",
+            """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS structured JSONB NOT NULL DEFAULT '{}'::jsonb""",
             """CREATE TABLE IF NOT EXISTS rag_consistency_jobs (
                 id          TEXT PRIMARY KEY,
                 operation   TEXT NOT NULL,
@@ -2139,6 +2141,7 @@ class Infrastructure:
         compressed_message_count: int = 0,
         tokens_before: int = 0,
         tokens_after: int = 0,
+        structured: Optional[Dict[str, Any]] = None,
     ) -> None:
         if not self._pg or not summary:
             return
@@ -2147,8 +2150,9 @@ class Infrastructure:
                 cur.execute(
                     """INSERT INTO conversation_summaries
                            (user_id, session_id, version, covered_until, summary, token_count, coverage_mode,
-                            compression_count, trigger_reason, compressed_message_count, tokens_before, tokens_after)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            compression_count, trigger_reason, compressed_message_count, tokens_before, tokens_after,
+                            structured)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
                        ON CONFLICT (user_id, session_id, version)
                        DO UPDATE SET covered_until = EXCLUDED.covered_until,
                                      summary = EXCLUDED.summary,
@@ -2159,6 +2163,7 @@ class Infrastructure:
                                      compressed_message_count = EXCLUDED.compressed_message_count,
                                      tokens_before = EXCLUDED.tokens_before,
                                      tokens_after = EXCLUDED.tokens_after,
+                                     structured = EXCLUDED.structured,
                                      created_at = NOW()""",
                     (
                         user_id or "default_user",
@@ -2173,6 +2178,7 @@ class Infrastructure:
                         max(0, int(compressed_message_count or 0)),
                         max(0, int(tokens_before or 0)),
                         max(0, int(tokens_after or 0)),
+                        json.dumps(structured or {}, ensure_ascii=False),
                     ),
                 )
         except Exception as e:
@@ -2186,7 +2192,7 @@ class Infrastructure:
                 cur.execute(
                     """SELECT version, covered_until, summary, token_count, coverage_mode,
                               compression_count, trigger_reason, compressed_message_count,
-                              tokens_before, tokens_after, created_at
+                              tokens_before, tokens_after, structured, created_at
                        FROM conversation_summaries
                        WHERE user_id = %s AND session_id = %s
                        ORDER BY version DESC LIMIT 1""",
@@ -2198,7 +2204,7 @@ class Infrastructure:
                 (
                     version, covered_until, summary, token_count, coverage_mode,
                     compression_count, trigger_reason, compressed_message_count,
-                    tokens_before, tokens_after, created_at,
+                    tokens_before, tokens_after, structured, created_at,
                 ) = row
                 return {
                     "version": int(version or 0),
@@ -2211,6 +2217,11 @@ class Infrastructure:
                     "compressed_message_count": int(compressed_message_count or 0),
                     "tokens_before": int(tokens_before or 0),
                     "tokens_after": int(tokens_after or 0),
+                    "structured": (
+                        structured
+                        if isinstance(structured, dict)
+                        else json.loads(structured or "{}")
+                    ),
                     "created_at": created_at.isoformat() if created_at else None,
                 }
         except Exception as e:

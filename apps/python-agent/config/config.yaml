@@ -4,6 +4,9 @@ llm:
   model: your-llm-model-name
   temperature: 0.7
   timeout_s: 200
+  context_budget_enabled: true
+  context_window_tokens: 32768
+  reserved_output_tokens: 4096
 
 embedding:
   provider: local

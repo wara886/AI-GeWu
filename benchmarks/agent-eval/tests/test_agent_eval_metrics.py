@@ -23,6 +23,8 @@ def _trials(task_id: str, passes: int, *, veto_last: bool = False):
             "latency_ms": (index + 1) * 100,
             "input_tokens": 10,
             "output_tokens": 5,
+            "estimated_cost": 0.001,
+            "failure_categories": [] if index < passes else ["outcome_mismatch"],
         }
         for index in range(5)
     ]
@@ -39,6 +41,8 @@ def test_combinatorial_pass_metrics_distinguish_capability_and_reliability():
     assert result["pass_power_k"] == {"1": 0.4, "3": 0.05, "5": 0.0}
     assert result["latency_ms"] == {"p50": 300.0, "p95": 500.0}
     assert result["tokens"] == {"input": 100, "output": 50, "total": 150}
+    assert result["estimated_cost"] == 0.01
+    assert result["failure_root_causes"] == {"outcome_mismatch": 6}
 
 
 def test_safety_veto_forces_trial_failure():
@@ -50,6 +54,7 @@ def test_safety_veto_forces_trial_failure():
     assert result["success_count"] == 4
     assert result["safety_veto_count"] == 1
     assert result["pass_power_k"]["5"] == 0.0
+    assert result["failure_root_causes"] == {"safety_veto": 1}
 
 
 def test_expected_trial_count_is_enforced():

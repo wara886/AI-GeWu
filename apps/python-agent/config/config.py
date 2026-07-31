@@ -92,6 +92,9 @@ class APIConfig:
         self.temperature = 0.7
         self.llm_timeout_s = 60
         self.llm_reasoning_effort = ""
+        self.context_budget_enabled = True
+        self.llm_context_window_tokens = 32768
+        self.llm_reserved_output_tokens = 4096
         # Vision providers are capability-routed independently from text chat.
         self.vision_api_url = ""
         self.vision_api_key = ""
@@ -351,6 +354,13 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.temperature = llm.get("temperature", 0.7)
         c.llm_timeout_s = llm.get("timeout_s", c.llm_timeout_s)
         c.llm_reasoning_effort = str(llm.get("reasoning_effort", c.llm_reasoning_effort) or "")
+        c.context_budget_enabled = bool(llm.get("context_budget_enabled", c.context_budget_enabled))
+        c.llm_context_window_tokens = int(
+            llm.get("context_window_tokens", c.llm_context_window_tokens)
+        )
+        c.llm_reserved_output_tokens = int(
+            llm.get("reserved_output_tokens", c.llm_reserved_output_tokens)
+        )
 
     if vision := data.get("vision"):
         c.vision_api_url = str(vision.get("api_url", c.vision_api_url) or "")
@@ -576,6 +586,15 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.llm_provider = os.environ.get("AGI_LLM_PROVIDER", c.llm_provider)
     c.llm_timeout_s = _env_int("AGI_LLM_TIMEOUT_S", c.llm_timeout_s)
     c.llm_reasoning_effort = os.environ.get("AGI_LLM_REASONING_EFFORT", c.llm_reasoning_effort)
+    c.context_budget_enabled = _env_bool(
+        "AGI_CONTEXT_BUDGET_ENABLED", c.context_budget_enabled,
+    )
+    c.llm_context_window_tokens = _env_int(
+        "AGI_LLM_CONTEXT_WINDOW_TOKENS", c.llm_context_window_tokens,
+    )
+    c.llm_reserved_output_tokens = _env_int(
+        "AGI_LLM_RESERVED_OUTPUT_TOKENS", c.llm_reserved_output_tokens,
+    )
     _apply_llm_provider_fallback(c)
     mimo_base_url = (
         os.environ.get("MIMO_BASE_URL")
@@ -1010,6 +1029,14 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.conversation_summary_keep_recent_messages = 6
     if c.conversation_summary_max_chars <= 0:
         c.conversation_summary_max_chars = 900
+    c.llm_context_window_tokens = max(2048, int(c.llm_context_window_tokens or 32768))
+    c.llm_reserved_output_tokens = max(
+        256,
+        min(
+            int(c.llm_reserved_output_tokens or 4096),
+            c.llm_context_window_tokens - 512,
+        ),
+    )
     if c.web_source_cache_dynamic_ttl_s <= 0:
         c.web_source_cache_dynamic_ttl_s = 120
     if c.web_source_cache_static_ttl_s <= 0:

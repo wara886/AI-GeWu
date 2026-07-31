@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol
 
+from internal.promptctx.budget import BudgetSection, ModelTokenCounter, TokenBudgetManager
 from internal.sandbox import policy_snapshot
 
 
@@ -51,6 +52,7 @@ class FilledSlot:
     items: List[ContextItem] = field(default_factory=list)
     skipped: bool = False
     reason: str = ""
+    budget: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -64,6 +66,7 @@ class RuntimeContext:
     schema: RuntimeContextSchema
     filled: List[FilledSlot] = field(default_factory=list)
     trace: List[str] = field(default_factory=list)
+    budget_diagnostics: Dict[str, Any] = field(default_factory=dict)
 
     def slot_by_kind(self, kind: SlotKind) -> Optional[FilledSlot]:
         for slot in self.filled:
@@ -124,10 +127,14 @@ class ContextAssembler:
         schemas: Optional[Dict[str, RuntimeContextSchema]] = None,
         registry: Optional[SourceRegistry] = None,
         global_limit: int = 2400,
+        token_counter: Optional[ModelTokenCounter] = None,
     ):
         self.schemas = schemas or default_schemas()
         self.registry = registry or SourceRegistry()
         self.global_limit = global_limit
+        self.token_counter = token_counter or ModelTokenCounter()
+        self.budget_manager = TokenBudgetManager()
+        self.budget_manager.counter = self.token_counter
 
     def assemble(self, query: ContextQuery) -> RuntimeContext:
         schema = self.schemas.get(query.mode) or self.schemas["chat"]
@@ -167,25 +174,91 @@ class ContextAssembler:
             items = [item for item in items if item.score >= slot.filter.min_score or item.score == 0]
         if slot.filter.top_k > 0:
             items = items[: slot.filter.top_k]
+        budget_diagnostics: Dict[str, Any] = {}
         if slot.filter.token_budget > 0:
-            items = _trim_by_budget(items, slot.filter.token_budget)
+            sections = [
+                BudgetSection(
+                    key=str(index),
+                    text=item.text,
+                    kind=slot.kind.value,
+                    priority=0,
+                    required=slot.required,
+                    order=index,
+                )
+                for index, item in enumerate(items)
+            ]
+            result = self.budget_manager.fit(sections, budget_tokens=slot.filter.token_budget)
+            kept = {int(section.key): section.text for section in result.sections}
+            items = [
+                ContextItem(
+                    text=kept[index],
+                    score=item.score,
+                    source=item.source,
+                    meta=dict(item.meta),
+                )
+                for index, item in enumerate(items)
+                if index in kept and kept[index].strip()
+            ]
+            budget_diagnostics = result.diagnostics()
 
-        return FilledSlot(kind=slot.kind, items=items, skipped=not items and not slot.required)
+        return FilledSlot(
+            kind=slot.kind,
+            items=items,
+            skipped=not items and not slot.required,
+            budget=budget_diagnostics,
+        )
 
     def _apply_global_budget(self, rc: RuntimeContext):
-        total = _items_len(slot.items for slot in rc.filled)
-        if total <= self.global_limit:
-            return
+        sections: List[BudgetSection] = []
+        slot_required: Dict[SlotKind, bool] = {
+            slot.kind: bool(slot.required) for slot in rc.schema.slots
+        }
+        order = 0
+        for slot_index, slot in enumerate(rc.filled):
+            for item_index, item in enumerate(slot.items):
+                key = f"{slot_index}:{item_index}"
+                sections.append(BudgetSection(
+                    key=key,
+                    text=item.text,
+                    kind=slot.kind.value,
+                    priority=_slot_priority(slot.kind),
+                    required=slot_required.get(slot.kind, False),
+                    order=order,
+                ))
+                order += 1
 
-        for idx in sorted(range(len(rc.filled)), key=lambda i: _slot_priority(rc.filled[i].kind), reverse=True):
-            slot = rc.filled[idx]
-            while total > self.global_limit and slot.items:
-                removed = slot.items.pop()
-                total -= len(removed.text)
+        result = self.budget_manager.fit(sections, budget_tokens=self.global_limit)
+        kept = {section.key: section.text for section in result.sections}
+        for slot_index, slot in enumerate(rc.filled):
+            bounded: List[ContextItem] = []
+            for item_index, item in enumerate(slot.items):
+                key = f"{slot_index}:{item_index}"
+                if key not in kept or not kept[key].strip():
+                    continue
+                bounded.append(ContextItem(
+                    text=kept[key],
+                    score=item.score,
+                    source=item.source,
+                    meta=dict(item.meta),
+                ))
+            slot.items = bounded
             if not slot.items:
-                schema_slot = rc.schema.slots[idx] if idx < len(rc.schema.slots) else None
-                slot.skipped = not (schema_slot and schema_slot.required)
-                slot.reason = "global budget exceeded"
+                slot.skipped = not slot_required.get(slot.kind, False)
+                slot.reason = "global token budget exceeded"
+
+        rc.budget_diagnostics = {
+            "global": result.diagnostics(),
+            "slots": {
+                slot.kind.value: dict(slot.budget)
+                for slot in rc.filled
+                if slot.budget
+            },
+        }
+        rc.trace.append(
+            "context_budget "
+            f"before={result.tokens_before} after={result.tokens_after} "
+            f"limit={result.budget_tokens}"
+        )
 
 
 @dataclass
@@ -548,18 +621,3 @@ def _slot_priority(kind: SlotKind) -> int:
         SlotKind.PROFILE: 4,
         SlotKind.RECALL: 5,
     }.get(kind, 99)
-
-
-def _trim_by_budget(items: List[ContextItem], budget: int) -> List[ContextItem]:
-    total = 0
-    kept: List[ContextItem] = []
-    for item in items:
-        total += len(item.text)
-        if total > budget:
-            break
-        kept.append(item)
-    return kept
-
-
-def _items_len(groups: Iterable[List[ContextItem]]) -> int:
-    return sum(len(item.text) for group in groups for item in group)

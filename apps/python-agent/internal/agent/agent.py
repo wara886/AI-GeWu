@@ -470,6 +470,7 @@ class UnifiedAgent:
             last_compressed_messages=int(item.get("compressed_message_count") or 0),
             last_tokens_before=int(item.get("tokens_before") or 0),
             last_tokens_after=int(item.get("tokens_after") or 0),
+            structured=item.get("structured") if isinstance(item.get("structured"), dict) else {},
         )
 
     def _restore_short_term(
@@ -3789,6 +3790,7 @@ class UnifiedAgent:
                         compressed.summary.last_compressed_messages,
                         compressed.summary.last_tokens_before,
                         compressed.summary.last_tokens_after,
+                        compressed.summary.normalized_structured(),
                     )
                 except TypeError:
                     saver(
