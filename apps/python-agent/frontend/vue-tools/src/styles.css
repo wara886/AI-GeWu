@@ -93,7 +93,13 @@ agi-message-bubble {
 }
 
 .vue-process-row {
-  display: contents;
+  min-width: 0;
+}
+
+.vue-process-content,
+.vue-process-row .step-meta {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .vue-source-panel {

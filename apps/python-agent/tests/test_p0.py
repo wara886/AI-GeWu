@@ -7682,16 +7682,19 @@ class P0BaselineTests(unittest.TestCase):
         self.assertFalse(result.error.retryable)
 
     def test_exec_command_allows_safe_allowlisted_command(self):
-        executor = ToolExecutor(default_tools(SimpleNamespace(sandbox_backend="local")))
+        executor = ToolExecutor(default_tools(SimpleNamespace(
+            sandbox_backend="local",
+            sandbox_allow_unsafe_local=True,
+        )))
 
         result = executor.call_structured("exec_command", {"command": "echo hello"})
 
         self.assertTrue(result.success)
-        self.assertRegex(result.payload, r"沙箱后端: (local-restricted|docker)")
+        self.assertRegex(result.payload, r"沙箱后端: (local-unsafe|docker)")
         self.assertIn("hello", result.payload)
         self.assertEqual(result.payload_json["kind"], "sandbox_exec")
         self.assertEqual(result.payload_json["command"], "echo hello")
-        self.assertIn(result.payload_json["backend"], {"local-restricted", "docker"})
+        self.assertIn(result.payload_json["backend"], {"local-unsafe", "docker"})
         self.assertEqual(result.payload_json["exit_code"], 0)
         self.assertIn("hello", result.payload_json["stdout"])
 
@@ -7797,11 +7800,33 @@ class P0BaselineTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0)
         self.assertIn("command accepted but not executed", result.stdout)
 
+    def test_local_sandbox_fails_closed_without_explicit_unsafe_opt_in(self):
+        from internal.sandbox import exec_command_sandbox
+
+        cfg = SimpleNamespace(
+            sandbox_backend="local",
+            sandbox_allow_unsafe_local=False,
+            sandbox_timeout_s=1,
+            sandbox_max_output=1000,
+            sandbox_memory_mb=128,
+            sandbox_cpu_percent=50,
+            sandbox_max_pids=32,
+            sandbox_network_disabled=True,
+            sandbox_read_only_rootfs=True,
+        )
+
+        result = exec_command_sandbox({"command": "python -c 'print(1)'", "confirm": True}, cfg)
+
+        self.assertEqual(result.backend, "disabled")
+        self.assertEqual(result.exit_code, -3)
+        self.assertIn("fail-closed", result.stderr)
+
     def test_sandbox_status_reports_backend_and_limits(self):
         from internal.sandbox import sandbox_status
 
         cfg = SimpleNamespace(
             sandbox_backend="local",
+            sandbox_allow_unsafe_local=False,
             sandbox_image="python:3.11-alpine",
             sandbox_timeout_s=3,
             sandbox_max_output=900,
@@ -7814,9 +7839,9 @@ class P0BaselineTests(unittest.TestCase):
 
         status = sandbox_status(cfg)
 
-        self.assertTrue(status["available"])
+        self.assertFalse(status["available"])
         self.assertEqual(status["configured_backend"], "local")
-        self.assertEqual(status["backend"], "local-restricted")
+        self.assertEqual(status["backend"], "disabled")
         self.assertEqual(status["image"], "python:3.11-alpine")
         self.assertIn("echo", status["allowlist"])
 
@@ -7997,7 +8022,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertTrue(result.compressed)
         self.assertEqual(len(result.messages), 3)
         self.assertEqual(result.messages[-1]["content"], "最近问题：继续测试客户端")
-        self.assertIn("会话摘要", result.messages[0]["content"])
+        self.assertIn('conversation_summary authority="low"', result.messages[0]["content"])
         self.assertIn("先修复 RAG", result.messages[0]["content"])
         self.assertNotIn("sk-secret", result.messages[0]["content"])
 
@@ -8020,8 +8045,8 @@ class P0BaselineTests(unittest.TestCase):
 
         messages = agent._build_history_messages("最新问题：现在怎么继续？")
 
-        self.assertEqual(messages[0].role, "system")
-        self.assertIn("会话摘要", messages[0].content)
+        self.assertEqual(messages[0].role, "user")
+        self.assertIn('conversation_summary authority="low"', messages[0].content)
         self.assertLess(len(messages), agent.stm.count() + 1)
         self.assertEqual(messages[-1].content, "最新问题：现在怎么继续？")
 

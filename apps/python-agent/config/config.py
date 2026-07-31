@@ -268,7 +268,7 @@ class APIConfig:
         self.sandbox_task_heartbeat_interval_seconds = 1
 
         # Sandbox
-        self.sandbox_backend = "local"
+        self.sandbox_backend = "disabled"
         self.sandbox_image = "python:3.11-alpine"
         self.sandbox_timeout_s = 10
         self.sandbox_max_output = 4000
@@ -277,6 +277,7 @@ class APIConfig:
         self.sandbox_max_pids = 64
         self.sandbox_network_disabled = True
         self.sandbox_read_only_rootfs = True
+        self.sandbox_allow_unsafe_local = False
 
         # Search
         self.search_api_key = ""
@@ -533,6 +534,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.sandbox_max_pids = sandbox.get("max_pids", c.sandbox_max_pids)
         c.sandbox_network_disabled = bool(sandbox.get("network_disabled", c.sandbox_network_disabled))
         c.sandbox_read_only_rootfs = bool(sandbox.get("read_only_rootfs", c.sandbox_read_only_rootfs))
+        c.sandbox_allow_unsafe_local = bool(sandbox.get("allow_unsafe_local", c.sandbox_allow_unsafe_local))
 
     if search := data.get("search"):
         c.search_api_key = search.get("api_key", "")
@@ -679,6 +681,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.sandbox_max_pids = _env_int("AGI_SANDBOX_MAX_PIDS", c.sandbox_max_pids)
     c.sandbox_network_disabled = _env_bool("AGI_SANDBOX_NETWORK_DISABLED", c.sandbox_network_disabled)
     c.sandbox_read_only_rootfs = _env_bool("AGI_SANDBOX_READ_ONLY_ROOTFS", c.sandbox_read_only_rootfs)
+    c.sandbox_allow_unsafe_local = _env_bool("AGI_SANDBOX_ALLOW_UNSAFE_LOCAL", c.sandbox_allow_unsafe_local)
     c.graph_replan_enabled = _env_bool("AGI_GRAPH_REPLAN_ENABLED", c.graph_replan_enabled)
     c.graph_planner_enabled = _env_bool("AGI_GRAPH_PLANNER_ENABLED", c.graph_planner_enabled)
     c.graph_replan_after_layer = _env_bool("AGI_GRAPH_REPLAN_AFTER_LAYER", c.graph_replan_after_layer)

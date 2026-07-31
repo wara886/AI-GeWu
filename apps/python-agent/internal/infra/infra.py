@@ -1887,6 +1887,46 @@ class Infrastructure:
             logger.warning("⚠️  聊天历史计数失败: %s", e)
             return 0
 
+    def load_recent_chat_history(
+        self,
+        user_id: str = "default_user",
+        session_id: str = "default",
+        *,
+        after_offset: int = 0,
+        limit: int = 10,
+    ) -> List[Dict[str, str]]:
+        """Load the latest messages not covered by a persisted summary."""
+        if not self._pg:
+            return []
+        bounded_limit = max(1, min(int(limit or 10), 200))
+        covered = max(0, int(after_offset or 0))
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    "SELECT COUNT(*) FROM chat_history WHERE user_id = %s AND session_id = %s",
+                    (user_id or "default_user", session_id or "default"),
+                )
+                total = int((cur.fetchone() or [0])[0] or 0)
+                if total <= covered:
+                    return []
+                start = max(covered, total - bounded_limit)
+                cur.execute(
+                    """SELECT role, content
+                       FROM chat_history
+                       WHERE user_id = %s AND session_id = %s
+                       ORDER BY id ASC
+                       OFFSET %s LIMIT %s""",
+                    (user_id or "default_user", session_id or "default", start, bounded_limit),
+                )
+                return [
+                    {"role": str(role or "user"), "content": str(content or "")}
+                    for role, content in cur.fetchall()
+                    if str(content or "").strip()
+                ]
+        except Exception as e:
+            logger.warning("⚠️  最近聊天历史恢复失败: %s", e)
+            return []
+
     def record_usage_event(
         self,
         user_id: str,
@@ -2479,8 +2519,8 @@ class Infrastructure:
                     cur.execute(
                         """UPDATE documents
                            SET title = %s, doc_type = %s, source = %s, status = 'active', updated_at = NOW()
-                           WHERE id = %s""",
-                        (title, doc_type, source, doc_id),
+                           WHERE id = %s AND created_by = %s""",
+                        (title, doc_type, source, doc_id, created_by),
                     )
                     if not cur.rowcount:
                         raise ValueError(f"document not found: {doc_id}")
@@ -2496,20 +2536,27 @@ class Infrastructure:
                         json.dumps(metadata or {}, ensure_ascii=False),
                     ),
                 )
-            result = self.get_document(doc_id)
+            result = self.get_document(doc_id, owner_id=created_by)
             result["created"] = created
             return result
         except Exception as e:
             logger.warning("⚠️  文档库写入失败: %s", e)
             raise
 
-    def list_documents(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_documents(self, limit: int = 50, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
         if not self._pg:
             return []
         try:
             with self._pg.cursor() as cur:
+                owner = str(owner_id or "").strip()
+                owner_filter = " AND d.created_by = %s" if owner else ""
+                params = (
+                    (owner, max(1, min(int(limit or 50), 200)))
+                    if owner
+                    else (max(1, min(int(limit or 50), 200)),)
+                )
                 cur.execute(
-                    """SELECT d.id, d.title, d.doc_type, d.source, d.status, d.created_by,
+                    f"""SELECT d.id, d.title, d.doc_type, d.source, d.status, d.created_by,
                               d.created_at, d.updated_at,
                               COALESCE(v.version, 0) AS latest_version,
                               COALESCE(v.id, '') AS latest_version_id
@@ -2521,25 +2568,28 @@ class Infrastructure:
                            ORDER BY version DESC
                            LIMIT 1
                        ) v ON TRUE
-                       WHERE d.status <> 'deleted'
+                       WHERE d.status <> 'deleted'{owner_filter}
                        ORDER BY d.updated_at DESC
                        LIMIT %s""",
-                    (max(1, min(int(limit or 50), 200)),),
+                    params,
                 )
                 return [self._document_row_to_dict(row) for row in cur.fetchall()]
         except Exception as e:
             logger.warning("⚠️  文档库列表加载失败: %s", e)
             return []
 
-    def get_document(self, document_id: str) -> Dict[str, Any]:
+    def get_document(self, document_id: str, owner_id: Optional[str] = None) -> Dict[str, Any]:
         if not self._pg:
             raise RuntimeError("PostgreSQL 未连接，无法读取文档库")
         doc_id = str(document_id or "").strip()
         if not doc_id:
             raise ValueError("document_id 不能为空")
         with self._pg.cursor() as cur:
+            owner = str(owner_id or "").strip()
+            owner_filter = " AND d.created_by = %s" if owner else ""
+            params = (doc_id, owner) if owner else (doc_id,)
             cur.execute(
-                """SELECT d.id, d.title, d.doc_type, d.source, d.status, d.created_by,
+                f"""SELECT d.id, d.title, d.doc_type, d.source, d.status, d.created_by,
                           d.created_at, d.updated_at,
                           COALESCE(v.version, 0) AS latest_version,
                           COALESCE(v.id, '') AS latest_version_id
@@ -2551,29 +2601,33 @@ class Infrastructure:
                        ORDER BY version DESC
                        LIMIT 1
                    ) v ON TRUE
-                   WHERE d.id = %s AND d.status <> 'deleted'""",
-                (doc_id,),
+                   WHERE d.id = %s AND d.status <> 'deleted'{owner_filter}""",
+                params,
             )
             row = cur.fetchone()
             if not row:
                 raise ValueError(f"document not found: {doc_id}")
             doc = self._document_row_to_dict(row)
-        version = self.get_document_version(doc.get("latest_version_id", ""))
+        version = self.get_document_version(doc.get("latest_version_id", ""), owner_id=owner_id)
         return {"document": doc, "version": version}
 
-    def get_document_version(self, version_id: str) -> Dict[str, Any]:
+    def get_document_version(self, version_id: str, owner_id: Optional[str] = None) -> Dict[str, Any]:
         if not self._pg:
             raise RuntimeError("PostgreSQL 未连接，无法读取文档版本")
         ver_id = str(version_id or "").strip()
         if not ver_id:
             raise ValueError("version_id 不能为空")
         with self._pg.cursor() as cur:
+            owner = str(owner_id or "").strip()
+            owner_filter = " AND d.created_by = %s" if owner else ""
+            params = (ver_id, owner) if owner else (ver_id,)
             cur.execute(
-                """SELECT id, document_id, version, content_md, COALESCE(summary, ''),
-                          COALESCE(metadata, '{}'::jsonb), created_at
-                   FROM document_versions
-                   WHERE id = %s""",
-                (ver_id,),
+                f"""SELECT v.id, v.document_id, v.version, v.content_md, COALESCE(v.summary, ''),
+                          COALESCE(v.metadata, '{{}}'::jsonb), v.created_at
+                   FROM document_versions v
+                   JOIN documents d ON d.id = v.document_id
+                   WHERE v.id = %s AND d.status <> 'deleted'{owner_filter}""",
+                params,
             )
             row = cur.fetchone()
             if not row:
@@ -2804,7 +2858,7 @@ class Infrastructure:
                            MIN(created_at) AS created_at,
                            MAX(created_at) AS updated_at
                        FROM rag_chunks
-                       WHERE source_path = 'upload' AND visible = TRUE AND owner_id IN ('shared', %s)
+                       WHERE source_path = 'upload' AND visible = TRUE AND owner_id = %s
                        GROUP BY COALESCE(NULLIF(doc_id, ''), doc_hash), doc_hash
                        ORDER BY MAX(created_at) DESC
                        LIMIT %s""",
@@ -2826,13 +2880,16 @@ class Infrastructure:
             logger.warning("⚠️  加载上传文档列表失败: %s", e)
             return []
 
-    def list_rag_documents(self, limit: int = 50) -> List[dict]:
+    def list_rag_documents(self, limit: int = 50, owner_id: Optional[str] = None) -> List[dict]:
         if not self._pg:
             return []
         try:
             with self._pg.cursor() as cur:
+                owner = str(owner_id or "").strip()
+                owner_filter = " AND owner_id = %s" if owner else ""
+                params = (owner, max(1, int(limit))) if owner else (max(1, int(limit)),)
                 cur.execute(
-                    """SELECT
+                    f"""SELECT
                            COALESCE(NULLIF(doc_id, ''), doc_hash) AS doc_id,
                            doc_hash,
                            COALESCE(NULLIF(MAX(title), ''), 'Document') AS title,
@@ -2843,10 +2900,11 @@ class Infrastructure:
                        FROM rag_chunks
                        WHERE visible = TRUE
                          AND NULLIF(COALESCE(NULLIF(doc_id, ''), doc_hash), '') IS NOT NULL
+                         {owner_filter}
                        GROUP BY COALESCE(NULLIF(doc_id, ''), doc_hash), doc_hash
                        ORDER BY MAX(created_at) DESC
                        LIMIT %s""",
-                    (max(1, int(limit)),),
+                    params,
                 )
                 docs = []
                 for doc_id, doc_hash, title, source_path, chunk_count, created_at, updated_at in cur.fetchall():
@@ -3310,13 +3368,18 @@ class Infrastructure:
             logger.warning("⚠️  Neo4j 删除 RAG chunks 失败: %s", e)
             return 0
 
-    def update_rag_document_metadata(self, doc_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+    def update_rag_document_metadata(
+        self,
+        doc_id: str,
+        updates: Dict[str, Any],
+        owner_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Update chunk metadata without changing chunk ids or boundaries."""
         doc_id = str(doc_id or "").strip()
         allowed = {key: value for key, value in (updates or {}).items() if key in {
             "title", "source_url", "language", "domain", "tags", "metadata"
         }}
-        rows = self.load_rag_chunks_by_doc_ids([doc_id], limit=10000)
+        rows = self.load_rag_chunks_by_doc_ids([doc_id], limit=10000, owner_id=owner_id)
         if not doc_id or not rows:
             raise ValueError("文档不存在或没有可更新的 chunk")
         pg_ids = [int(row["pg_id"]) for row in rows]

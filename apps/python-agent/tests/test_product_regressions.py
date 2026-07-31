@@ -46,6 +46,35 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertEqual(answer, MODEL_UNAVAILABLE_MESSAGE)
         self.assertNotIn("模拟 LLM", answer)
 
+    def test_chat_history_persistence_redacts_credentials(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.inf = SimpleNamespace(save_chat_history=MagicMock())
+        agent._save_chat_history(
+            "user",
+            "api_key=sk-1234567890123456 bearer eyJheader.payload.signature",
+            "alice",
+            "session-a",
+        )
+
+        persisted = agent.inf.save_chat_history.call_args.args[1]
+        self.assertNotIn("sk-1234567890123456", persisted)
+        self.assertNotIn("eyJheader.payload.signature", persisted)
+        self.assertIn("[已隐藏]", persisted)
+
+    def test_think_panel_does_not_inject_process_rows_as_html(self):
+        component = (
+            Path(APP_ROOT)
+            / "frontend"
+            / "vue-tools"
+            / "src"
+            / "components"
+            / "ThinkPanel.ce.vue"
+        ).read_text(encoding="utf-8")
+
+        self.assertNotIn('v-html="row"', component)
+        self.assertIn("parseLegacyRow", component)
+        self.assertIn("{{ row.content }}", component)
+
     def test_non_retryable_provider_failure_opens_bounded_circuit(self):
         from internal.llm.llm import Client, MODEL_UNAVAILABLE_MESSAGE, Message
 

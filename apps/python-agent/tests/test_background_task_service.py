@@ -172,7 +172,12 @@ def test_local_sandbox_process_stops_when_cancelled():
     try:
         result = exec_command_sandbox(
             {"command": "python -c \"__import__('time').sleep(5)\"", "timeout_s": 5},
-            SimpleNamespace(sandbox_backend="local", sandbox_timeout_s=5, sandbox_max_output=1000),
+            SimpleNamespace(
+                sandbox_backend="local",
+                sandbox_allow_unsafe_local=True,
+                sandbox_timeout_s=5,
+                sandbox_max_output=1000,
+            ),
             cancel_event=cancel,
             max_timeout_s=10,
         )
