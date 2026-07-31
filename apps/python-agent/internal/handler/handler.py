@@ -30,6 +30,7 @@ from internal.domain import normalize_attachment_contexts
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
 from internal.memory.conversation import redact_persisted_content
+from internal.observability import observe_http_request
 from internal.quality import FeedbackValidationError, QualityFeedbackService
 from internal.middleware import ContextDelegationMiddleware
 from internal.repositories import (
@@ -1000,7 +1001,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Task-ID"],
+        expose_headers=["X-Request-ID", "X-Task-ID", "Server-Timing"],
     )
 
     rate_lock = threading.RLock()
@@ -1045,6 +1046,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                     return JSONResponse(status_code=429, content={"detail": {"code": "rate_limit", "error": "请求过于频繁，请稍后重试"}})
                 bucket.append(now)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def request_observability(request: Request, call_next):
+        return await observe_http_request(request, call_next, logger)
 
     @app.get("/health")
     async def health():

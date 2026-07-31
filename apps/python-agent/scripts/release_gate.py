@@ -16,6 +16,8 @@ from typing import List
 APP_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = APP_ROOT.parents[1]
 BASELINE_PATH = APP_ROOT / "config" / "release_baseline.json"
+AGENT_EVAL_ROOT = REPO_ROOT / "benchmarks" / "agent-eval"
+VUE_ROOT = APP_ROOT / "frontend" / "vue-tools"
 
 
 def _run(name: str, command: List[str], cwd: Path) -> str:
@@ -75,8 +77,16 @@ def main() -> int:
         matched = re.search(r"(\d+) passed", unit_output)
         if not matched or int(matched.group(1)) < minimum_tests:
             raise RuntimeError(f"unit test count is below frozen minimum {minimum_tests}")
+        _run(
+            "agent-eval-tests",
+            [python, "-m", "pytest", "tests", "-q"],
+            AGENT_EVAL_ROOT,
+        )
+        _run("vue-tests", ["npm", "test"], VUE_ROOT)
+        _run("vue-build", ["npm", "run", "build"], VUE_ROOT)
         _run("release-baseline", [python, "scripts/verify_release_baseline.py"], APP_ROOT)
-        _run("whitespace", ["git", "diff", "--check"], REPO_ROOT)
+        _run("working-tree-whitespace", ["git", "diff", "--check"], REPO_ROOT)
+        _run("committed-whitespace", ["git", "diff", "--check", "HEAD^", "HEAD"], REPO_ROOT)
         if args.base_url:
             print("[release-gate] provider-preflight")
             _probe_llm_provider(args.base_url)

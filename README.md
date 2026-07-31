@@ -199,7 +199,23 @@ curl http://127.0.0.1:8080/healthz
 curl http://127.0.0.1:8080/readyz
 ```
 
-### 5. 全容器启动
+每个 HTTP 响应都会返回 `X-Request-ID` 和 `Server-Timing`。排查慢请求或服务错误时，
+优先使用 Request ID 对照应用日志；服务不会在访问日志中记录查询参数、鉴权头或正文。
+
+### 5. 运行统一发布门禁
+
+```bash
+cd apps/python-agent
+.venv/bin/python scripts/release_gate.py
+
+# 服务已启动时，再执行真实模型、恢复、Skill、研究工作流和客户端验收：
+.venv/bin/python scripts/release_gate.py --base-url http://127.0.0.1:8080
+```
+
+离线门禁固定覆盖 Python 单测、Agent Eval、Vue 测试与生产构建、RAG 冻结基线和
+Git 空白错误检查；GitHub Actions 调用同一脚本，避免本地与 CI 标准漂移。
+
+### 6. 全容器启动
 
 ```bash
 ./scripts/repro_env.sh full
