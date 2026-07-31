@@ -44,6 +44,8 @@ from internal.services import (
     ChatService,
     DOCUMENT_INGEST_KIND,
     DocumentIngestService,
+    PAPER_REPRODUCTION_KIND,
+    PaperReproductionService,
     ReadOnlyRecoveryService,
     RecoveryCheckpointNotFound,
     RecoveryLeaseActive,
@@ -267,6 +269,14 @@ class ResearchTaskRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=12000)
 
 
+class PaperReproductionTaskRequest(BaseModel):
+    source_file_id: str = Field(..., min_length=1, max_length=160)
+    commands: List[str] = Field(default_factory=list, max_length=3)
+    expected_metrics: Dict[str, float] = Field(default_factory=dict)
+    confirm_execution: bool = False
+    tolerance: float = Field(default=0.05, ge=0.0, le=1.0)
+
+
 class SandboxTaskRequest(BaseModel):
     command: str = Field(..., min_length=1, max_length=500)
     confirm: bool = False
@@ -319,6 +329,27 @@ class PaperDailyRunRequest(BaseModel):
     per_track: int = Field(default=2, ge=1, le=2)
     mailto: str = ""
     force_new: bool = False
+
+
+def resolve_selected_paper_upload(
+    rows: List[Dict[str, Any]],
+    selected_document_ids: List[str],
+) -> List[Dict[str, Any]]:
+    selected = {
+        str(item or "").strip()
+        for item in (selected_document_ids or [])
+        if str(item or "").strip()
+    }
+    if not selected:
+        return []
+    return [
+        row for row in (rows or [])
+        if str(row.get("kind") or "") == "upload"
+        and (
+            str(row.get("document_id") or "") in selected
+            or str(row.get("file_id") or "") in selected
+        )
+    ]
 
 
 class PaperDailyScheduleRequest(BaseModel):
@@ -880,6 +911,31 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             agent, inf, workspace_repository, research_run_queue,
         )
         research_run_queue.start(research_report_service.run_queued)
+    reproduction_run_queue = None
+    paper_reproduction_service = None
+    if bool(getattr(cfg, "paper_reproduction_worker_enabled", False)):
+        if not workspace_repository.enabled:
+            raise RuntimeError("论文复现后台化要求先启用 AGI_FILE_WORKSPACE_ENABLED")
+        reproduction_run_queue = PostgresRunQueue(
+            inf,
+            kind=PAPER_REPRODUCTION_KIND,
+            worker_count=max(1, int(getattr(cfg, "paper_reproduction_workers", 1) or 1)),
+            lease_seconds=max(
+                10,
+                int(getattr(cfg, "paper_reproduction_lease_seconds", 120) or 120),
+            ),
+            heartbeat_interval_seconds=max(
+                0.25,
+                float(
+                    getattr(cfg, "paper_reproduction_heartbeat_interval_seconds", 1)
+                    or 1
+                ),
+            ),
+        )
+        paper_reproduction_service = PaperReproductionService(
+            cfg, inf, workspace_repository, reproduction_run_queue,
+        )
+        reproduction_run_queue.start(paper_reproduction_service.run_queued)
     sandbox_run_queue = None
     sandbox_task_service = None
     if bool(getattr(cfg, "sandbox_task_worker_enabled", False)):
@@ -924,6 +980,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             document_run_queue.shutdown()
         if research_run_queue is not None:
             research_run_queue.shutdown()
+        if reproduction_run_queue is not None:
+            reproduction_run_queue.shutdown()
         if sandbox_run_queue is not None:
             sandbox_run_queue.shutdown()
     multimodal_service = MultimodalService(
@@ -1203,15 +1261,58 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def _maybe_submit_background_chat(req: ChatRequest, user_id: str) -> Optional[Dict[str, Any]]:
         compact = re.sub(r"\s+", "", str(req.message or "").lower())
         research_markers = ("生成研究报告", "多agent研究报告", "多智能体研究报告", "深度研究报告", "后台研究")
+        reproduction_markers = ("复现论文", "论文复现", "复现实验", "科研复现")
         sandbox_markers = ("后台执行命令", "后台运行命令", "长耗时沙箱")
         if str(user_id or "").startswith("anon_") and any(
-            marker in compact for marker in (*research_markers, *sandbox_markers)
+            marker in compact for marker in (*research_markers, *reproduction_markers, *sandbox_markers)
         ):
             return {
                 "success": False,
                 "mode": "auth_required",
                 "answer": "该操作会创建可恢复的后台任务和产物，请先登录后再运行。匿名会话不会持久化任务或文件。",
                 "error_code": "authentication_required",
+            }
+        if any(marker in compact for marker in reproduction_markers):
+            if paper_reproduction_service is None:
+                return {
+                    "success": False,
+                    "mode": "paper_reproduction_unavailable",
+                    "answer": "论文复现评估当前未启用，请检查后台 Worker 与文件工作区配置。",
+                    "error_code": "paper_reproduction_unavailable",
+                }
+            source_rows = await asyncio.to_thread(
+                workspace_repository.list, owner_id=user_id, limit=200,
+            )
+            matches = resolve_selected_paper_upload(source_rows, req.selected_document_ids)
+            if len(matches) != 1:
+                return {
+                    "success": False,
+                    "mode": "paper_source_required",
+                    "answer": (
+                        "请只选择一篇已上传并完成入库的论文，再发送“复现论文”。"
+                        if not matches
+                        else "一次只能复现一篇论文，请取消多余的文档选择后重试。"
+                    ),
+                    "error_code": "paper_source_required",
+                }
+            task = await asyncio.to_thread(
+                paper_reproduction_service.submit,
+                str(matches[0].get("file_id") or ""),
+                user_id,
+            )
+            return {
+                "success": True,
+                "mode": "background",
+                "answer": (
+                    "论文复现就绪度评估已进入后台任务。当前只提取代码、数据、环境和指标证据，"
+                    "不会执行论文中的命令；需要执行时请通过任务 API 显式提供命令并确认。"
+                ),
+                "background_task": task,
+                "task": {
+                    "task_id": task["task_id"],
+                    "status": "queued",
+                    "mode": PAPER_REPRODUCTION_KIND,
+                },
             }
         if research_report_service is not None and any(marker in compact for marker in research_markers):
             task = await asyncio.to_thread(research_report_service.submit, req.message, user_id)
@@ -1634,7 +1735,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         run_kind = str(metadata.get("run_kind") or "")
         if not run_id:
             return False
-        kinds = [run_kind] if run_kind else [DOCUMENT_INGEST_KIND, RESEARCH_REPORT_KIND, SANDBOX_TASK_KIND]
+        kinds = [run_kind] if run_kind else [
+            DOCUMENT_INGEST_KIND,
+            RESEARCH_REPORT_KIND,
+            PAPER_REPRODUCTION_KIND,
+            SANDBOX_TASK_KIND,
+        ]
         for kind in kinds:
             run = inf.get_background_run(run_id, str(row.get("user_id") or "default_user"), kind)
             if run and str(run.get("status") or "") in {"queued", "running", "cancel_requested"}:
@@ -1708,6 +1814,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return {
             DOCUMENT_INGEST_KIND: document_ingest_service,
             RESEARCH_REPORT_KIND: research_report_service,
+            PAPER_REPRODUCTION_KIND: paper_reproduction_service,
             SANDBOX_TASK_KIND: sandbox_task_service,
         }.get(str(kind or ""))
 
@@ -1721,6 +1828,30 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         _check_token_quota(owner)
         return await asyncio.to_thread(research_report_service.submit, req.query, owner)
+
+    @app.post("/api/reproduction/tasks", status_code=202)
+    async def paper_reproduction_task_submit(
+        req: PaperReproductionTaskRequest,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if paper_reproduction_service is None:
+            raise HTTPException(status_code=404, detail="论文复现后台任务未启用")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
+        try:
+            return await asyncio.to_thread(
+                paper_reproduction_service.submit,
+                req.source_file_id,
+                owner,
+                commands=req.commands,
+                expected_metrics=req.expected_metrics,
+                confirm_execution=req.confirm_execution,
+                tolerance=req.tolerance,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_reproduction_request", "error": str(exc)},
+            ) from exc
 
     @app.post("/api/sandbox/tasks", status_code=202)
     async def sandbox_task_submit(
@@ -1820,6 +1951,16 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             result = await asyncio.to_thread(document_ingest_service.submit, str(payload.get("file_id") or ""), owner)
         elif kind == RESEARCH_REPORT_KIND and research_report_service is not None:
             result = await asyncio.to_thread(research_report_service.submit, str(payload.get("query") or ""), owner)
+        elif kind == PAPER_REPRODUCTION_KIND and paper_reproduction_service is not None:
+            result = await asyncio.to_thread(
+                paper_reproduction_service.submit,
+                str(payload.get("source_file_id") or ""),
+                owner,
+                commands=list(payload.get("commands") or []),
+                expected_metrics=dict(payload.get("expected_metrics") or {}),
+                confirm_execution=bool(payload.get("confirm_execution")),
+                tolerance=float(payload.get("tolerance") or 0.05),
+            )
         elif kind == SANDBOX_TASK_KIND and sandbox_task_service is not None:
             result = await asyncio.to_thread(
                 sandbox_task_service.submit,
@@ -2452,6 +2593,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "file_workspace_retention_days": int(getattr(cfg, "file_workspace_retention_days", 30) or 30),
             "document_ingest_worker_enabled": bool(getattr(cfg, "document_ingest_worker_enabled", False)),
             "research_report_worker_enabled": bool(getattr(cfg, "research_report_worker_enabled", False)),
+            "paper_reproduction_worker_enabled": bool(
+                getattr(cfg, "paper_reproduction_worker_enabled", False)
+            ),
             "sandbox_task_worker_enabled": bool(getattr(cfg, "sandbox_task_worker_enabled", False)),
             "rag_parallel_search_enabled": cfg.rag_parallel_search_enabled,
             "rag_upload_boost_enabled": cfg.rag_upload_boost_enabled,

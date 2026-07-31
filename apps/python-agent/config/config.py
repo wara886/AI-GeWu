@@ -265,6 +265,10 @@ class APIConfig:
         self.research_report_workers = 1
         self.research_report_lease_seconds = 60
         self.research_report_heartbeat_interval_seconds = 1
+        self.paper_reproduction_worker_enabled = False
+        self.paper_reproduction_workers = 1
+        self.paper_reproduction_lease_seconds = 120
+        self.paper_reproduction_heartbeat_interval_seconds = 1
         self.sandbox_task_worker_enabled = False
         self.sandbox_task_workers = 1
         self.sandbox_task_lease_seconds = 30
@@ -762,6 +766,21 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.research_report_heartbeat_interval_seconds = _env_int(
         "AGI_RESEARCH_REPORT_HEARTBEAT_INTERVAL_SECONDS",
         c.research_report_heartbeat_interval_seconds,
+    )
+    c.paper_reproduction_worker_enabled = _env_bool(
+        "AGI_PAPER_REPRODUCTION_WORKER_ENABLED",
+        c.paper_reproduction_worker_enabled,
+    )
+    c.paper_reproduction_workers = _env_int(
+        "AGI_PAPER_REPRODUCTION_WORKERS", c.paper_reproduction_workers,
+    )
+    c.paper_reproduction_lease_seconds = _env_int(
+        "AGI_PAPER_REPRODUCTION_LEASE_SECONDS",
+        c.paper_reproduction_lease_seconds,
+    )
+    c.paper_reproduction_heartbeat_interval_seconds = _env_int(
+        "AGI_PAPER_REPRODUCTION_HEARTBEAT_INTERVAL_SECONDS",
+        c.paper_reproduction_heartbeat_interval_seconds,
     )
     c.sandbox_task_worker_enabled = _env_bool(
         "AGI_SANDBOX_TASK_WORKER_ENABLED", c.sandbox_task_worker_enabled,
