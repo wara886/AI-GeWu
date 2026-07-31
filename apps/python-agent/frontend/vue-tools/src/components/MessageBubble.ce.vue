@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { Check, Copy, ThumbsDown, ThumbsUp } from '@lucide/vue'
+import { Check, Copy, Sparkles, ThumbsDown, ThumbsUp } from '@lucide/vue'
 import { postJson } from '../api'
 import { decorateLocatorCitations } from '../citationLocators'
 
@@ -31,7 +31,6 @@ const comment = ref('')
 const submitting = ref(false)
 const role = computed(() => props.roleKind === 'user' ? 'user' : 'ai')
 const name = computed(() => role.value === 'user' ? '你' : 'AI')
-const initial = computed(() => role.value === 'user' ? 'U' : '✦')
 const html = computed(() => {
   try {
     const decoded = decodeURIComponent(props.payload || '')
@@ -112,7 +111,10 @@ async function submitFeedback(rating) {
 
 <template>
   <div class="msg-row vue-message-row" :class="role">
-    <div class="avatar" :class="role">{{ initial }}</div>
+    <div class="avatar" :class="role">
+      <span v-if="role === 'user'">U</span>
+      <Sparkles v-else :size="14" :stroke-width="1.9" aria-hidden="true" />
+    </div>
     <div class="msg-body">
       <div class="vue-message-meta">
         <div class="msg-name">{{ name }}</div>

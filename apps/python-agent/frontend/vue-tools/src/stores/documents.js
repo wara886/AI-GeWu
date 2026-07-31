@@ -37,7 +37,9 @@ export const useDocumentStore = defineStore('documents', {
             if (![401, 403].includes(Number(error?.status || 0))) throw error
           }
         }
-        const library = await fetchJson('/api/documents?limit=100')
+        const library = hasAuthToken()
+          ? await fetchJson('/api/documents?limit=100')
+          : { documents: [] }
         this.uploaded = Array.isArray(uploaded) ? uploaded : (uploaded.documents || [])
         const documents = Array.isArray(library) ? library : (library.documents || [])
         this.library = documents.filter(item => !/^(REST Smoke|UX Smoke Report)$/i.test(String(item.title || '').trim()))

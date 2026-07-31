@@ -6,7 +6,7 @@ import { useDocumentStore } from '../stores/documents'
 import { DOCUMENT_ACCEPT, DOCUMENT_ATTACHMENT_SUFFIXES } from '../attachments'
 
 const store = useDocumentStore()
-const personalOpen = ref(true)
+const personalOpen = ref(typeof window === 'undefined' || !window.matchMedia('(max-width: 760px)').matches)
 const libraryOpen = ref(false)
 const dragging = ref(false)
 const input = ref(null)

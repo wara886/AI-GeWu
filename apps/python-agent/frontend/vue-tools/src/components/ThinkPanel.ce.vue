@@ -12,7 +12,10 @@ const props = defineProps({
 })
 
 const open = ref(props.initialOpen || props.running)
-watch(() => props.running, value => { if (value) open.value = true })
+watch(() => props.running, (value, previous) => {
+  if (value) open.value = true
+  else if (previous) open.value = false
+})
 
 function parseLegacyRow(value) {
   if (value && typeof value === 'object') {

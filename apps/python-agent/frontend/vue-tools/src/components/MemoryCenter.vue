@@ -25,6 +25,10 @@ function syncUser() {
   if (authenticated.value) store.load()
 }
 
+function handleEscape(event) {
+  if (event.key === 'Escape' && open.value) open.value = false
+}
+
 function formatTime(value) {
   if (!value) return '时间未知'
   const date = new Date(value)
@@ -35,12 +39,14 @@ onMounted(() => {
   window.addEventListener('agi:memory-mode-changed', syncMode)
   window.addEventListener('agi:sessions-changed', syncMode)
   window.addEventListener('agi:user-changed', syncUser)
+  window.addEventListener('keydown', handleEscape)
   syncUser()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('agi:memory-mode-changed', syncMode)
   window.removeEventListener('agi:sessions-changed', syncMode)
   window.removeEventListener('agi:user-changed', syncUser)
+  window.removeEventListener('keydown', handleEscape)
 })
 </script>
 
@@ -59,10 +65,10 @@ onBeforeUnmount(() => {
               <p>查看和管理当前账号的长期记忆</p>
             </div>
             <div class="memory-header-actions">
-              <button type="button" title="刷新" :disabled="store.loading || !authenticated" @click="store.load()">
+              <button type="button" title="刷新" aria-label="刷新记忆" :disabled="store.loading || !authenticated" @click="store.load()">
                 <RefreshCw :size="17" :class="{ spinning: store.loading }" />
               </button>
-              <button type="button" title="关闭" @click="open = false"><X :size="18" /></button>
+              <button type="button" title="关闭" aria-label="关闭记忆中心" @click="open = false"><X :size="18" /></button>
             </div>
           </header>
           <label class="memory-temporary-toggle">
@@ -93,10 +99,10 @@ onBeforeUnmount(() => {
                     <span>{{ formatTime(item.last_accessed || item.created_at) }}</span>
                   </div>
                 </div>
-                <button v-if="tab === 'active'" type="button" title="移除记忆" @click="store.remove(item.id)">
+                <button v-if="tab === 'active'" type="button" title="移除记忆" :aria-label="`移除记忆：${item.content}`" @click="store.remove(item.id)">
                   <Trash2 :size="15" />
                 </button>
-                <button v-else type="button" title="恢复记忆" @click="store.restore(item.id)">
+                <button v-else type="button" title="恢复记忆" :aria-label="`恢复记忆：${item.content}`" @click="store.restore(item.id)">
                   <RotateCcw :size="15" />
                 </button>
               </article>

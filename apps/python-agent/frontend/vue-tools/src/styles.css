@@ -1873,7 +1873,6 @@ body.attachment-preview-open {
   height: 100%;
   min-width: 3px;
   background: var(--accent, #147d74);
-  transition: width 180ms ease;
 }
 
 .artifact-state.compact {

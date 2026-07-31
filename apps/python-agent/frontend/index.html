@@ -4,8 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI-GeWu 助手</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260728-gewu1">
+<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260731-p5">
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1046,7 +1047,7 @@ body {
 .typing span {
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--text3);
-  animation: bounce 1.2s infinite;
+  animation: typing-pulse 1.2s ease-in-out infinite;
 }
 .typing span:nth-child(2) { animation-delay: .18s; }
 .typing span:nth-child(3) { animation-delay: .36s; }
@@ -1083,9 +1084,9 @@ body {
   padding: 2px 5px;
   font-weight: 700;
 }
-@keyframes bounce {
-  0%,60%,100% { transform: translateY(0); opacity: .6; }
-  30% { transform: translateY(-5px); opacity: 1; }
+@keyframes typing-pulse {
+  0%,100% { transform: scale(.88); opacity: .42; }
+  50% { transform: scale(1); opacity: 1; }
 }
 
 /* ════════════════════════════════════
@@ -1489,7 +1490,6 @@ body {
   height: 100%;
   border-radius: inherit;
   background: var(--primary);
-  transition: width .25s ease;
 }
 .paper-task-actions {
   justify-content: flex-end;
@@ -2083,13 +2083,14 @@ body {
   }
 }
 </style>
+<link rel="stylesheet" href="/assets/ui-polish.css?v=20260731-p5">
 </head>
 <body>
 
 <!-- ═══════════════ SIDEBAR ═══════════════ -->
 <aside class="sidebar">
   <div class="sidebar-logo">
-    <div class="logo-mark">✦</div>
+    <div class="logo-mark" id="logoIconRoot" aria-hidden="true"></div>
     <div>
       <div class="logo-name">AI-GeWu 助手</div>
       <div class="logo-sub">个人研究 Agent 工作台</div>
@@ -2140,80 +2141,86 @@ body {
 
   <!-- Controls -->
   <div class="controls-bar">
-    <button class="rag-toggle-wrap" id="ragToggle" type="button" onclick="toggleRAG()" aria-pressed="false">
-      <div class="toggle-pill"></div>
-      <span class="toggle-label">技术知识库</span>
-    </button>
-
-    <button class="web-toggle-wrap" id="webToggle" type="button" onclick="toggleWeb()" aria-pressed="false">
-      <div class="toggle-pill"></div>
-      <span class="toggle-label">联网增强</span>
-    </button>
-
-    <div class="tools-btn-wrap" id="toolsBtnWrap">
-      <button class="tools-btn" id="toolsBtn" type="button" onclick="toggleToolPicker()" aria-label="工具，未选择" aria-expanded="false">
-        <span id="toolsIconRoot" aria-hidden="true"></span>
-        <span>工具</span>
-        <span class="tool-count" id="toolCount" style="display:none">0</span>
+    <div class="controls-modes" aria-label="回答模式">
+      <button class="rag-toggle-wrap" id="ragToggle" type="button" onclick="toggleRAG()" aria-pressed="false">
+        <div class="toggle-pill"></div>
+        <span class="toggle-label">技术知识库</span>
       </button>
-      <div class="tool-picker" id="toolPicker" aria-hidden="true" inert>
-        <div class="picker-title">选择工具（支持多选）</div>
-        <div id="pickerItems"></div>
-        <div class="picker-divider"></div>
-        <button class="mcp-add-btn" type="button" onclick="toggleMCPForm()">＋ 接入 MCP 工具</button>
-        <div class="mcp-form" id="mcpForm" aria-hidden="true" inert>
-          <div class="mcp-note">仅支持 HTTP(S) 公网端点。本机、内网和保留地址默认禁用。</div>
-          <label class="mcp-field-label" for="mcpName">工具名称</label>
-          <input class="mcp-input" id="mcpName" placeholder="英文，如 my_tool" autocomplete="off">
-          <label class="mcp-field-label" for="mcpDesc">工具描述</label>
-          <input class="mcp-input" id="mcpDesc" placeholder="简要说明工具用途" autocomplete="off">
-          <label class="mcp-field-label" for="mcpEndpoint">HTTP 端点</label>
-          <input class="mcp-input" id="mcpEndpoint" type="url" inputmode="url" placeholder="https://example.com/tool" autocomplete="url" oninput="clearMCPStatus()">
-          <label class="mcp-private-optin">
-            <input id="mcpAllowPrivate" type="checkbox" onchange="clearMCPStatus()">
-            <span>服务端已显式开启私网访问（AGI_MCP_ALLOW_PRIVATE_ENDPOINTS）</span>
-          </label>
-          <div class="mcp-status" id="mcpStatus" role="status" aria-live="polite"></div>
-          <div class="mcp-actions">
-            <button class="mcp-test" id="mcpTestBtn" type="button" onclick="testMCPConnection()">测试连接</button>
-            <button class="mcp-submit" id="mcpSubmitBtn" type="button" onclick="submitMCPTool()">注册</button>
+
+      <button class="web-toggle-wrap" id="webToggle" type="button" onclick="toggleWeb()" aria-pressed="false">
+        <div class="toggle-pill"></div>
+        <span class="toggle-label">联网增强</span>
+      </button>
+    </div>
+
+    <div class="controls-actions" aria-label="工作区工具">
+      <div class="tools-btn-wrap" id="toolsBtnWrap">
+        <button class="tools-btn" id="toolsBtn" type="button" onclick="toggleToolPicker()" aria-label="工具，未选择" aria-expanded="false">
+          <span id="toolsIconRoot" aria-hidden="true"></span>
+          <span>工具</span>
+          <span class="tool-count" id="toolCount" style="display:none">0</span>
+        </button>
+        <div class="tool-picker" id="toolPicker" aria-hidden="true" inert>
+          <div class="picker-title">选择工具（支持多选）</div>
+          <div id="pickerItems"></div>
+          <div class="picker-divider"></div>
+          <button class="mcp-add-btn" type="button" onclick="toggleMCPForm()">＋ 接入 MCP 工具</button>
+          <div class="mcp-form" id="mcpForm" aria-hidden="true" inert>
+            <div class="mcp-note">仅支持 HTTP(S) 公网端点。本机、内网和保留地址默认禁用。</div>
+            <label class="mcp-field-label" for="mcpName">工具名称</label>
+            <input class="mcp-input" id="mcpName" placeholder="英文，如 my_tool" autocomplete="off">
+            <label class="mcp-field-label" for="mcpDesc">工具描述</label>
+            <input class="mcp-input" id="mcpDesc" placeholder="简要说明工具用途" autocomplete="off">
+            <label class="mcp-field-label" for="mcpEndpoint">HTTP 端点</label>
+            <input class="mcp-input" id="mcpEndpoint" type="url" inputmode="url" placeholder="https://example.com/tool" autocomplete="url" oninput="clearMCPStatus()">
+            <label class="mcp-private-optin">
+              <input id="mcpAllowPrivate" type="checkbox" onchange="clearMCPStatus()">
+              <span>服务端已显式开启私网访问（AGI_MCP_ALLOW_PRIVATE_ENDPOINTS）</span>
+            </label>
+            <div class="mcp-status" id="mcpStatus" role="status" aria-live="polite"></div>
+            <div class="mcp-actions">
+              <button class="mcp-test" id="mcpTestBtn" type="button" onclick="testMCPConnection()">测试连接</button>
+              <button class="mcp-submit" id="mcpSubmitBtn" type="button" onclick="submitMCPTool()">注册</button>
+            </div>
           </div>
         </div>
       </div>
+
+      <button class="skill-hub-btn legacy-skill-hub-ui" id="skillHubBtn" type="button" onclick="openSkillHub()" aria-expanded="false" aria-controls="skillHubBackdrop">
+        <span>Skill 广场</span>
+      </button>
+      <div id="skill-hub-root"></div>
+
+      <div id="artifact-workspace-root"></div>
+      <div id="memory-center-root"></div>
+
+      <button class="theme-toggle" id="themeToggle" type="button" onclick="cycleThemeMode()" aria-label="主题：自动">
+        <span class="theme-icon" id="themeIconRoot" aria-hidden="true"></span>
+        <span id="themeLabel">自动</span>
+      </button>
     </div>
 
-    <button class="skill-hub-btn legacy-skill-hub-ui" id="skillHubBtn" type="button" onclick="openSkillHub()" aria-expanded="false" aria-controls="skillHubBackdrop">
-      <span>Skill 广场</span>
-    </button>
-    <div id="skill-hub-root"></div>
-
-    <div id="artifact-workspace-root"></div>
-    <div id="memory-center-root"></div>
-
-    <button class="theme-toggle" id="themeToggle" type="button" onclick="cycleThemeMode()" aria-label="主题：自动">
-      <span class="theme-icon" id="themeIcon">◐</span>
-      <span id="themeLabel">自动</span>
-    </button>
-
-    <div class="controls-right" id="modeHint">直接对话模式</div>
-    <div class="runtime-status" id="runtimeStatus">状态加载中</div>
-    <div class="account-wrap">
-      <button class="account-btn" id="accountBtn" onclick="toggleAccountPanel()">免登录</button>
-      <div class="account-panel" id="accountPanel" aria-hidden="true" inert>
-        <div class="account-label">可选登录</div>
-        <div class="account-note">免登录数据仅保存在本地匿名空间；登录后只读取当前账号的数据。</div>
-        <div class="auth-row">
-          <input class="user-input" id="authUsername" placeholder="用户名" maxlength="32">
-          <input class="user-input" id="authPassword" placeholder="密码" type="password" maxlength="64">
-        </div>
-        <div class="auth-actions">
-          <button class="auth-btn primary" onclick="loginUser()">登录</button>
-          <button class="auth-btn" onclick="registerUser()">注册</button>
-          <button class="auth-btn" onclick="logoutUser()">退出</button>
-        </div>
-        <div class="auth-status" id="authStatus">免登录：独立临时会话</div>
-        <div class="account-label">当前身份</div>
-        <input class="user-input" id="userIdInput" value="anonymous" maxlength="64" readonly aria-readonly="true">
+    <div class="controls-context">
+      <div class="controls-right" id="modeHint">直接对话模式</div>
+      <div class="runtime-status" id="runtimeStatus">状态加载中</div>
+      <div class="account-wrap">
+        <button class="account-btn" type="button" id="accountBtn" onclick="toggleAccountPanel()">免登录</button>
+        <form class="account-panel" id="accountPanel" aria-hidden="true" inert onsubmit="event.preventDefault(); loginUser()">
+          <div class="account-label">可选登录</div>
+          <div class="account-note">免登录数据仅保存在本地匿名空间；登录后只读取当前账号的数据。</div>
+          <div class="auth-row">
+            <input class="user-input" id="authUsername" placeholder="用户名" maxlength="32" autocomplete="username">
+            <input class="user-input" id="authPassword" placeholder="密码" type="password" maxlength="64" autocomplete="current-password">
+          </div>
+          <div class="auth-actions">
+            <button class="auth-btn primary" type="submit">登录</button>
+            <button class="auth-btn" type="button" onclick="registerUser()">注册</button>
+            <button class="auth-btn" type="button" onclick="logoutUser()">退出</button>
+          </div>
+          <div class="auth-status" id="authStatus">免登录：独立临时会话</div>
+          <div class="account-label">当前身份</div>
+          <input class="user-input" id="userIdInput" value="anonymous" maxlength="64" readonly aria-readonly="true">
+        </form>
       </div>
     </div>
   </div>
@@ -2221,7 +2228,7 @@ body {
   <!-- Messages -->
   <div class="messages" id="messages">
     <div class="welcome" id="welcome">
-      <div class="welcome-emoji">✦</div>
+      <div class="welcome-emoji" id="welcomeIconRoot" aria-hidden="true"></div>
       <div class="welcome-title">你好，有什么我能帮你的？</div>
       <div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div>
     </div>
@@ -2230,7 +2237,7 @@ body {
   <!-- Input -->
   <div class="input-area legacy-chat-input">
     <div class="input-row">
-      <textarea class="input-box" id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行…" rows="1"
+      <textarea class="input-box" id="input" placeholder="输入消息…" rows="1"
         onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
       <button class="send-btn" id="sendBtn" onclick="handleSendBtn()" aria-label="发送消息" title="发送">
         <svg class="send-icon send-icon-arrow" viewBox="0 0 24 24" aria-hidden="true">
@@ -2415,19 +2422,17 @@ function cycleThemeMode() {
 
 function updateThemeButton() {
   const button = document.getElementById('themeToggle');
-  const icon = document.getElementById('themeIcon');
   const label = document.getElementById('themeLabel');
-  if (!button || !icon || !label) return;
+  if (!button || !label) return;
   const resolved = resolvedThemeMode();
   const meta = {
-    auto: ['◐', `自动·${resolved === 'dark' ? '深色' : '浅色'}`, `主题：自动，当前${resolved === 'dark' ? '深色' : '浅色'}`],
-    light: ['☼', '浅色', '主题：浅色'],
-    dark: ['☾', '深色', '主题：深色'],
+    auto: [`自动·${resolved === 'dark' ? '深色' : '浅色'}`, `主题：自动，当前${resolved === 'dark' ? '深色' : '浅色'}`],
+    light: ['浅色', '主题：浅色'],
+    dark: ['深色', '主题：深色'],
   }[normalizeThemeMode(themeMode)];
-  icon.textContent = meta[0];
-  label.textContent = meta[1];
-  button.setAttribute('aria-label', meta[2]);
-  button.title = `${meta[2]}；点击切换`;
+  label.textContent = meta[0];
+  button.setAttribute('aria-label', meta[1]);
+  button.title = `${meta[1]}；点击切换`;
 }
 
 if (themeMedia) {
@@ -2965,6 +2970,11 @@ async function loadLibraryDocuments() {
   if (isFileMode) {
     libraryDocs = [];
     renderLibraryDocs('请通过 http://127.0.0.1:8080 打开应用');
+    return;
+  }
+  if (!authToken) {
+    libraryDocs = [];
+    renderLibraryDocs();
     return;
   }
   try {
@@ -3991,7 +4001,8 @@ function updateModeHint() {
 // ══════════════════════════════════════════
 function clearMessages() {
   const el = document.getElementById('messages');
-  el.innerHTML = '<div class="welcome" id="welcome"><div class="welcome-emoji">✦</div><div class="welcome-title">你好，有什么我能帮你的？</div><div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div></div>';
+  el.innerHTML = '<div class="welcome" id="welcome"><div class="welcome-emoji" id="welcomeIconRoot" aria-hidden="true"></div><div class="welcome-title">你好，有什么我能帮你的？</div><div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div></div>';
+  window.dispatchEvent(new CustomEvent('agi:welcome-reset'));
 }
 
 function hideWelcome() {
@@ -5577,6 +5588,6 @@ if (sessions.length > 0) {
   // don't auto-switch, just show sessions in sidebar
 }
 </script>
-<script type="module" src="/assets/vue-tools/app.js?v=20260728-gewu1"></script>
+<script type="module" src="/assets/vue-tools/app.js?v=20260731-p5"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Blocks, Check, Clock3, Copy, Download, ExternalLink, LoaderCircle, Play, Power, RotateCcw, Search, Trash2, X } from '@lucide/vue'
 import { bridge } from '../api'
 import { useSkillStore } from '../stores/skills'
@@ -59,6 +59,10 @@ function close() {
   open.value = false
 }
 
+function handleEscape(event) {
+  if (event.key === 'Escape' && open.value) close()
+}
+
 function sourceUrl(item) {
   return String(item.source_url || item.url || '')
 }
@@ -95,11 +99,20 @@ function stars(value) {
   if (count >= 1000) return `${(count / 1000).toFixed(count >= 100000 ? 0 : 1)}k stars`
   return count ? `${count} stars` : ''
 }
+
+onMounted(() => window.addEventListener('keydown', handleEscape))
+onBeforeUnmount(() => window.removeEventListener('keydown', handleEscape))
 </script>
 
 <template>
   <div class="vue-skill-hub-host">
-    <button class="skill-hub-btn vue-skill-trigger" type="button" :aria-expanded="open" aria-controls="vue-skill-hub-dialog" @click="openHub">
+    <button class="skill-hub-btn vue-skill-trigger" type="button"
+      :aria-expanded="open"
+      aria-controls="vue-skill-hub-dialog"
+      aria-label="打开 Skill 广场"
+      title="打开 Skill 广场"
+      @click="openHub"
+    >
       <Blocks :size="15" aria-hidden="true" />
       <span>Skill 广场</span>
       <span v-if="store.installed.length" class="vue-skill-count">{{ store.installed.length }}</span>

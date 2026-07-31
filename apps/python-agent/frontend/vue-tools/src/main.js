@@ -1,5 +1,5 @@
 import { createApp, defineCustomElement } from 'vue'
-import { Wrench } from '@lucide/vue'
+import { Contrast, Sparkles, Wrench } from '@lucide/vue'
 import { createPinia } from 'pinia'
 import ArtifactWorkspace from './components/ArtifactWorkspace.vue'
 import ChatInput from './components/ChatInput.vue'
@@ -19,6 +19,14 @@ import { useSessionStore } from './stores/sessions'
 import { useSnapshotStore } from './stores/snapshots'
 import { useSkillStore } from './stores/skills'
 import './styles.css'
+
+function mountIcon(id, component, props) {
+  const target = document.getElementById(id)
+  if (target && !target.dataset.vueIconMounted) {
+    target.dataset.vueIconMounted = 'true'
+    createApp(component, { ...props, 'aria-hidden': 'true' }).mount(target)
+  }
+}
 
 if (!customElements.get('agi-think-panel')) {
   customElements.define('agi-think-panel', defineCustomElement(ThinkPanelElement, { shadowRoot: false }))
@@ -89,5 +97,11 @@ if (mountPoint) {
   if (toolsIconMountPoint) {
     createApp(Wrench, { size: 14, strokeWidth: 1.9, 'aria-hidden': 'true' }).mount(toolsIconMountPoint)
   }
+  mountIcon('logoIconRoot', Sparkles, { size: 18, strokeWidth: 1.9 })
+  mountIcon('welcomeIconRoot', Sparkles, { size: 30, strokeWidth: 1.7 })
+  mountIcon('themeIconRoot', Contrast, { size: 14, strokeWidth: 1.9 })
+  window.addEventListener('agi:welcome-reset', () => {
+    mountIcon('welcomeIconRoot', Sparkles, { size: 30, strokeWidth: 1.7 })
+  })
   window.dispatchEvent(new CustomEvent('agi:vue-ready'))
 }
