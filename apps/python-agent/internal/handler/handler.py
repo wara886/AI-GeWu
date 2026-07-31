@@ -26,8 +26,10 @@ from pydantic import BaseModel, Field
 from config.config import APIConfig
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
+from internal.domain import normalize_attachment_contexts
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
+from internal.memory.conversation import redact_persisted_content
 from internal.quality import FeedbackValidationError, QualityFeedbackService
 from internal.middleware import ContextDelegationMiddleware
 from internal.repositories import (
@@ -209,6 +211,8 @@ class ChatRequest(BaseModel):
     intent_override: str = ""
     intent_override_note: str = ""
     multimodal_context: List[Dict[str, str]] = Field(default_factory=list)
+    memory_mode: str = Field(default="persistent", pattern="^(persistent|temporary)$")
+    selected_document_ids: List[str] = Field(default_factory=list, max_length=100)
 
 
 class ResumeRequest(BaseModel):
@@ -1138,7 +1142,48 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     )
     recovery_service = ReadOnlyRecoveryService(agent, agent.run_repository)
 
+    def _persist_attachment_contexts(
+        result: Dict[str, Any],
+        *,
+        user_id: str,
+        session_id: str,
+        prompt: str,
+        scope: str,
+    ) -> None:
+        if scope != "session" or str(user_id or "").startswith("anon_"):
+            return
+        if not hasattr(inf, "save_attachment_context"):
+            return
+        raw_items = result.get("items") if isinstance(result.get("items"), list) else [result]
+        contexts = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            artifact = item.get("artifact") if isinstance(item.get("artifact"), dict) else {}
+            contexts.append({
+                "attachment_id": item.get("attachment_id") or artifact.get("artifact_id") or "",
+                "artifact_id": artifact.get("artifact_id") or "",
+                "kind": item.get("kind") or "document",
+                "document_kind": item.get("document_kind") or "",
+                "filename": item.get("filename") or "附件",
+                "mime_type": item.get("mime_type") or "",
+                "prompt": redact_persisted_content(prompt),
+                "answer": redact_persisted_content(item.get("answer") or ""),
+                "parser": item.get("parser") or item.get("parser_version") or "",
+                "sha256": item.get("sha256") or "",
+                "scope": "session",
+            })
+        for context in normalize_attachment_contexts(contexts):
+            inf.save_attachment_context(user_id, session_id, context, limit=8)
+
     def _chat_command(req: ChatRequest, user_id: str, runtime_task_id: str = "") -> ChatCommand:
+        stored_contexts: List[Dict[str, Any]] = []
+        if hasattr(inf, "list_attachment_contexts") and not str(user_id or "").startswith("anon_"):
+            stored_contexts = inf.list_attachment_contexts(
+                user_id,
+                agent._normalize_session_id(req.session_id),
+                limit=8,
+            )
         return ChatCommand(
             message=req.message,
             use_rag=req.use_rag,
@@ -1149,7 +1194,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             session_id=req.session_id,
             intent_override=req.intent_override,
             intent_override_note=req.intent_override_note,
-            multimodal_context=req.multimodal_context,
+            multimodal_context=normalize_attachment_contexts([*stored_contexts, *req.multimodal_context]),
+            memory_mode=req.memory_mode,
+            selected_document_ids=req.selected_document_ids,
             runtime_task_id=runtime_task_id,
         )
 
@@ -1852,7 +1899,15 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             )
             normalized_scope = "current_turn" if str(scope).strip().lower() == "current_turn" else "session"
             result["scope"] = normalized_scope
-            result["session_id"] = agent._normalize_session_id(session_id)
+            normalized_session_id = agent._normalize_session_id(session_id)
+            result["session_id"] = normalized_session_id
+            _persist_attachment_contexts(
+                result,
+                user_id=user_id,
+                session_id=normalized_session_id,
+                prompt=prompt,
+                scope=normalized_scope,
+            )
             if hasattr(inf, "record_usage_event"):
                 inf.record_usage_event(
                     user_id,
@@ -1917,7 +1972,15 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             )
             normalized_scope = "current_turn" if str(scope).strip().lower() == "current_turn" else "session"
             result["scope"] = normalized_scope
-            result["session_id"] = agent._normalize_session_id(session_id)
+            normalized_session_id = agent._normalize_session_id(session_id)
+            result["session_id"] = normalized_session_id
+            _persist_attachment_contexts(
+                result,
+                user_id=user_id,
+                session_id=normalized_session_id,
+                prompt=prompt,
+                scope=normalized_scope,
+            )
             if hasattr(inf, "record_usage_event"):
                 inf.record_usage_event(
                     user_id,
@@ -1938,6 +2001,63 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         except RuntimeError as exc:
             logger.error("多附件处理失败: %s", exc)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/attachment-contexts")
+    async def attachment_contexts(
+        session_id: str = "default",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
+        normalized_session_id = agent._normalize_session_id(session_id)
+        items = []
+        if hasattr(inf, "list_attachment_contexts"):
+            items = await asyncio.to_thread(
+                inf.list_attachment_contexts,
+                owner,
+                normalized_session_id,
+                limit=8,
+            )
+        return {
+            "success": True,
+            "session_id": normalized_session_id,
+            "items": normalize_attachment_contexts(items),
+        }
+
+    @app.delete("/api/attachment-contexts")
+    async def clear_attachment_contexts(
+        session_id: str = "default",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
+        normalized_session_id = agent._normalize_session_id(session_id)
+        deleted = 0
+        if hasattr(inf, "delete_attachment_context"):
+            deleted = await asyncio.to_thread(
+                inf.delete_attachment_context,
+                owner,
+                normalized_session_id,
+            )
+        return {"success": True, "deleted": deleted, "session_id": normalized_session_id}
+
+    @app.delete("/api/attachment-contexts/{attachment_id}")
+    async def delete_attachment_context(
+        attachment_id: str,
+        session_id: str = "default",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
+        normalized_session_id = agent._normalize_session_id(session_id)
+        deleted = 0
+        if hasattr(inf, "delete_attachment_context"):
+            deleted = await asyncio.to_thread(
+                inf.delete_attachment_context,
+                owner,
+                normalized_session_id,
+                attachment_id,
+            )
+        if not deleted:
+            raise HTTPException(status_code=404, detail="附件上下文不存在")
+        return {"success": True, "deleted": deleted, "attachment_id": attachment_id}
 
     @app.get("/api/multimodal/artifacts/{artifact_id}")
     async def multimodal_artifact(
@@ -2615,15 +2735,43 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         }
 
     @app.get("/api/memory")
-    async def memory(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+    async def memory(
+        limit: int = 100,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
         user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
         with agent.request_lock(user_id):
             agent._ensure_user_context(user_id)
+            active_items = []
+            for item in getattr(agent.ltm, "items", []) or []:
+                if getattr(item, "superseded", False) or getattr(item, "quarantined", False):
+                    continue
+                active_items.append({
+                    "id": getattr(item, "id", 0),
+                    "content": getattr(item, "content", ""),
+                    "importance": float(getattr(item, "importance", 0.0) or 0.0),
+                    "category": str(getattr(item, "category", "general") or "general"),
+                    "tags": list(getattr(item, "tags", []) or []),
+                    "slot_hint": str(getattr(item, "slot_hint", "") or ""),
+                    "created_at": (
+                        getattr(item, "created_at", None).isoformat()
+                        if hasattr(getattr(item, "created_at", None), "isoformat")
+                        else getattr(item, "created_at", None)
+                    ),
+                    "last_accessed": (
+                        getattr(item, "last_accessed", None).isoformat()
+                        if hasattr(getattr(item, "last_accessed", None), "isoformat")
+                        else getattr(item, "last_accessed", None)
+                    ),
+                })
             return {
                 "user_id": agent.user_id,
                 "short_term_turns": agent.stm.count(),
-                "long_term_count": len(agent.ltm.items),
+                "long_term_count": len(active_items),
                 "preferences": agent._profile_preferences(),
+                "items": active_items[-max(1, min(int(limit or 100), 200)):][::-1],
+                "success": True,
             }
 
     @app.get("/api/memory/superseded")

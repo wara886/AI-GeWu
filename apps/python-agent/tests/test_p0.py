@@ -1811,7 +1811,7 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("candidate.intent === 'rag_query'", html)
         self.assertIn("intent_override: candidate.intent || 'chat'", html)
         self.assertIn("intent_override_note", html)
-        self.assertIn("explicit: webOn || selectedTools.length > 0", html)
+        self.assertIn("explicit: ragOn || webOn || selectedTools.length > 0", html)
         self.assertIn("class=\"clarify-option\"", html)
 
     def test_frontend_renders_markdown_code_blocks_with_line_numbers(self):
@@ -4187,19 +4187,18 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("cls: ' upload'", html)
         self.assertIn("上传文档", html)
 
-    def test_frontend_renders_sandbox_artifact_card(self):
+    def test_frontend_renders_structured_sandbox_process_row(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
-        self.assertIn("function sandboxArtifactHtml", html)
+        self.assertIn("function sandboxProcessRow", html)
+        self.assertIn("function processStepRow", html)
         self.assertIn("function parseSandboxTextResult", html)
         self.assertIn("payload.kind !== 'sandbox_exec'", html)
         self.assertIn("沙箱执行", html)
-        self.assertIn("sandbox-card", html)
-        self.assertIn("sandbox-command", html)
-        self.assertIn("sandbox-output-label", html)
         self.assertIn("执行成功", html)
         self.assertIn("已拦截", html)
-        self.assertIn("策略提示", html)
+        self.assertIn("return processStepRow('sandbox'", html)
+        self.assertNotIn("function sandboxArtifactHtml", html)
 
     def test_frontend_exposes_truthful_skill_hub_modal(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:

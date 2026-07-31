@@ -100,6 +100,8 @@ class ChatOptions:
     intent_override: str = ""
     intent_override_note: str = ""
     multimodal_context: List[Dict[str, Any]] = field(default_factory=list)
+    memory_mode: str = "persistent"
+    selected_document_ids: List[str] = field(default_factory=list)
     runtime_task_id: str = ""
 
 
@@ -754,6 +756,16 @@ class UnifiedAgent:
             getattr(opts, "user_id", "default_user"),
             getattr(opts, "session_id", "default"),
         )
+        temporary_memory = str(getattr(opts, "memory_mode", "persistent") or "persistent") == "temporary"
+        opts.skip_memory_update = bool(opts.skip_memory_update or temporary_memory)
+        local = getattr(self, "_request_local", None)
+        if local is not None:
+            local.memory_mode = "temporary" if temporary_memory else "persistent"
+            local.selected_document_ids = {
+                str(item).strip()
+                for item in (getattr(opts, "selected_document_ids", None) or [])
+                if str(item).strip()
+            }
         if self._should_auto_use_rag(query, opts):
             setattr(opts, "_auto_use_rag", True)
             opts.use_rag = True
@@ -1012,7 +1024,7 @@ class UnifiedAgent:
 
         self.stm.add("assistant", resp.answer)
         self._save_chat_history("assistant", resp.answer, user_id, session_id)
-        if not self._is_ephemeral_user_id(user_id):
+        if not self._is_ephemeral_user_id(user_id) and not temporary_memory:
             threading.Thread(target=self._consolidate_memory_target, args=(self.ltm,), daemon=True).start()
 
         if not self._is_ephemeral_user_id(user_id):
@@ -1023,8 +1035,8 @@ class UnifiedAgent:
             resp.task = runtime.snapshot()
         self._save_runtime_snapshot(runtime, resp)
         resp.short_term_count = self.stm.count()
-        resp.long_term_count = len(self.ltm.items)
-        resp.preferences = self._profile_preferences()
+        resp.long_term_count = 0 if temporary_memory else len(self.ltm.items)
+        resp.preferences = {} if temporary_memory else self._profile_preferences()
         local = getattr(self, "_request_local", None)
         if local is not None and hasattr(local, "conversation_summary"):
             summary = getattr(local, "conversation_summary", ConversationSummary())
@@ -1357,7 +1369,9 @@ class UnifiedAgent:
             original_generate = getattr(self.rag, "_generate_fn", None)
             local = getattr(self, "_request_local", None)
             previous_owner = getattr(self.rag, "_active_owner_id", "shared")
+            previous_document_ids = getattr(self.rag, "_active_document_ids", set())
             self.rag._active_owner_id = str(getattr(local, "user_id", "shared") or "shared")
+            self.rag._active_document_ids = set(getattr(local, "selected_document_ids", set()) or set())
             if token_callback:
                 self.rag.set_generate_fn(
                     lambda system_prompt, user_msg: self._stream_rag_generation(
@@ -1377,6 +1391,7 @@ class UnifiedAgent:
                 return answer, rows, diagnostics
             finally:
                 self.rag._active_owner_id = previous_owner
+                self.rag._active_document_ids = previous_document_ids
                 if token_callback:
                     self.rag.set_generate_fn(original_generate)
 
@@ -1390,6 +1405,11 @@ class UnifiedAgent:
         if inf is None or not hasattr(inf, "load_recent_upload_doc_ids"):
             return False
         local = getattr(self, "_request_local", None)
+        if getattr(local, "selected_document_ids", set()):
+            # The standard path applies the explicit document scope under the
+            # RAG request lock. The learning-plan shortcut predates that scope
+            # and must not bypass it.
+            return True
         owner = str(getattr(local, "user_id", "shared") or "shared")
         try:
             try:
@@ -3149,7 +3169,9 @@ class UnifiedAgent:
         try:
             local = getattr(self, "_request_local", None)
             previous_owner = getattr(self.rag, "_active_owner_id", "shared")
+            previous_document_ids = getattr(self.rag, "_active_document_ids", set())
             self.rag._active_owner_id = str(getattr(local, "user_id", "shared") or "shared")
+            self.rag._active_document_ids = set(getattr(local, "selected_document_ids", set()) or set())
             cancel_event = self._current_cancel_event()
             return self._call_with_cancellation(
                 self.rag.retrieve,
@@ -3158,6 +3180,7 @@ class UnifiedAgent:
             )
         finally:
             self.rag._active_owner_id = previous_owner
+            self.rag._active_document_ids = previous_document_ids
             if original_top_k is not None:
                 self.rag.cfg.top_k = original_top_k
             if original_context_top_k is not None:
@@ -3539,6 +3562,9 @@ class UnifiedAgent:
     # ── Memory / Prompt 拼装 ────────────────────────────────────────────────
 
     def _build_memory_system_prefix(self, query: str = "") -> str:
+        local = getattr(self, "_request_local", None)
+        if local is not None and getattr(local, "memory_mode", "persistent") == "temporary":
+            return ""
         parts: List[str] = []
         prefs = self._profile_preferences()
         if prefs:
@@ -3549,10 +3575,12 @@ class UnifiedAgent:
         return "\n".join(parts)
 
     def _assemble_runtime_context_prefix(self, query: str, mode: str, task_id: str = "") -> str:
+        local = getattr(self, "_request_local", None)
+        if local is not None and getattr(local, "memory_mode", "persistent") == "temporary":
+            return ""
         assembler = getattr(self, "_context_assembler", None)
         if not assembler:
             return self._build_memory_system_prefix(query)
-        local = getattr(self, "_request_local", None)
         if local is not None and getattr(local, "active", False):
             preferences = dict(self._profile_preferences())
             request_ltm = self.ltm
@@ -3670,7 +3698,7 @@ class UnifiedAgent:
         if runtime is not None and callable(getattr(repository, "stop_heartbeat", None)):
             repository.stop_heartbeat(runtime.task_id)
         if local is not None:
-            for name in ("runtime", "task_mem", "tool_tracker", "cancel_event", "skill_traces", "skill_match_query", "skill_matches", "learning_plan_sources", "learning_plan_diagnostics"):
+            for name in ("runtime", "task_mem", "tool_tracker", "cancel_event", "skill_traces", "skill_match_query", "skill_matches", "learning_plan_sources", "learning_plan_diagnostics", "memory_mode", "selected_document_ids"):
                 if hasattr(local, name):
                     delattr(local, name)
 

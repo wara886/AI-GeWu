@@ -635,6 +635,15 @@ class Infrastructure:
                 content    TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT NOW()
             )""",
+            """CREATE TABLE IF NOT EXISTS attachment_contexts (
+                attachment_id TEXT NOT NULL,
+                user_id       TEXT NOT NULL,
+                session_id    TEXT NOT NULL,
+                context       JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at    TIMESTAMP DEFAULT NOW(),
+                updated_at    TIMESTAMP DEFAULT NOW(),
+                PRIMARY KEY (user_id, session_id, attachment_id)
+            )""",
             """CREATE TABLE IF NOT EXISTS conversation_summaries (
                 user_id       TEXT NOT NULL,
                 session_id    TEXT NOT NULL DEFAULT 'default',
@@ -761,8 +770,25 @@ class Infrastructure:
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS tags JSONB",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS slot_hint TEXT",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS last_accessed TIMESTAMP",
+            """DO $$
+               BEGIN
+                 IF EXISTS (
+                   SELECT 1
+                   FROM pg_constraint
+                   WHERE conrelid = 'attachment_contexts'::regclass
+                     AND conname = 'attachment_contexts_pkey'
+                     AND pg_get_constraintdef(oid) = 'PRIMARY KEY (attachment_id)'
+                 ) THEN
+                   ALTER TABLE attachment_contexts DROP CONSTRAINT attachment_contexts_pkey;
+                   ALTER TABLE attachment_contexts
+                     ADD CONSTRAINT attachment_contexts_pkey
+                     PRIMARY KEY (user_id, session_id, attachment_id);
+                 END IF;
+               END
+               $$""",
             "CREATE INDEX IF NOT EXISTS chat_history_user_created_idx ON chat_history (user_id, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS chat_history_user_session_created_idx ON chat_history (user_id, session_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS attachment_contexts_user_session_updated_idx ON attachment_contexts (user_id, session_id, updated_at DESC)",
             "CREATE INDEX IF NOT EXISTS conversation_summaries_user_version_idx ON conversation_summaries (user_id, session_id, version DESC)",
             "CREATE INDEX IF NOT EXISTS rag_consistency_jobs_status_idx ON rag_consistency_jobs (status, updated_at)",
             "CREATE INDEX IF NOT EXISTS usage_events_user_day_idx ON usage_events (user_id, created_at DESC)",
@@ -890,6 +916,7 @@ class Infrastructure:
                 for table in (
                     "user_preferences",
                     "chat_history",
+                    "attachment_contexts",
                     "conversation_summaries",
                     "usage_events",
                     "user_skills",
@@ -1637,6 +1664,127 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  工作区文件删除失败: %s", e)
             return False
+
+    def save_attachment_context(
+        self,
+        owner_id: str,
+        session_id: str,
+        context: Dict[str, Any],
+        *,
+        limit: int = 8,
+    ) -> bool:
+        if not self._pg:
+            return False
+        attachment_id = str(
+            context.get("attachment_id")
+            or context.get("artifact_id")
+            or context.get("sha256")
+            or ""
+        ).strip()
+        if not attachment_id:
+            return False
+        owner = str(owner_id or "default_user")
+        session = str(session_id or "default")
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO attachment_contexts (
+                           attachment_id, user_id, session_id, context
+                       ) VALUES (%s, %s, %s, %s)
+                       ON CONFLICT (user_id, session_id, attachment_id) DO UPDATE SET
+                         context = EXCLUDED.context,
+                         updated_at = NOW()""",
+                    (
+                        attachment_id,
+                        owner,
+                        session,
+                        json.dumps(context or {}, ensure_ascii=False),
+                    ),
+                )
+                if cur.rowcount < 1:
+                    return False
+                cur.execute(
+                    """DELETE FROM attachment_contexts
+                       WHERE user_id = %s AND session_id = %s
+                         AND attachment_id NOT IN (
+                           SELECT attachment_id FROM attachment_contexts
+                           WHERE user_id = %s AND session_id = %s
+                           ORDER BY updated_at DESC
+                           LIMIT %s
+                         )""",
+                    (owner, session, owner, session, max(1, min(int(limit or 8), 50))),
+                )
+            return True
+        except Exception as e:
+            logger.warning("⚠️  附件上下文保存失败: %s", e)
+            return False
+
+    def list_attachment_contexts(
+        self,
+        owner_id: str,
+        session_id: str,
+        *,
+        limit: int = 8,
+    ) -> List[Dict[str, Any]]:
+        if not self._pg:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT context, created_at, updated_at
+                       FROM attachment_contexts
+                       WHERE user_id = %s AND session_id = %s
+                       ORDER BY updated_at ASC
+                       LIMIT %s""",
+                    (
+                        str(owner_id or "default_user"),
+                        str(session_id or "default"),
+                        max(1, min(int(limit or 8), 50)),
+                    ),
+                )
+                items = []
+                for raw, created_at, updated_at in cur.fetchall():
+                    value = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+                    if not isinstance(value, dict):
+                        continue
+                    item = dict(value)
+                    item["created_at"] = created_at.isoformat() if hasattr(created_at, "isoformat") else created_at
+                    item["updated_at"] = updated_at.isoformat() if hasattr(updated_at, "isoformat") else updated_at
+                    items.append(item)
+                return items
+        except Exception as e:
+            logger.warning("⚠️  附件上下文读取失败: %s", e)
+            return []
+
+    def delete_attachment_context(
+        self,
+        owner_id: str,
+        session_id: str,
+        attachment_id: str = "",
+    ) -> int:
+        if not self._pg:
+            return 0
+        try:
+            with self._pg.cursor() as cur:
+                if attachment_id:
+                    cur.execute(
+                        """DELETE FROM attachment_contexts
+                           WHERE attachment_id = %s AND user_id = %s AND session_id = %s""",
+                        (
+                            str(attachment_id),
+                            str(owner_id or "default_user"),
+                            str(session_id or "default"),
+                        ),
+                    )
+                else:
+                    cur.execute(
+                        "DELETE FROM attachment_contexts WHERE user_id = %s AND session_id = %s",
+                        (str(owner_id or "default_user"), str(session_id or "default")),
+                    )
+                return int(cur.rowcount or 0)
+        except Exception as e:
+            logger.warning("⚠️  附件上下文删除失败: %s", e)
+            return 0
 
     def enqueue_background_run(self, run_id: str, kind: str, user_id: str, payload: Dict[str, Any]) -> None:
         if not self._pg:

@@ -152,9 +152,13 @@ def run(base_url: str) -> None:
     events = _stream_sse(base_url, "/api/chat/stream", chat_payload, timeout=20)
     _require_events(events, ("start", "stage", "route", "tool_call", "token", "delta", "final", "done"))
 
-    status_code, docs = _request_json(base_url, "GET", "/api/documents?limit=1")
-    _assert(status_code == 200 and docs.get("success") is True, "documents endpoint failed")
-    _assert(isinstance(docs.get("documents"), list), "documents endpoint returned invalid shape")
+    try:
+        _request_json(base_url, "GET", "/api/documents?limit=1")
+    except error.HTTPError as exc:
+        status_code = exc.code
+    else:
+        status_code = 200
+    _assert(status_code == 401, "anonymous documents endpoint must require authentication")
 
     status_code, cancel = _request_json(
         base_url,

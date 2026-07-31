@@ -17,6 +17,7 @@ watch(() => props.running, value => { if (value) open.value = true })
 function parseLegacyRow(value) {
   if (value && typeof value === 'object') {
     return {
+      category: String(value.category || value.type || 'planning'),
       label: String(value.label || value.type || '步骤'),
       tone: String(value.tone || value.type || 'thought').toLowerCase(),
       title: String(value.title || ''),
@@ -26,7 +27,7 @@ function parseLegacyRow(value) {
   }
   const raw = String(value || '')
   if (!raw || typeof DOMParser === 'undefined') {
-    return { label: '步骤', tone: 'thought', title: '', content: raw, meta: '' }
+    return { category: 'planning', label: '步骤', tone: 'thought', title: '', content: raw, meta: '' }
   }
   const document = new DOMParser().parseFromString(raw, 'text/html')
   const typeNode = document.querySelector('.step-type')
@@ -37,6 +38,7 @@ function parseLegacyRow(value) {
   body?.querySelectorAll('.step-title,.step-meta').forEach(node => node.remove())
   const toneClass = Array.from(typeNode?.classList || []).find(item => item.startsWith('step-')) || 'step-thought'
   return {
+    category: 'legacy',
     label: String(typeNode?.textContent || '步骤').trim(),
     tone: toneClass.replace(/^step-/, ''),
     title: String(titleNode?.textContent || '').trim(),

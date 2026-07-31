@@ -2188,6 +2188,7 @@ body {
     <div id="skill-hub-root"></div>
 
     <div id="artifact-workspace-root"></div>
+    <div id="memory-center-root"></div>
 
     <button class="theme-toggle" id="themeToggle" type="button" onclick="cycleThemeMode()" aria-label="主题：自动">
       <span class="theme-icon" id="themeIcon">◐</span>
@@ -2271,6 +2272,7 @@ body {
 // ══════════════════════════════════════════
 let ragOn = false;
 let webOn = false;
+let selectedRagDocumentIds = [];
 let readonlyRecoveryOn = false;
 let readonlyRecoveryDelayMs = 30000;
 let selectedTools = [];   // names of checked tools
@@ -2623,7 +2625,7 @@ async function verifyAuthSession() {
 // ══════════════════════════════════════════
 function newSession() {
   const id = Date.now().toString();
-  sessions.unshift({ id, title: '新对话', messages: [], multimodalContexts: [], ts: Date.now() });
+  sessions.unshift({ id, title: '新对话', messages: [], multimodalContexts: [], temporaryMemory: false, ts: Date.now() });
   if (sessions.length > 5) sessions = sessions.slice(0, 5);
   currentId = id;
   saveSessions();
@@ -2638,6 +2640,7 @@ function switchSession(id) {
   if (!sess) return;
   clearMessages();
   sess.messages.forEach(m => appendBubble(m.role, m.html, true));
+  syncServerAttachmentContexts(id);
   window.dispatchEvent(new CustomEvent('agi:sessions-changed'));
 }
 
@@ -2648,6 +2651,22 @@ function saveSessions() {
 
 function curSession() {
   return sessions.find(s => s.id === currentId);
+}
+
+function temporaryMemoryEnabled() {
+  return Boolean(curSession()?.temporaryMemory);
+}
+
+function setTemporaryMemory(enabled) {
+  const session = curSession();
+  if (!session) return false;
+  session.temporaryMemory = Boolean(enabled);
+  saveSessions();
+  updateModeHint();
+  window.dispatchEvent(new CustomEvent('agi:memory-mode-changed', {
+    detail: { temporary: session.temporaryMemory },
+  }));
+  return session.temporaryMemory;
 }
 
 function pushMessage(role, html) {
@@ -2707,6 +2726,35 @@ function currentMultimodalContexts() {
   return (stored.length ? stored : deriveMultimodalContextsFromMessages(session)).slice(-8);
 }
 
+async function syncServerAttachmentContexts(sessionId = currentId) {
+  if (!authToken || !sessionId || isFileMode) return [];
+  try {
+    const response = await fetch(
+      apiUrl(`/api/attachment-contexts?session_id=${encodeURIComponent(sessionId)}`),
+      { headers: authHeaders() }
+    );
+    if (!response.ok) return [];
+    const data = await response.json().catch(() => ({}));
+    const incoming = Array.isArray(data.items) ? data.items : [];
+    const session = sessions.find(item => item.id === sessionId);
+    if (!session || !incoming.length) return incoming;
+    const merged = [...(Array.isArray(session.multimodalContexts) ? session.multimodalContexts : [])];
+    for (const context of incoming) {
+      const stableId = context?.attachment_id || context?.artifact_id || context?.sha256 || context?.filename;
+      const index = merged.findIndex(item => (
+        item?.attachment_id || item?.artifact_id || item?.sha256 || item?.filename
+      ) === stableId);
+      if (index >= 0) merged[index] = context;
+      else merged.push(context);
+    }
+    session.multimodalContexts = merged.slice(-8);
+    saveSessions();
+    return incoming;
+  } catch (_) {
+    return [];
+  }
+}
+
 function rememberMultimodalContext(context) {
   const session = curSession();
   if (!session || !context?.answer) return;
@@ -2734,6 +2782,12 @@ function rememberMultimodalContext(context) {
 
 function deleteSession(e, id) {
   e.stopPropagation();
+  if (authToken && !isFileMode) {
+    fetch(apiUrl(`/api/attachment-contexts?session_id=${encodeURIComponent(id)}`), {
+      method: 'DELETE',
+      headers: authHeaders(),
+    }).catch(() => {});
+  }
   sessions = sessions.filter(s => s.id !== id);
   saveSessions();
   if (currentId === id) {
@@ -3909,20 +3963,22 @@ document.addEventListener('keydown', e => {
 
 function updateModeHint() {
   const el = document.getElementById('modeHint');
+  const memorySuffix = temporaryMemoryEnabled() ? ' · 临时会话' : '';
+  const documentSuffix = selectedRagDocumentIds.length ? ` · ${selectedRagDocumentIds.length} 篇资料` : '';
   if (selectedTools.length > 0) {
-    el.textContent = `工具模式 · ${selectedTools.join(', ')}`;
+    el.textContent = `工具模式 · ${selectedTools.join(', ')}${memorySuffix}${documentSuffix}`;
     el.style.color = 'var(--amber)';
   } else if (ragOn && webOn) {
-    el.textContent = '知识库 + 联网协同模式';
+    el.textContent = `知识库 + 联网协同模式${memorySuffix}${documentSuffix}`;
     el.style.color = 'var(--primary)';
   } else if (ragOn) {
-    el.textContent = '知识库增强模式';
+    el.textContent = `知识库增强模式${memorySuffix}${documentSuffix}`;
     el.style.color = 'var(--green)';
   } else if (webOn) {
-    el.textContent = '联网增强模式';
+    el.textContent = `联网增强模式${memorySuffix}${documentSuffix}`;
     el.style.color = 'var(--primary)';
   } else {
-    el.textContent = '直接对话模式';
+    el.textContent = `直接对话模式${memorySuffix}${documentSuffix}`;
     el.style.color = 'var(--text3)';
   }
   window.dispatchEvent(new CustomEvent('agi:chat-mode-changed', {
@@ -4274,26 +4330,30 @@ function buildProcessPanelHtml({ label = 'AI-GeWu 助手', badgeText = '处理�
   return `<agi-think-panel label="${escAttr(label)}" badge="${escAttr(badgeText)}" tone="${escAttr(tone)}" payload="${escAttr(vuePanelPayload(cleanRows))}"${open ? ' initial-open' : ''}${running ? ' running' : ''}></agi-think-panel>`;
 }
 
-function processStepHtml(type, title, content = '', meta = '') {
+function processStepRow(type, title, content = '', meta = '') {
   const typeMap = {
-    thought: ['step-thought', '思考'],
-    action: ['step-action', '动作'],
-    observation: ['step-observation', '观察'],
-    final: ['step-final', '最终'],
-    sandbox: ['step-sandbox', '沙箱'],
-    retrieval: ['step-retrieval', '检索'],
-    memory: ['step-memory', '记忆'],
-    route: ['step-route', '模式'],
-    skill: ['step-action', 'Skill'],
+    thought: ['planning', 'thought', '思考'],
+    planning: ['planning', 'thought', '思考'],
+    action: ['action', 'action', '动作'],
+    observation: ['observation', 'observation', '观察'],
+    final: ['result', 'final', '结果'],
+    result: ['result', 'final', '结果'],
+    sandbox: ['sandbox', 'sandbox', '沙箱'],
+    retrieval: ['retrieval', 'retrieval', '检索'],
+    memory: ['observation', 'memory', '记忆'],
+    route: ['planning', 'route', '模式'],
+    skill: ['action', 'action', 'Skill'],
+    artifact: ['artifact', 'observation', '产物'],
   };
-  const [cls, label] = typeMap[type] || ['step-thought', type || '步骤'];
-  const titleHtml = title ? `<div class="step-title">${escHtml(title)}</div>` : '';
-  const contentHtml = content ? `<div>${escHtml(content)}</div>` : '';
-  const metaHtml = meta ? `<div class="step-meta">${escHtml(meta)}</div>` : '';
-  return `<div class="step-row">
-    <span class="step-type ${cls}">${escHtml(label)}</span>
-    <div class="step-content">${titleHtml}${contentHtml}${metaHtml}</div>
-  </div>`;
+  const [category, tone, label] = typeMap[type] || ['planning', 'thought', type || '步骤'];
+  return {
+    category,
+    tone,
+    label,
+    title: String(title || ''),
+    content: String(content || ''),
+    meta: String(meta || ''),
+  };
 }
 
 function toolNameLabel(name = '') {
@@ -4323,38 +4383,37 @@ function processRowsFromData(data) {
       memory: '记忆增强',
       multimodal: '多模态解析',
     }[mode] || mode;
-    rows.push(processStepHtml('thought', modeText, routeDetailText(diagnostics) || '已判断本次任务的处理路径'));
+    rows.push(processStepRow('planning', modeText, routeDetailText(diagnostics) || '已判断本次任务的处理路径'));
   }
 
   for (const s of steps) {
     const rawType = String(s.type || '').toLowerCase();
-    const rowType = rawType.includes('retrieval') ? 'retrieval'
+    const rowText = `${s.title || ''} ${s.content || ''}`.toLowerCase();
+    const rowType = rawType.includes('artifact') || /产物|artifact/.test(rowText) ? 'artifact'
+      : rawType.includes('retrieval') ? 'retrieval'
       : rawType.includes('action') ? 'action'
       : rawType.includes('observation') ? 'observation'
       : rawType.includes('final') ? 'final'
       : 'thought';
     const params = s.params && Object.keys(s.params).length > 0 ? JSON.stringify(s.params, null, 2) : '';
-    rows.push(processStepHtml(rowType, s.title || stepTitleText(s.type), s.content || '', params));
+    rows.push(processStepRow(rowType, s.title || stepTitleText(s.type), s.content || '', params));
   }
 
   if (toolCall && toolCall.tool_name && !steps.length) {
     const name = String(toolCall.tool_name || '');
     const isSandbox = /exec|python|shell|sandbox|command/i.test(name);
     const params = toolCall.params ? JSON.stringify(toolCall.params, null, 2) : '';
-    const sandboxHtml = isSandbox ? sandboxArtifactHtml(toolCall) : '';
-    if (sandboxHtml) {
-      rows.push(`<div class="step-row">
-        <span class="step-type step-sandbox">沙箱</span>
-        <div class="step-content">${sandboxHtml}</div>
-      </div>`);
+    const sandboxRow = isSandbox ? sandboxProcessRow(toolCall) : null;
+    if (sandboxRow) {
+      rows.push(sandboxRow);
     } else {
-      rows.push(processStepHtml(isSandbox ? 'sandbox' : 'action', toolNameLabel(name), params ? `参数：${params}` : '已调用工具'));
+      rows.push(processStepRow(isSandbox ? 'sandbox' : 'action', toolNameLabel(name), params ? `参数：${params}` : '已调用工具'));
     }
-    if (toolCall.tool_result && !sandboxHtml) {
+    if (toolCall.tool_result && !sandboxRow) {
       const observation = name === 'run_skill'
         ? '后台任务已创建，进度和产物会在任务卡片中持续更新。'
         : String(toolCall.tool_result).slice(0, 1200);
-      rows.push(processStepHtml('observation', name === 'run_skill' ? '任务状态' : '工具结果', observation));
+      rows.push(processStepRow('observation', name === 'run_skill' ? '任务状态' : '工具结果', observation));
     }
   }
 
@@ -4369,7 +4428,16 @@ function processRowsFromData(data) {
     const projectMarker = '/apps/python-agent/';
     const pathLabel = path.includes(projectMarker) ? path.split(projectMarker).pop() : path;
     const skillMeta = [`版本 ${skill?.version || '1.0.0'}`, permissions.length ? `权限 ${permissions.join('、')}` : '', adapters.length ? `适配层 ${adapters.join(' + ')}` : '', pathLabel ? `本地文件：${pathLabel}` : ''].filter(Boolean).join(' · ');
-    rows.push(processStepHtml('skill', skill?.name || skill?.id || '本地 Skill', detail, skillMeta));
+    rows.push(processStepRow('skill', skill?.name || skill?.id || '本地 Skill', detail, skillMeta));
+  }
+
+  if (sources.length && !fallbackToChat) {
+    const scope = diagnostics?.document_scope || {};
+    const selectedIds = Array.isArray(scope.selected_document_ids) ? scope.selected_document_ids : [];
+    const scopeText = scope.restricted
+      ? `限定 ${selectedIds.length} 篇资料 · 实际返回 ${Number(scope.matched_result_count ?? sources.length)} 条`
+      : `实际返回 ${sources.length} 条来源`;
+    rows.push(processStepRow('retrieval', retrievalTitleText(diagnostics, sources.length), scopeText, routeDetailText(diagnostics)));
   }
 
   const usage = data?.usage || {};
@@ -4396,18 +4464,18 @@ function processRowsFromData(data) {
       ? `\n本轮压缩 ${Number(usage.compressed_message_count || 0)} 条消息 · ${Number(usage.compression_tokens_before || 0)} → ${Number(usage.compression_tokens_after || 0)} Token · 触发：${usage.compression_trigger_reason || '阈值'}`
       : '';
     const costText = `${costLabel} · ${summaryLabel}${usage.estimated ? ' · Token 含估算' : ''}${compressionDetail}${componentText ? `\n${componentText}` : ''}`;
-    rows.push(processStepHtml('memory', 'Token 与费用', tokenText, costText));
+    rows.push(processStepRow('memory', 'Token 与费用', tokenText, costText));
   }
 
   if (sources.length && !fallbackToChat) {
-    rows.push(processStepHtml('observation', '形成回答', '已基于检索来源整理最终答案。'));
+    rows.push(processStepRow('result', '形成回答', '已基于检索来源整理最终答案。'));
   } else if (fallbackToChat) {
-    rows.push(processStepHtml('retrieval', '知识库未命中', '已切换为通用模型回答。'));
-    rows.push(processStepHtml('observation', '形成回答', '以下内容由通用模型生成，不是知识库证据。'));
+    rows.push(processStepRow('retrieval', '知识库未命中', '已切换为通用模型回答。'));
+    rows.push(processStepRow('result', '形成回答', '以下内容由通用模型生成，不是知识库证据。'));
   }
 
-  if (routes.length && !rows.some(row => row.includes('知识库检索'))) {
-    rows.unshift(processStepHtml('route', '检索路由', routeDetailText(diagnostics)));
+  if (routes.length && !rows.some(row => row.category === 'retrieval')) {
+    rows.unshift(processStepRow('route', '检索路由', routeDetailText(diagnostics)));
   }
 
   return rows;
@@ -4418,6 +4486,11 @@ function routeDetailText(diagnostics = {}) {
   const parts = [];
   if (routes.length) parts.push(`召回：${routes.join(' + ')}`);
   if (Number(diagnostics?.result_count || 0)) parts.push(`候选：${Number(diagnostics.result_count)}`);
+  const scope = diagnostics?.document_scope || {};
+  if (scope.restricted) {
+    const selected = Array.isArray(scope.selected_document_ids) ? scope.selected_document_ids : [];
+    parts.push(`范围：${selected.length} 篇指定资料`);
+  }
   if (diagnostics?.fallback_to_chat) parts.push('知识库未命中，以下为通用模型生成');
   return parts.join(' · ');
 }
@@ -4460,40 +4533,29 @@ function processPanelMeta(data) {
   return { label: 'AI-GeWu 助手', badgeText: '处理过程', badgeClass: 'badge-react' };
 }
 
-function sandboxArtifactHtml(toolCall = {}) {
-  if (toolCall.tool_name !== 'exec_command') return '';
+function sandboxProcessRow(toolCall = {}) {
+  if (toolCall.tool_name !== 'exec_command') return null;
   const payload = toolCall.payload_json && typeof toolCall.payload_json === 'object'
     ? toolCall.payload_json
     : parseSandboxTextResult(toolCall.tool_result || '');
-  if (!payload || payload.kind !== 'sandbox_exec') return '';
+  if (!payload || payload.kind !== 'sandbox_exec') return null;
   const exitCode = Number(payload.exit_code);
   const ok = Boolean(toolCall.success) && exitCode === 0;
   const statusText = ok ? '执行成功' : (payload.risk_level === 'block' ? '已拦截' : '执行失败');
-  const chips = [
+  const output = [
+    payload.risk_reason || '',
+    String(payload.stdout || '').trim(),
+    String(payload.stderr || '').trim(),
+  ].filter(Boolean).join('\n').slice(0, 1600) || '无输出';
+  const meta = [
     payload.backend ? `后端 ${payload.backend}` : '',
     Number.isFinite(exitCode) ? `退出码 ${exitCode}` : '',
     payload.duration_ms !== undefined && payload.duration_ms !== null ? `${payload.duration_ms}ms` : '',
     payload.risk_level ? `风险 ${payload.risk_level}` : '',
     payload.killed ? '超时终止' : '',
     payload.truncated ? '输出截断' : '',
-  ].filter(Boolean);
-  const stdout = String(payload.stdout || '').trim();
-  const stderr = String(payload.stderr || '').trim();
-  const violations = Array.isArray(payload.violations) ? payload.violations.join('、') : '';
-  const reason = payload.risk_reason || violations;
-  return `<div class="sandbox-card">
-    <div class="sandbox-card-head">
-      <div class="sandbox-title">沙箱执行</div>
-      <span class="sandbox-status ${ok ? 'ok' : 'fail'}">${escHtml(statusText)}</span>
-    </div>
-    <div class="sandbox-meta">${chips.map(c => `<span class="sandbox-chip">${escHtml(c)}</span>`).join('')}</div>
-    <div class="sandbox-command">${escRawHtml(payload.command || '')}</div>
-    <div class="sandbox-output">
-      ${reason ? `<div><div class="sandbox-output-label">策略提示</div><pre>${escRawHtml(reason)}</pre></div>` : ''}
-      ${stdout ? `<div><div class="sandbox-output-label">stdout</div><pre>${escRawHtml(stdout)}</pre></div>` : ''}
-      ${stderr ? `<div><div class="sandbox-output-label">stderr</div><pre>${escRawHtml(stderr)}</pre></div>` : (!stdout ? '<div class="sandbox-output-label">无输出</div>' : '')}
-    </div>
-  </div>`;
+  ].filter(Boolean).join(' · ');
+  return processStepRow('sandbox', `沙箱执行 · ${statusText}`, `${payload.command || ''}\n${output}`.trim(), meta);
 }
 
 function parseSandboxTextResult(text = '') {
@@ -4822,7 +4884,7 @@ function buildStreamEventHtml(events) {
   const allRows = Array.isArray(events) ? events : [];
   const rows = allRows.length > 4 ? [allRows[0], ...allRows.slice(-3)] : allRows;
   if (!rows.length) return '';
-  const stepRows = rows.map(item => processStepHtml(item.stepType || 'thought', item.title || item.label || '', item.detail || ''));
+  const stepRows = rows.map(item => processStepRow(item.stepType || 'thought', item.title || item.label || '', item.detail || ''));
   return buildProcessPanelHtml({
     label: 'AI-GeWu 助手',
     badgeText: '处理中',
@@ -5239,12 +5301,13 @@ async function send() {
     use_rag: ragOn,
     use_web: webOn,
     selected_tools: selectedTools,
-    explicit: webOn || selectedTools.length > 0
+    explicit: ragOn || webOn || selectedTools.length > 0
   }, true);
 }
 
 async function sendChatMessage(msg, overrides = {}, renderUser = true) {
   if (!currentId) newSession();
+  await syncServerAttachmentContexts(currentId);
 
   if (renderUser) {
     const userHtml = escHtml(msg);
@@ -5275,7 +5338,9 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
       session_id: currentId || 'default',
       intent_override: overrides.intent_override || '',
       intent_override_note: overrides.intent_override_note || '',
-      multimodal_context: currentMultimodalContexts()
+      multimodal_context: currentMultimodalContexts(),
+      memory_mode: temporaryMemoryEnabled() ? 'temporary' : 'persistent',
+      selected_document_ids: [...selectedRagDocumentIds]
     };
     let data;
     try {
@@ -5452,11 +5517,21 @@ window.AGISaberBridge = {
   getCurrentUserId: () => currentUserId,
   getChatMode: () => ({ useRag: ragOn, useWeb: webOn, selectedTools: [...selectedTools] }),
   getLoading: () => isLoading,
+  getMemoryMode: () => ({ temporary: temporaryMemoryEnabled() }),
+  setTemporaryMemory: enabled => setTemporaryMemory(enabled),
+  getSelectedDocumentIds: () => [...selectedRagDocumentIds],
+  setSelectedDocumentIds: ids => {
+    selectedRagDocumentIds = Array.from(new Set(
+      (Array.isArray(ids) ? ids : []).map(String).filter(Boolean)
+    )).slice(0, 100);
+    updateModeHint();
+    return [...selectedRagDocumentIds];
+  },
   submitMessage: message => sendChatMessage(String(message || '').trim(), {
     use_rag: ragOn,
     use_web: webOn,
     selected_tools: [...selectedTools],
-    explicit: webOn || selectedTools.length > 0
+    explicit: ragOn || webOn || selectedTools.length > 0
   }, true),
   submitAttachment: (file, prompt, scope) => sendMultimodalAttachment(file, prompt, scope),
   submitAttachments: (files, prompt, scope) => sendMultimodalAttachments(files, prompt, scope),

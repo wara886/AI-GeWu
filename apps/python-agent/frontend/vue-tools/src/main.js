@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import ArtifactWorkspace from './components/ArtifactWorkspace.vue'
 import ChatInput from './components/ChatInput.vue'
 import MessageBubbleElement from './components/MessageBubble.ce.vue'
+import MemoryCenter from './components/MemoryCenter.vue'
 import SidebarDocuments from './components/SidebarDocuments.vue'
 import SidebarSessions from './components/SidebarSessions.vue'
 import SidebarSnapshots from './components/SidebarSnapshots.vue'
@@ -59,6 +60,10 @@ if (mountPoint) {
   if (documentMountPoint) {
     createApp(SidebarDocuments).use(pinia).mount(documentMountPoint)
     document.body.classList.add('vue-sidebar-documents-ready')
+  }
+  const memoryMountPoint = document.getElementById('memory-center-root')
+  if (memoryMountPoint) {
+    createApp(MemoryCenter).use(pinia).mount(memoryMountPoint)
   }
   const sidebarMountPoint = document.getElementById('sidebar-sessions-root')
   if (sidebarMountPoint) {

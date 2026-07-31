@@ -10,7 +10,9 @@
     "session_id": "default",
     "intent_override": "",
     "intent_override_note": "",
-    "multimodal_context": []
+    "multimodal_context": [],
+    "memory_mode": "persistent",
+    "selected_document_ids": []
   },
   "response_keys": [
     "answer",
