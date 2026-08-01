@@ -663,17 +663,18 @@ def _build_artifact_items(
                 "action": "download",
                 "download_path": f"/api/skills/paper-daily-digest/tasks/{task_id}/artifacts/report",
             })
-            for index, pdf_path in enumerate(artifacts.get("pdfs") or []):
-                items.append({
-                    **common,
-                    "id": f"paper:{task_id}:pdf:{index}",
-                    "kind": "paper_pdf",
-                    "title": Path(str(pdf_path or "")).name or f"论文 {index + 1}.pdf",
-                    "subtitle": "开放获取论文 PDF",
-                    "action": "download",
-                    "download_path": f"/api/skills/paper-daily-digest/tasks/{task_id}/artifacts/pdf-{index}",
-                })
-        else:
+        pdf_paths = list(artifacts.get("pdfs") or [])
+        for index, pdf_path in enumerate(pdf_paths):
+            items.append({
+                **common,
+                "id": f"paper:{task_id}:pdf:{index}",
+                "kind": "paper_pdf",
+                "title": Path(str(pdf_path or "")).name or f"论文 {index + 1}.pdf",
+                "subtitle": "开放获取论文 PDF" if report_path else "失败任务保留的开放获取论文 PDF",
+                "action": "download",
+                "download_path": f"/api/skills/paper-daily-digest/tasks/{task_id}/artifacts/pdf-{index}",
+            })
+        if not report_path and not pdf_paths:
             items.append({
                 **common,
                 "id": f"paper:{task_id}:task",

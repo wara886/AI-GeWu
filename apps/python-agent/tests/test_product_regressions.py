@@ -296,6 +296,9 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn("paperDigestDiagnosticsHtml", html)
         self.assertIn("discovery_funnel", html)
         self.assertIn("download_failures", html)
+        self.assertIn("partial_result", html)
+        self.assertIn("失败类型", html)
+        self.assertIn("可在产物工作区下载", html)
         self.assertIn("检索诊断", html)
 
     def test_image_attachment_forwards_web_toggle_and_renders_structured_sources(self):
@@ -377,6 +380,36 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         serialized = str(items)
         self.assertNotIn("/private/runtime", serialized)
         self.assertIn("/api/skills/paper-daily-digest/tasks/paper-1/artifacts/report", serialized)
+
+    def test_artifact_workspace_exposes_partial_paper_pdfs_without_report(self):
+        paper_tasks = [{
+            "task_id": "paper-partial",
+            "status": "failed",
+            "paper_count": 4,
+            "date": "2026-07-17",
+            "message": "来源不足，已保留 2 篇论文",
+            "artifacts": {
+                "pdfs": [
+                    "/private/runtime/partial-a.pdf",
+                    "/private/runtime/partial-b.pdf",
+                ],
+                "manifest": "/private/runtime/manifest.json",
+            },
+        }]
+
+        items = _build_artifact_items([], paper_tasks, [], user_id="alice")
+
+        pdf_items = [item for item in items if item["kind"] == "paper_pdf"]
+        self.assertEqual(len(pdf_items), 2)
+        self.assertTrue(all(item["status"] == "failed" for item in pdf_items))
+        self.assertEqual(
+            [item["download_path"] for item in pdf_items],
+            [
+                "/api/skills/paper-daily-digest/tasks/paper-partial/artifacts/pdf-0",
+                "/api/skills/paper-daily-digest/tasks/paper-partial/artifacts/pdf-1",
+            ],
+        )
+        self.assertNotIn("/private/runtime", str(items))
 
     def test_vue_artifact_workspace_is_built_and_mounted(self):
         frontend = os.path.join(APP_ROOT, "frontend")

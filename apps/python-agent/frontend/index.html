@@ -3740,7 +3740,15 @@ function paperDigestDiagnosticsHtml(task = {}) {
   const funnels = task.discovery_funnel && typeof task.discovery_funnel === 'object' ? task.discovery_funnel : {};
   const statuses = task.source_status && typeof task.source_status === 'object' ? task.source_status : {};
   const errors = Array.isArray(task.discovery_errors) ? task.discovery_errors.slice(-3) : [];
-  if (!Object.keys(funnels).length && !Object.keys(statuses).length && !errors.length) return '';
+  const failure = task.failure && typeof task.failure === 'object' ? task.failure : {};
+  const failureLabels = {
+    timeout: '外部服务超时',
+    source_unavailable: '论文来源不足',
+    analysis_failed: '正文解析或模型分析失败',
+    report_failed: 'Word 生成或格式验收失败',
+    runtime_failed: '运行失败',
+  };
+  if (!Object.keys(funnels).length && !Object.keys(statuses).length && !errors.length && !failure.code) return '';
   const providerRows = Object.entries(statuses).map(([name, row = {}]) =>
     `${name}: ${row.status || 'unknown'} · 候选 ${Number(row.candidate_count || 0)} · 错误 ${Number(row.error_count || 0)}`
   );
@@ -3749,7 +3757,10 @@ function paperDigestDiagnosticsHtml(task = {}) {
     const failures = Object.entries(row.download_failures || {}).map(([kind, count]) => `${kind} ${count}`).join('、') || '0';
     return `${trackNames[track] || track}: 合并 ${Number(row.merged_unique || 0)} → 合格 ${Number(row.topically_eligible || 0)} → 下载 ${Number(row.download_succeeded || 0)}/${Number(row.download_attempted || 0)} → 入选 ${Number(row.selected || 0)}/${Number(row.requested || 0)}；下载失败 ${failures}`;
   });
-  const lines = [...providerRows, ...funnelRows, ...errors.map(item => `最近错误: ${item}`)];
+  const failureRows = failure.code
+    ? [`失败类型: ${failureLabels[failure.code] || failure.code} · 阶段 ${failure.stage || 'unknown'}${failure.recoverable ? ' · 可重试' : ''}`]
+    : [];
+  const lines = [...failureRows, ...providerRows, ...funnelRows, ...errors.map(item => `最近错误: ${item}`)];
   return `<details class="paper-task-diagnostics"><summary>检索诊断</summary>${lines.map(line => `<div>${escHtml(line)}</div>`).join('')}</details>`;
 }
 
@@ -3770,6 +3781,11 @@ function paperDigestTaskCardInnerHtml(task = {}) {
   };
   const statusClass = status === 'completed' ? '' : (status === 'failed' ? ' failed' : (['cancelled', 'interrupted'].includes(status) ? ' interrupted' : ' running'));
   const message = String(task.message || stages[stage] || (status === 'queued' ? '任务已进入队列，即将开始检索。' : '正在处理论文日报。'));
+  const partial = task.partial_result && typeof task.partial_result === 'object' ? task.partial_result : {};
+  const partialCount = Math.max(0, Number(partial.downloaded_papers || 0));
+  const partialNote = partialCount > 0 && !message.includes(`已保留 ${partialCount} 篇`)
+    ? ` 已保留 ${partialCount}/${Math.max(partialCount, Number(partial.expected_papers || 0))} 篇合法 PDF，可在产物工作区下载。`
+    : '';
   const reportReady = status === 'completed' && Boolean(task.artifacts?.report);
   const perTrack = Math.max(1, Number(task.papers_per_track || 2));
   const paperCount = Math.max(2, Number(task.paper_count || perTrack * 2));
@@ -3784,7 +3800,7 @@ function paperDigestTaskCardInnerHtml(task = {}) {
       <span class="paper-task-title">论文前沿日报</span>
       <span class="task-status${statusClass}">${escHtml(labels[status] || status)}</span>
     </div>
-    <div class="paper-task-message">${escHtml(status === 'failed' ? (task.error || message) : message)}</div>
+    <div class="paper-task-message">${escHtml(`${message}${partialNote}`)}</div>
     ${diagnostics}
     <div class="paper-task-progress" aria-label="任务进度 ${progress}%"><span style="width:${progress}%"></span></div>
     <div class="paper-task-actions"><span class="skill-meta">${progress}% · ${escHtml(countLabel)} · 共 ${paperCount} 篇</span>${actions}</div>`;

@@ -21,7 +21,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
@@ -490,6 +490,7 @@ class PaperDailyDigestRunner:
                     cwd=str(self.app_root),
                     timeout=420,
                     cancel_event=cancel_event,
+                    heartbeat=lambda: self._heartbeat(task_id),
                 )
                 self._raise_if_cancelled(cancel_event)
                 if not manifest_path.exists():
@@ -527,13 +528,22 @@ class PaperDailyDigestRunner:
             task_warnings: list[str] = []
             for index, paper in enumerate(papers, start=1):
                 self._raise_if_cancelled(cancel_event)
+                title = str(paper.get("title") or "未命名论文")
+                self._update(
+                    task_id,
+                    stage="analysis",
+                    progress=45 + int((index - 1) / expected_count * 40),
+                    message=f"正在分析第 {index}/{expected_count} 篇：《{title}》",
+                )
                 try:
-                    paper_analysis = self._analyze_paper(
-                        paper,
-                        cache_root=self._user_root(str(task.get("user_id") or "default_user")) / "cache" / "analysis",
+                    paper_analysis = self._call_with_heartbeat(
+                        task_id,
+                        lambda: self._analyze_paper(
+                            paper,
+                            cache_root=self._user_root(str(task.get("user_id") or "default_user")) / "cache" / "analysis",
+                        ),
                     )
                 except Exception as exc:
-                    title = str(paper.get("title") or "未命名论文")
                     raise RuntimeError(f"论文《{title}》分析失败：{exc}") from exc
                 analyzed.append(paper_analysis)
                 task_warnings.extend(
@@ -574,6 +584,7 @@ class PaperDailyDigestRunner:
                 cwd=str(self.app_root),
                 timeout=180,
                 cancel_event=cancel_event,
+                heartbeat=lambda: self._heartbeat(task_id),
             )
             self._raise_if_cancelled(cancel_event)
             if built.returncode != 0 or not report_path.exists() or report_path.stat().st_size <= 0:
@@ -607,6 +618,12 @@ class PaperDailyDigestRunner:
             )
         except InterruptedError as exc:
             self._record_task_usage(task_id)
+            partial = self._collect_partial_artifacts(task_id)
+            partial_count = int(partial.get("downloaded_papers") or 0)
+            partial_message = (
+                f"，已保留 {partial_count} 篇合法 PDF 和可用中间产物"
+                if partial_count else "，未生成可下载论文"
+            )
             self._update(
                 task_id,
                 success=False,
@@ -614,11 +631,22 @@ class PaperDailyDigestRunner:
                 stage="cancelled",
                 finished_at=self._now(),
                 error=str(exc),
+                artifacts=dict(partial.get("artifacts") or {}),
+                partial_result=partial,
                 duration_ms=int((time.monotonic() - started) * 1000),
-                message="论文日报任务已取消，已保留中间产物",
+                message=f"论文日报任务已取消{partial_message}",
             )
         except Exception as exc:
             self._record_task_usage(task_id)
+            current = self._task(task_id)
+            failed_stage = str(current.get("stage") or "unknown")
+            failure = self._failure_summary(exc, stage=failed_stage)
+            partial = self._collect_partial_artifacts(task_id)
+            partial_count = int(partial.get("downloaded_papers") or 0)
+            partial_message = (
+                f"；已保留 {partial_count} 篇合法 PDF，可从产物工作区下载后重试"
+                if partial_count else "；当前没有可下载的论文产物"
+            )
             self._update(
                 task_id,
                 success=False,
@@ -626,8 +654,11 @@ class PaperDailyDigestRunner:
                 stage="failed",
                 finished_at=self._now(),
                 error=str(exc),
+                failure=failure,
+                artifacts=dict(partial.get("artifacts") or {}),
+                partial_result=partial,
                 duration_ms=int((time.monotonic() - started) * 1000),
-                message="论文日报任务失败，已保留可审计的中间产物",
+                message=f"{failure['message']}{partial_message}",
             )
 
     def _record_task_usage(self, task_id: str) -> None:
@@ -657,10 +688,21 @@ class PaperDailyDigestRunner:
         cwd: str,
         timeout: int,
         cancel_event: threading.Event,
+        heartbeat: Optional[Callable[[], None]] = None,
+        heartbeat_interval: float = 15.0,
     ) -> subprocess.CompletedProcess[str]:
         process = subprocess.Popen(command, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         started = time.monotonic()
+        heartbeat_interval = max(0.1, float(heartbeat_interval or 15.0))
+        next_heartbeat = started
         while process.poll() is None:
+            now = time.monotonic()
+            if heartbeat is not None and now >= next_heartbeat:
+                try:
+                    heartbeat()
+                except Exception:
+                    pass
+                next_heartbeat = now + heartbeat_interval
             if cancel_event.wait(0.25):
                 process.terminate()
                 try:
@@ -675,6 +717,119 @@ class PaperDailyDigestRunner:
                 return subprocess.CompletedProcess(command, 124, stdout, stderr or f"timeout after {timeout}s")
         stdout, stderr = process.communicate()
         return subprocess.CompletedProcess(command, int(process.returncode or 0), stdout, stderr)
+
+    def _heartbeat(self, task_id: str) -> None:
+        self._update(task_id, heartbeat_at=self._now())
+
+    def _call_with_heartbeat(
+        self,
+        task_id: str,
+        callback: Callable[[], Any],
+        *,
+        heartbeat_interval: Optional[float] = None,
+    ) -> Any:
+        raw_interval = (
+            heartbeat_interval
+            if heartbeat_interval is not None
+            else os.environ.get("AGI_PAPER_HEARTBEAT_SECONDS") or 15
+        )
+        try:
+            interval = float(raw_interval)
+        except (TypeError, ValueError):
+            interval = 15.0
+        interval = max(0.1, min(interval, 60.0))
+        stopped = threading.Event()
+
+        def pulse() -> None:
+            while not stopped.wait(interval):
+                self._heartbeat(task_id)
+
+        thread = threading.Thread(target=pulse, name=f"paper-heartbeat-{task_id[-8:]}", daemon=True)
+        thread.start()
+        try:
+            return callback()
+        finally:
+            stopped.set()
+            thread.join(timeout=1)
+
+    def _collect_partial_artifacts(self, task_id: str) -> Dict[str, Any]:
+        task = self._task(task_id)
+        expected = int(task.get("paper_count") or 0)
+        run_dir = Path(str(task.get("run_dir") or "")).expanduser().resolve()
+        output_root = self.output_root.resolve()
+        empty = {
+            "available": False,
+            "downloaded_papers": 0,
+            "expected_papers": expected,
+            "artifacts": {},
+        }
+        if run_dir != output_root and output_root not in run_dir.parents:
+            return empty
+
+        artifacts: Dict[str, Any] = {}
+        manifest_path = run_dir / "manifest.json"
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            manifest = None
+        manifest_data = manifest if isinstance(manifest, dict) else {}
+        if manifest_data:
+            artifacts["manifest"] = str(manifest_path)
+
+        pdfs = []
+        for item in manifest_data.get("papers") or []:
+            if not isinstance(item, dict):
+                continue
+            path = Path(str(item.get("pdf_path") or "")).expanduser().resolve()
+            if path != run_dir and run_dir not in path.parents:
+                continue
+            if self._valid_pdf(path) and str(path) not in pdfs:
+                pdfs.append(str(path))
+        if pdfs:
+            artifacts["pdfs"] = pdfs
+
+        for key, filename in (("analysis", "analysis.json"), ("digest", "digest.json")):
+            path = run_dir / filename
+            try:
+                value = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(value, (dict, list)):
+                artifacts[key] = str(path)
+
+        return {
+            "available": bool(artifacts),
+            "downloaded_papers": len(pdfs),
+            "expected_papers": expected,
+            "artifacts": artifacts,
+        }
+
+    @staticmethod
+    def _failure_summary(exc: Exception, *, stage: str) -> Dict[str, Any]:
+        text = str(exc or "").strip()
+        lowered = text.lower()
+        current_stage = str(stage or "unknown")
+        if any(token in lowered for token in ("timeout", "timed out", "超时")):
+            code = "timeout"
+            message = "论文任务等待外部服务超时"
+        elif current_stage == "discovery":
+            code = "source_unavailable"
+            message = "开放论文来源不足或下载失败"
+        elif current_stage == "analysis":
+            code = "analysis_failed"
+            message = "论文正文解析或模型分析失败"
+        elif current_stage == "report":
+            code = "report_failed"
+            message = "Word 日报生成或格式验收失败"
+        else:
+            code = "runtime_failed"
+            message = "论文日报执行失败"
+        return {
+            "code": code,
+            "stage": current_stage,
+            "recoverable": True,
+            "message": message,
+        }
 
     def _analyze_paper(self, paper: Dict[str, Any], *, cache_root: Optional[Path] = None) -> Dict[str, Any]:
         pdf_path = Path(str(paper.get("pdf_path") or "")).resolve()
