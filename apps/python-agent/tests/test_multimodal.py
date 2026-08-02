@@ -264,6 +264,80 @@ class MultimodalTests(unittest.TestCase):
                 "识别附件任务", "语音模型转写", "输出转写结果",
             ])
 
+    def test_multimodal_artifact_registers_once_in_workspace_and_legacy_download_works(self):
+        class Workspace:
+            enabled = True
+
+            def __init__(self, root):
+                self.root = Path(root)
+                self.rows = {}
+
+            def stage(self, content, *, owner_id, filename, content_type, kind):
+                file_id = "wf-artifact"
+                path = self.root / f"{file_id}.source"
+                path.write_bytes(content)
+                row = {
+                    "file_id": file_id,
+                    "user_id": owner_id,
+                    "filename": filename,
+                    "content_type": content_type,
+                    "kind": kind,
+                    "status": "staged",
+                    "metadata": {},
+                }
+                self.rows[(owner_id, file_id)] = row
+                return dict(row)
+
+            def mark(self, file_id, *, owner_id, status, metadata=None, **_kwargs):
+                row = self.rows[(owner_id, file_id)]
+                row["status"] = status
+                row["metadata"] = {**row["metadata"], **(metadata or {})}
+                return dict(row)
+
+            def list(self, *, owner_id, limit=200):
+                return [
+                    dict(row)
+                    for (owner, _), row in self.rows.items()
+                    if owner == owner_id
+                ][:limit]
+
+            def path_for(self, file_id, *, owner_id):
+                if (owner_id, file_id) not in self.rows:
+                    return None
+                return self.root / f"{file_id}.source"
+
+        llm = MagicMock()
+        llm.transcribe_audio.return_value = "工作区转写。"
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Workspace(Path(tmp))
+            service = MultimodalService(
+                llm,
+                output_root=Path(tmp) / "legacy",
+                workspace_repository=workspace,
+            )
+            result = service.process(
+                user_id="alice",
+                filename="meeting.wav",
+                content=b"RIFF0000WAVEdata",
+                content_type="audio/wav",
+            )
+            artifact_id = result["artifact"]["artifact_id"]
+            path = service.artifact_for_user("alice", artifact_id)
+
+            self.assertEqual(result["artifact"]["workspace_file_id"], "wf-artifact")
+            self.assertEqual(
+                result["artifact"]["download_path"],
+                "/api/workspace/files/wf-artifact/download",
+            )
+            self.assertEqual(
+                result["artifact"]["legacy_download_path"],
+                f"/api/multimodal/artifacts/{artifact_id}",
+            )
+            self.assertIsNotNone(path)
+            self.assertIn("工作区转写", path.read_text(encoding="utf-8"))
+            self.assertFalse((Path(tmp) / "legacy").exists())
+            self.assertIsNone(service.artifact_for_user("bob", artifact_id))
+
     def test_audio_question_is_answered_only_from_transcript(self):
         llm = MagicMock()
         llm.transcribe_audio.return_value = "张三负责周五前提交实验报告。"

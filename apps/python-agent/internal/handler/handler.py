@@ -993,6 +993,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         output_root=Path(os.environ.get("AGI_MULTIMODAL_OUTPUT_ROOT") or Path(__file__).resolve().parents[2] / "data" / "multimodal"),
         max_bytes=max(1, int(getattr(cfg, "upload_max_mb", 20))) * 1024 * 1024,
         web_enhancer=agent.enhance_image_with_web,
+        workspace_repository=workspace_repository,
     )
     agent.multimodal_service = multimodal_service
 
