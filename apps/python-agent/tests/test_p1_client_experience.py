@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from internal.agent.agent import ChatOptions, UnifiedAgent
 from internal.rag.rag import Engine
 from internal.services.chat_service import ChatCommand
+from internal.handler.handler import ChatRequest
 
 
 def test_chat_command_preserves_memory_and_document_scope():
@@ -19,6 +20,13 @@ def test_chat_command_preserves_memory_and_document_scope():
     assert options.memory_mode == "temporary"
     assert options.selected_document_ids == ["doc-a", "doc-b"]
     assert options.parent_task_id == "task-clarify"
+
+
+def test_parent_task_id_is_accepted_without_expanding_frozen_request_contract():
+    request = ChatRequest(message="继续", parent_task_id="task-clarify")
+
+    assert request.parent_task_id == "task-clarify"
+    assert "parent_task_id" not in request.model_dump()
 
 
 def test_rag_document_scope_filters_only_when_explicitly_selected():
