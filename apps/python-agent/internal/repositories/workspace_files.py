@@ -41,6 +41,9 @@ class WorkspaceFileRepository(Protocol):
     def list(self, *, owner_id: str, limit: int = 50) -> List[Dict[str, Any]]:
         ...
 
+    def find_by_document(self, document_id: str, *, owner_id: str) -> List[Dict[str, Any]]:
+        ...
+
     def path_for(self, file_id: str, *, owner_id: str) -> Optional[Path]:
         ...
 
@@ -208,6 +211,12 @@ class InfrastructureWorkspaceFileRepository:
         if not self.enabled or not callable(reader):
             return []
         return list(reader(str(owner_id or "default_user"), limit=max(1, min(int(limit or 50), 200))) or [])
+
+    def find_by_document(self, document_id: str, *, owner_id: str) -> List[Dict[str, Any]]:
+        reader = getattr(self.infrastructure, "find_workspace_files_by_document", None)
+        if not self.enabled or not callable(reader):
+            return []
+        return list(reader(str(document_id or ""), str(owner_id or "default_user")) or [])
 
     def path_for(self, file_id: str, *, owner_id: str) -> Optional[Path]:
         row = self.get(file_id, owner_id=owner_id)

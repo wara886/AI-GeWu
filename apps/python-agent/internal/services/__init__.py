@@ -2,6 +2,7 @@
 
 from .chat_service import ChatCommand, ChatService
 from .document_ingest_service import DOCUMENT_INGEST_KIND, DocumentIngestService
+from .document_deletion_service import DocumentDeletionService
 from .background_task_service import (
     PAPER_REPRODUCTION_KIND,
     RESEARCH_REPORT_KIND,
@@ -22,6 +23,7 @@ __all__ = [
     "ChatService",
     "DOCUMENT_INGEST_KIND",
     "DocumentIngestService",
+    "DocumentDeletionService",
     "PAPER_REPRODUCTION_KIND",
     "RESEARCH_REPORT_KIND",
     "SANDBOX_TASK_KIND",

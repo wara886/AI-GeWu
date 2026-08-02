@@ -44,6 +44,7 @@ from internal.services import (
     ChatCommand,
     ChatService,
     DOCUMENT_INGEST_KIND,
+    DocumentDeletionService,
     DocumentIngestService,
     PAPER_REPRODUCTION_KIND,
     PaperReproductionService,
@@ -1753,6 +1754,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 return True
         return False
 
+    document_deletion_service = DocumentDeletionService(
+        inf,
+        workspace_repository,
+        active_run_check=_workspace_file_has_active_run,
+    )
+
     @app.delete("/api/workspace/files/{file_id}")
     async def workspace_file_delete(
         file_id: str,
@@ -1761,20 +1768,16 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if not workspace_repository.enabled:
             raise HTTPException(status_code=404, detail="文件工作区未启用")
         owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
-        row = await asyncio.to_thread(workspace_repository.get, file_id, owner_id=owner)
-        if not row:
-            raise HTTPException(status_code=404, detail="工作区文件不存在")
-        if await asyncio.to_thread(_workspace_file_has_active_run, row):
-            raise HTTPException(status_code=409, detail="后台任务仍在使用该文件，请先取消或等待完成")
-        document_id = str(row.get("document_id") or "")
-        if str(row.get("kind") or "") == "upload" and document_id and hasattr(inf, "delete_uploaded_document_status"):
-            rag_delete = await asyncio.to_thread(inf.delete_uploaded_document_status, document_id, owner_id=owner)
-            if str(rag_delete.get("status") or "") != "completed":
-                raise HTTPException(status_code=409, detail=rag_delete.get("error") or "知识库索引删除尚未完成")
-        deleted = await asyncio.to_thread(workspace_repository.delete, file_id, owner_id=owner)
-        if not deleted:
-            raise HTTPException(status_code=500, detail="工作区文件删除失败，原文件已保留")
-        return {"success": True, "file_id": file_id, "status": "deleted"}
+        result = await asyncio.to_thread(
+            document_deletion_service.delete_workspace_file,
+            file_id,
+            owner_id=owner,
+        )
+        if result.get("success"):
+            return result
+        status = str(result.get("status") or "")
+        code = 404 if status == "not_found" else (409 if status == "in_use" else 500)
+        raise HTTPException(status_code=code, detail=result.get("error") or "工作区文件删除失败")
 
     @app.post("/api/workspace/files/{file_id}/retry", status_code=202)
     async def workspace_file_retry(
@@ -2221,11 +2224,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def delete_document(doc_id: str, authorization: Optional[str] = Header(default=None)):
         owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         try:
-            if hasattr(inf, "delete_uploaded_document_status"):
-                result = await asyncio.to_thread(inf.delete_uploaded_document_status, doc_id, owner_id=owner)
-                return {**result, "success": result.get("status") == "completed", "accepted": True}
-            deleted = await asyncio.to_thread(inf.delete_uploaded_document, doc_id)
-            return {"deleted_chunks": deleted, "success": True, "status": "completed"}
+            result = await asyncio.to_thread(
+                document_deletion_service.delete_document,
+                doc_id,
+                owner_id=owner,
+            )
+            return {**result, "accepted": True}
         except Exception as e:
             logger.error("文档删除接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
@@ -2234,11 +2238,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def delete_document_post(req: DocumentDeleteRequest, authorization: Optional[str] = Header(default=None)):
         owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         try:
-            if hasattr(inf, "delete_uploaded_document_status"):
-                result = await asyncio.to_thread(inf.delete_uploaded_document_status, req.doc_id, owner_id=owner)
-                return {**result, "success": result.get("status") == "completed", "accepted": True}
-            deleted = await asyncio.to_thread(inf.delete_uploaded_document, req.doc_id)
-            return {"deleted_chunks": deleted, "success": True, "status": "completed"}
+            result = await asyncio.to_thread(
+                document_deletion_service.delete_document,
+                req.doc_id,
+                owner_id=owner,
+            )
+            return {**result, "accepted": True}
         except Exception as e:
             logger.error("文档删除接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))

@@ -1668,6 +1668,29 @@ class Infrastructure:
             logger.warning("⚠️  工作区文件列表读取失败: %s", e)
             return []
 
+    def find_workspace_files_by_document(
+        self,
+        document_id: str,
+        owner_id: str,
+    ) -> List[Dict[str, Any]]:
+        if not self._pg or not document_id:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT file_id, user_id, kind, filename, content_type,
+                              sha256, size_bytes, storage_path, status, document_id,
+                              error, metadata, created_at, updated_at
+                       FROM workspace_files
+                       WHERE document_id = %s AND user_id = %s AND kind = 'upload'
+                       ORDER BY updated_at DESC""",
+                    (str(document_id or ""), str(owner_id or "default_user")),
+                )
+                return [self._workspace_file_row(row) for row in cur.fetchall()]
+        except Exception as e:
+            logger.warning("⚠️  按文档读取工作区文件失败: %s", e)
+            return []
+
     def delete_workspace_file(self, file_id: str, owner_id: str) -> bool:
         if not self._pg:
             return False
