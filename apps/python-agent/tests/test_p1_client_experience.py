@@ -11,12 +11,14 @@ def test_chat_command_preserves_memory_and_document_scope():
         message="只看选中的资料",
         memory_mode="temporary",
         selected_document_ids=["doc-a", " ", "doc-b"],
+        parent_task_id="task-clarify",
     )
 
     options = command.to_options()
 
     assert options.memory_mode == "temporary"
     assert options.selected_document_ids == ["doc-a", "doc-b"]
+    assert options.parent_task_id == "task-clarify"
 
 
 def test_rag_document_scope_filters_only_when_explicitly_selected():
@@ -50,6 +52,10 @@ def test_temporary_memory_skips_memory_prefix():
     agent._request_local = SimpleNamespace(memory_mode="temporary")
 
     assert agent._build_memory_system_prefix("任意问题") == ""
+
+
+def test_temporary_memory_ack_is_session_scoped():
+    assert UnifiedAgent._temporary_memory_ack() == "已在当前会话中记住，关闭会话后不会保留。"
 
 
 def test_selected_documents_keep_multi_topic_rag_on_scoped_standard_path():

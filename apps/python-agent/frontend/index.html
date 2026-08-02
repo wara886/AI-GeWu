@@ -3101,6 +3101,7 @@ async function loadSnapshots() {
 
 function snapshotStatusText(status = '') {
   const value = String(status || '').toLowerCase();
+  if (value.includes('waiting_for_user') || value.includes('waiting')) return '等待输入';
   if (value.includes('complete') || value === 'done') return '已完成';
   if (value.includes('run') || value.includes('progress')) return '执行中';
   if (value.includes('fail') || value.includes('error')) return '失败';
@@ -4676,6 +4677,7 @@ function buildClarifyHtml(data) {
   const choiceId = 'intent_' + Date.now() + '_' + Math.random().toString(16).slice(2);
   intentChoiceStore[choiceId] = {
     query: data.query || '',
+    taskId: data?.task?.task_id || '',
     candidates
   };
   const buttons = candidates.map((c, idx) => `
@@ -4713,7 +4715,8 @@ function chooseIntent(choiceId, idx) {
     selected_tools: Array.isArray(candidate.selected_tools) ? candidate.selected_tools : [],
     explicit: true,
     intent_override: candidate.intent || 'chat',
-    intent_override_note: candidate.label || ''
+    intent_override_note: candidate.label || '',
+    parent_task_id: stored.taskId || ''
   }, false);
 }
 
@@ -4733,7 +4736,8 @@ function chooseCustomIntent(choiceId) {
     selected_tools: [],
     explicit: true,
     intent_override: 'custom',
-    intent_override_note: note
+    intent_override_note: note,
+    parent_task_id: stored.taskId || ''
   }, false);
 }
 
@@ -5367,7 +5371,8 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
       intent_override_note: overrides.intent_override_note || '',
       multimodal_context: currentMultimodalContexts(),
       memory_mode: temporaryMemoryEnabled() ? 'temporary' : 'persistent',
-      selected_document_ids: [...selectedRagDocumentIds]
+      selected_document_ids: [...selectedRagDocumentIds],
+      parent_task_id: overrides.parent_task_id || ''
     };
     let data;
     try {

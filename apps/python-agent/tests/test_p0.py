@@ -1897,6 +1897,18 @@ class P0BaselineTests(unittest.TestCase):
         self.assertFalse(classify_intent("Docker 怎么学？", selected_tools=["search_web"], rag_loaded=True).need_clarification)
         self.assertFalse(classify_intent("请记住我在学 Docker", rag_loaded=True).need_clarification)
 
+    def test_plain_exec_command_routes_directly_but_explanation_does_not(self):
+        direct = classify_intent("运行 echo AUDIT_SANDBOX", rag_loaded=True)
+        explanation = classify_intent("解释如何运行 echo AUDIT_SANDBOX", rag_loaded=True)
+        how_to = classify_intent("怎么运行 echo AUDIT_SANDBOX", rag_loaded=True)
+
+        self.assertFalse(direct.need_clarification)
+        self.assertEqual(direct.intent, "deterministic")
+        self.assertFalse(explanation.need_clarification)
+        self.assertEqual(explanation.intent, "chat")
+        self.assertFalse(how_to.need_clarification)
+        self.assertEqual(how_to.intent, "chat")
+
     def test_intent_router_sends_explicit_code_authoring_directly_to_chat(self):
         direct = classify_intent("实现两数之和，给出可运行代码", rag_loaded=True)
         execute = classify_intent("帮我运行这段代码", rag_loaded=True)

@@ -745,8 +745,8 @@ Always reproduce the issue and gather evidence before changing code.
         agent._ensure_user_context = lambda user_id, session_id="default": user_id
         agent._should_auto_use_rag = lambda *_args: False
         agent._start_runtime = MagicMock(return_value=SimpleNamespace(
-            complete=lambda: None,
-            snapshot=lambda: {"status": "completed"},
+            wait_for_user=lambda _reason: None,
+            snapshot=lambda: {"status": "waiting_for_user"},
         ))
         agent._preferred_skill_route = lambda _query: False
         agent._unknown_explicit_skill_intent = lambda *_args, **_kwargs: {
@@ -765,6 +765,7 @@ Always reproduce the issue and gather evidence before changing code.
         )
 
         self.assertEqual(response.mode, "clarify")
+        self.assertEqual(response.task["status"], "waiting_for_user")
         self.assertEqual(agent.stm.count(), 0)
         agent._save_chat_history.assert_not_called()
         agent._async_update_memory.assert_not_called()

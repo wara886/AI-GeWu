@@ -37,6 +37,7 @@ class ChatCommand:
     memory_mode: str = "persistent"
     selected_document_ids: List[str] = field(default_factory=list)
     runtime_task_id: str = ""
+    parent_task_id: str = ""
 
     def to_options(self) -> ChatOptions:
         return ChatOptions(
@@ -56,6 +57,7 @@ class ChatCommand:
                 if str(item).strip()
             ],
             runtime_task_id=self.runtime_task_id,
+            parent_task_id=self.parent_task_id,
         )
 
 

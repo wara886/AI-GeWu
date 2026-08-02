@@ -217,6 +217,7 @@ class ChatRequest(BaseModel):
     multimodal_context: List[Dict[str, str]] = Field(default_factory=list)
     memory_mode: str = Field(default="persistent", pattern="^(persistent|temporary)$")
     selected_document_ids: List[str] = Field(default_factory=list, max_length=100)
+    parent_task_id: str = Field(default="", max_length=128)
 
 
 class ResumeRequest(BaseModel):
@@ -1263,6 +1264,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             memory_mode=req.memory_mode,
             selected_document_ids=req.selected_document_ids,
             runtime_task_id=runtime_task_id,
+            parent_task_id=req.parent_task_id,
         )
 
     async def _maybe_submit_background_chat(req: ChatRequest, user_id: str) -> Optional[Dict[str, Any]]:

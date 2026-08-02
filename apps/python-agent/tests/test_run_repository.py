@@ -133,6 +133,23 @@ def test_runtime_cancel_is_terminal_and_idempotent():
     assert received == [(1, "start"), (2, "cancel")]
 
 
+def test_runtime_waiting_for_user_is_not_completed():
+    received = []
+    runtime = RuntimeState(
+        task_id="run-wait",
+        query="ambiguous",
+        event_sink=lambda seq, event: received.append((seq, event["event"])),
+    )
+
+    runtime.wait_for_user()
+
+    snapshot = runtime.snapshot()
+    assert snapshot["status"] == "waiting_for_user"
+    assert snapshot["phase"] == "waiting_for_user"
+    assert snapshot["completed_at"] is None
+    assert received == [(1, "waiting_for_user")]
+
+
 def test_run_repository_reads_owner_scoped_final_result():
     repository = InfrastructureRunRepository(FakeInfrastructure(), enabled=True, worker_id="worker-test")
 

@@ -104,6 +104,7 @@ class ChatOptions:
     memory_mode: str = "persistent"
     selected_document_ids: List[str] = field(default_factory=list)
     runtime_task_id: str = ""
+    parent_task_id: str = ""
 
 
 @dataclass
@@ -788,6 +789,7 @@ class UnifiedAgent:
             },
         )
         runtime = self._start_runtime(query, getattr(opts, "runtime_task_id", ""))
+        runtime.parent_task_id = str(getattr(opts, "parent_task_id", "") or "")
         skill_route = self._preferred_skill_route(query)
         intent_result = self._unknown_explicit_skill_intent(
             query,
@@ -811,7 +813,7 @@ class UnifiedAgent:
             has_resolved_topic = self._has_resolved_learning_topic(query)
             if session is not None and is_learning_topic and has_resolved_topic:
                 session["pending_learning_topic"] = query
-            runtime.complete()
+            runtime.wait_for_user("clarification")
             resp.task = runtime.snapshot()
             self._save_runtime_snapshot(runtime, resp)
             return resp
@@ -821,7 +823,8 @@ class UnifiedAgent:
         # unresolved wording can leak into the next model call and its summary.
         self.stm.add("user", query)
         session_id = str(getattr(getattr(self, "_request_local", None), "session_id", "default") or "default")
-        self._save_chat_history("user", query, user_id, session_id)
+        if not temporary_memory:
+            self._save_chat_history("user", query, user_id, session_id)
 
         # 偏好提取统一在异步线程做（避免主线程阻塞 + 重复提取）
         if not opts.skip_memory_update:
@@ -868,8 +871,11 @@ class UnifiedAgent:
                 elif self._should_write_memory(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
-                    resp.answer = self._chat_response(mem_prefix, hist_msgs)
+                    if temporary_memory:
+                        resp.answer = self._temporary_memory_ack()
+                    else:
+                        mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
+                        resp.answer = self._chat_response(mem_prefix, hist_msgs)
                 elif self._is_learning_plan_override(opts):
                     resp.mode = "learning_plan"
                     self._activate_runtime(runtime, resp.mode)
@@ -933,8 +939,11 @@ class UnifiedAgent:
                 if self._should_write_memory(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
-                    resp.answer = self._chat_response(mem_prefix, hist_msgs)
+                    if temporary_memory:
+                        resp.answer = self._temporary_memory_ack()
+                    else:
+                        mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
+                        resp.answer = self._chat_response(mem_prefix, hist_msgs)
                 elif self._is_learning_plan_override(opts):
                     resp.mode = "learning_plan"
                     self._activate_runtime(runtime, resp.mode)
@@ -1025,7 +1034,8 @@ class UnifiedAgent:
             runtime.complete()
 
         self.stm.add("assistant", resp.answer)
-        self._save_chat_history("assistant", resp.answer, user_id, session_id)
+        if not temporary_memory:
+            self._save_chat_history("assistant", resp.answer, user_id, session_id)
         if not self._is_ephemeral_user_id(user_id) and not temporary_memory:
             threading.Thread(target=self._consolidate_memory_target, args=(self.ltm,), daemon=True).start()
 
@@ -3753,7 +3763,10 @@ class UnifiedAgent:
         session_id = getattr(local, "session_id", "default") if local is not None else "default"
         history_count = len(raw)
         counter = getattr(getattr(self, "inf", None), "count_chat_history", None)
-        if callable(counter) and not self._is_ephemeral_user_id(user_id):
+        temporary_memory = bool(
+            local is not None and getattr(local, "memory_mode", "persistent") == "temporary"
+        )
+        if callable(counter) and not temporary_memory and not self._is_ephemeral_user_id(user_id):
             try:
                 history_count = max(len(raw), int(counter(user_id, session_id) or 0))
             except TypeError:
@@ -3774,7 +3787,12 @@ class UnifiedAgent:
             profile = getattr(self, "_profiles", {}).get(user_id)
             if profile is not None and session_id == "default":
                 profile["conversation_summary"] = compressed.summary
-        if compressed.compressed and compressed.summary.text and not self._is_ephemeral_user_id(user_id):
+        if (
+            compressed.compressed
+            and compressed.summary.text
+            and not temporary_memory
+            and not self._is_ephemeral_user_id(user_id)
+        ):
             saver = getattr(getattr(self, "inf", None), "save_conversation_summary", None)
             if callable(saver):
                 try:
@@ -4759,8 +4777,13 @@ class UnifiedAgent:
         return any(marker in compact for marker in markers)
 
     def _is_direct_exec_request(self, query: str) -> bool:
-        compact = re.sub(r"\s+", "", (query or "").strip().lower())
-        return any(
+        text = str(query or "").strip()
+        compact = re.sub(r"\s+", "", text.lower())
+        if not text:
+            return False
+        if re.search(r"(?:解释|说明|介绍|为什么|为何|如何|怎么).{0,12}(?:执行|运行|终端|命令)", text, re.I):
+            return False
+        explicit_marker = any(
             marker in compact
             for marker in (
                 "执行命令",
@@ -4772,6 +4795,16 @@ class UnifiedAgent:
                 "跑一下",
             )
         )
+        plain_command = bool(re.match(
+            r"^(?:(?:请|麻烦)(?:你)?|帮我)?\s*(?:执行|运行|跑一下)\s+(?!这段代码\b|以下代码\b)(?=\S).+",
+            text,
+            re.I | re.S,
+        ))
+        return explicit_marker or plain_command
+
+    @staticmethod
+    def _temporary_memory_ack() -> str:
+        return "已在当前会话中记住，关闭会话后不会保留。"
 
     # ── Subagents ──────────────────────────────────────────────────────────
 
