@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional, Protocol
 
+from internal.security.persistence import sanitize_persisted_json
+
 
 class SnapshotRepository(Protocol):
-    def save(self, task_id: str, state_json: str) -> None:
+    def save(self, task_id: str, state_json: str) -> Optional[bool]:
         ...
 
     def list(self, limit: int = 50, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -49,8 +51,8 @@ class InfrastructureSnapshotRepository:
     def __init__(self, infrastructure: Any):
         self.infrastructure = infrastructure
 
-    def save(self, task_id: str, state_json: str) -> None:
-        self.infrastructure.save_snapshot(task_id, state_json)
+    def save(self, task_id: str, state_json: str) -> Optional[bool]:
+        return self.infrastructure.save_snapshot(task_id, sanitize_persisted_json(state_json))
 
     def list(self, limit: int = 50, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
         rows = list(self.infrastructure.list_snapshots(limit=max(1, int(limit or 50))) or [])

@@ -11,6 +11,11 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from config.config import APIConfig
+from internal.security.persistence import (
+    sanitize_persisted_json,
+    sanitize_persisted_text,
+    sanitize_persisted_value,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -957,6 +962,7 @@ class Infrastructure:
     def save_snapshot(self, task_id: str, state_json: str):
         if not self._pg:
             return
+        state_json = sanitize_persisted_json(state_json)
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
@@ -964,8 +970,10 @@ class Infrastructure:
                        ON CONFLICT (task_id) DO UPDATE SET state = %s, created_at = NOW()""",
                     (task_id, state_json, state_json),
                 )
+            return True
         except Exception as e:
             logger.warning("⚠️  快照保存到 PG 失败: %s", e)
+            return False
 
     def update_snapshot_intent_shadow(
         self,
@@ -1062,6 +1070,7 @@ class Infrastructure:
         """Write a terminal runtime snapshot without changing legacy storage."""
         if not self._pg:
             return False
+        snapshot = sanitize_persisted_value(snapshot)
         run_id = str(snapshot.get("task_id") or "").strip()
         if not run_id:
             return False
@@ -1123,6 +1132,7 @@ class Infrastructure:
     ) -> bool:
         if not self._pg:
             return False
+        snapshot = sanitize_persisted_value(snapshot)
         run_id = str(snapshot.get("task_id") or "").strip()
         if not run_id:
             return False
@@ -1156,6 +1166,7 @@ class Infrastructure:
     ) -> None:
         if not self._pg or not run_id or not isinstance(checkpoint, dict):
             return
+        checkpoint = sanitize_persisted_value(checkpoint)
         version = str(checkpoint.get("checkpoint_version") or "")
         if not version:
             return
@@ -1223,6 +1234,7 @@ class Infrastructure:
     ) -> None:
         if not self._pg or not run_id or int(seq or 0) <= 0:
             return
+        event = sanitize_persisted_value(event)
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
@@ -1274,6 +1286,9 @@ class Infrastructure:
     ) -> bool:
         if not self._pg or not run_id or not isinstance(snapshot, dict) or not isinstance(checkpoint, dict):
             return False
+        snapshot = sanitize_persisted_value(snapshot)
+        checkpoint = sanitize_persisted_value(checkpoint)
+        terminal_event = sanitize_persisted_value(terminal_event)
         checkpoint_version = str(checkpoint.get("checkpoint_version") or "")
         if not checkpoint_version:
             return False
@@ -2013,6 +2028,7 @@ class Infrastructure:
     ):
         if not self._pg:
             return
+        content = sanitize_persisted_text(content)
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
@@ -2145,6 +2161,8 @@ class Infrastructure:
     ) -> None:
         if not self._pg or not summary:
             return
+        summary = sanitize_persisted_text(summary)
+        structured = sanitize_persisted_value(structured or {})
         try:
             with self._pg.cursor() as cur:
                 cur.execute(

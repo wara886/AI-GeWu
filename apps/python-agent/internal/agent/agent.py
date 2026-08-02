@@ -59,6 +59,7 @@ from internal.runtime import (
     tool_executor_version,
 )
 from internal.runtime.runtime import RuntimePhase, RuntimeState
+from internal.security.persistence import sanitize_persisted_value
 from internal.skills import SkillHubService
 from internal.tools.tools import (
     Tool,
@@ -5430,6 +5431,7 @@ class UnifiedAgent:
             "steps": [{"type": s.type, "content": s.content, "tool": s.tool, "params": s.params} for s in steps],
             "timestamp": time.time(),
         }
+        snapshot = sanitize_persisted_value(snapshot)
         repository = getattr(self, "snapshot_repository", None)
         if repository is not None and callable(getattr(repository, "save", None)):
             repository.save(task_id, json.dumps(snapshot, ensure_ascii=False))
@@ -5441,7 +5443,7 @@ class UnifiedAgent:
             return
         if not hasattr(self.inf, "save_snapshot"):
             return
-        snapshot = runtime.snapshot()
+        snapshot = sanitize_persisted_value(runtime.snapshot())
         snapshot["type"] = "runtime"
         snapshot["user_id"] = self.user_id
         hybrid_request = None
@@ -5464,12 +5466,25 @@ class UnifiedAgent:
                 snapshot["steps"] = resp.task["steps"]
             snapshot["response"] = self._runtime_response_payload(resp)
         repository = getattr(self, "snapshot_repository", None)
+        snapshot_result = None
         if repository is not None and callable(getattr(repository, "save", None)):
-            repository.save(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
+            snapshot_result = repository.save(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
         else:
-            self.inf.save_snapshot(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
+            snapshot_result = self.inf.save_snapshot(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
+        if snapshot_result is False:
+            persistence = {
+                "snapshot": "failed",
+                "recoverable": False,
+                "message": "任务结果已返回，但恢复快照保存失败。",
+            }
+            snapshot["persistence"] = persistence
+            if resp is not None:
+                if not isinstance(resp.task, dict):
+                    resp.task = runtime.snapshot()
+                resp.task["persistence"] = persistence
+            logger.error("任务快照保存失败，任务不可完整恢复: task_id=%s", runtime.task_id)
         try:
-            self.run_repository.shadow_write(snapshot, self.user_id)
+            self.run_repository.shadow_write(sanitize_persisted_value(snapshot), self.user_id)
         except Exception as exc:
             logger.warning("运行记录影子写入被忽略: %s", exc)
         if hybrid_request:

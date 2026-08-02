@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from internal.security.persistence import sanitize_persisted_text
+
 
 SUMMARY_FIELDS = (
     "active_goals",
@@ -433,35 +435,4 @@ def _strip_sensitive(text: str) -> str:
 
 def redact_persisted_content(text: str) -> str:
     """Remove common credentials before summaries or chat history reach storage."""
-    cleaned = str(text or "")
-    cleaned = re.sub(
-        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-        "[已隐藏私钥]",
-        cleaned,
-        flags=re.I,
-    )
-    cleaned = re.sub(
-        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
-        "[已隐藏JWT]",
-        cleaned,
-    )
-    cleaned = re.sub(r"\bAKIA[0-9A-Z]{16}\b", "AKIA[已隐藏]", cleaned)
-    cleaned = re.sub(
-        r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b",
-        "[已隐藏GitHub令牌]",
-        cleaned,
-        flags=re.I,
-    )
-    cleaned = re.sub(
-        r"(?i)(api[_-]?key|token|secret|password|passwd|密码)\s*[:=]\s*['\"]?[^'\"\s,;]+",
-        lambda match: f"{match.group(1)}=[已隐藏]",
-        cleaned,
-    )
-    cleaned = re.sub(r"(?i)bearer\s+[a-z0-9._\-]+", "bearer [已隐藏]", cleaned)
-    cleaned = re.sub(r"sk-[A-Za-z0-9_\-]{12,}", "sk-[已隐藏]", cleaned)
-    cleaned = re.sub(
-        r"(?i)\b(https?://)([^/\s:@]+):([^/\s@]+)@",
-        r"\1[已隐藏凭据]@",
-        cleaned,
-    )
-    return cleaned
+    return sanitize_persisted_text(text)

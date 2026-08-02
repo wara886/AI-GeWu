@@ -8,6 +8,8 @@ import threading
 import uuid
 from typing import Any, Callable, Dict, Optional, Protocol
 
+from internal.security.persistence import sanitize_persisted_value
+
 
 class RunRepository(Protocol):
     def begin(
@@ -87,7 +89,11 @@ class InfrastructureRunRepository:
             return
         run_id = str(snapshot.get("task_id") or "")
         self.stop_heartbeat(run_id)
-        writer(snapshot, owner_id or "default_user", self.worker_id)
+        return writer(
+            sanitize_persisted_value(snapshot),
+            owner_id or "default_user",
+            self.worker_id,
+        )
 
     def begin(
         self,
@@ -100,7 +106,7 @@ class InfrastructureRunRepository:
         writer = getattr(self.infrastructure, "begin_shadow_run", None)
         if callable(writer):
             acquired = bool(writer(
-                snapshot,
+                sanitize_persisted_value(snapshot),
                 owner_id or "default_user",
                 self.worker_id,
                 self.lease_seconds,
@@ -117,7 +123,13 @@ class InfrastructureRunRepository:
             return
         writer = getattr(self.infrastructure, "append_run_event", None)
         if callable(writer):
-            writer(run_id, seq, event, self.worker_id, self.lease_seconds)
+            writer(
+                run_id,
+                seq,
+                sanitize_persisted_value(event),
+                self.worker_id,
+                self.lease_seconds,
+            )
 
     def write_checkpoint(self, run_id: str, owner_id: str, checkpoint: Dict[str, Any]) -> None:
         if not self.enabled:
@@ -127,7 +139,7 @@ class InfrastructureRunRepository:
             writer(
                 run_id,
                 owner_id or "default_user",
-                checkpoint,
+                sanitize_persisted_value(checkpoint),
                 self.worker_id,
                 self.lease_seconds,
             )
@@ -159,11 +171,11 @@ class InfrastructureRunRepository:
         finalized = bool(writer(
             run_id,
             owner_id or "default_user",
-            snapshot,
-            checkpoint,
+            sanitize_persisted_value(snapshot),
+            sanitize_persisted_value(checkpoint),
             self.worker_id,
             int(terminal_seq),
-            terminal_event,
+            sanitize_persisted_value(terminal_event),
         ))
         if finalized:
             self.stop_heartbeat(run_id)
