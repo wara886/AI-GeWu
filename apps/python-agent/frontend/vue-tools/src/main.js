@@ -11,6 +11,7 @@ import SidebarSnapshots from './components/SidebarSnapshots.vue'
 import SkillHub from './components/SkillHub.vue'
 import SourcePanelElement from './components/SourcePanel.ce.vue'
 import ThinkPanelElement from './components/ThinkPanel.ce.vue'
+import ToolIconElement from './components/ToolIcon.ce.vue'
 import { bridge } from './api'
 import { useAuthStore } from './stores/auth'
 import { useChatStore } from './stores/chat'
@@ -36,6 +37,9 @@ if (!customElements.get('agi-source-panel')) {
 }
 if (!customElements.get('agi-message-bubble')) {
   customElements.define('agi-message-bubble', defineCustomElement(MessageBubbleElement, { shadowRoot: false }))
+}
+if (!customElements.get('agi-tool-icon')) {
+  customElements.define('agi-tool-icon', defineCustomElement(ToolIconElement, { shadowRoot: false }))
 }
 
 const mountPoint = document.getElementById('artifact-workspace-root')

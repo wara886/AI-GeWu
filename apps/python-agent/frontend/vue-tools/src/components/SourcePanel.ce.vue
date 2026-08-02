@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { BookOpen, ChevronRight, ExternalLink } from '@lucide/vue'
+import { boundedSourcePreview } from '../sourcePreview'
 
 const props = defineProps({ payload: { type: String, default: '' } })
 const open = ref(false)
@@ -37,12 +38,21 @@ const gate = computed(() => {
   return { label: '检索来源', badge: '知识检索', tone: 'rag' }
 })
 
+const degradation = computed(() => {
+  const diagnostics = data.value.diagnostics || {}
+  const active = Array.isArray(diagnostics.active_routes) ? diagnostics.active_routes : []
+  const failed = Array.isArray(diagnostics.failed_routes) ? diagnostics.failed_routes : []
+  const fallback = String(diagnostics.fallback || '')
+  if (!failed.length && !fallback) return ''
+  const parts = []
+  if (failed.length) parts.push(`不可用：${failed.join('、')}`)
+  if (active.length) parts.push(`本轮使用：${active.join(' + ')}`)
+  if (fallback) parts.push(`降级策略：${fallback}`)
+  return parts.join(' · ')
+})
+
 function preview(item) {
-  return String(item.content || item?.chunk?.content || '')
-    .replace(/^\s*(Title|Source|URL):.*$/gmi, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, 220)
+  return boundedSourcePreview(item.content || item?.chunk?.content || '')
 }
 
 function title(item) {
@@ -90,6 +100,7 @@ function safeUrl(value) {
     </button>
     <div v-show="open" class="vue-source-list">
       <p v-if="data.summary" class="vue-source-summary">{{ data.summary }}</p>
+      <p v-if="degradation" class="vue-source-summary">{{ degradation }}</p>
       <article v-for="(item, index) in sources" :key="index" class="vue-source-card">
         <div class="vue-source-title">{{ title(item) }}</div>
         <div class="vue-source-meta">
@@ -97,7 +108,7 @@ function safeUrl(value) {
           <span>{{ relevance(item) }}</span>
           <span v-if="item.domain">{{ item.domain }}</span>
         </div>
-        <p v-if="preview(item)" class="vue-source-preview">{{ preview(item) }}{{ preview(item).length >= 220 ? '…' : '' }}</p>
+        <p v-if="preview(item).text" class="vue-source-preview">{{ preview(item).text }}{{ preview(item).truncated ? '…' : '' }}</p>
         <a v-if="safeUrl(item.source_url)" :href="safeUrl(item.source_url)" target="_blank" rel="noopener noreferrer">查看来源 <ExternalLink :size="12" aria-hidden="true" /></a>
       </article>
     </div>

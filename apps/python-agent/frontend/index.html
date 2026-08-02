@@ -3366,7 +3366,6 @@ function statusPillHtml(label, ok) {
 }
 
 function renderPicker() {
-  const toolIcons = { get_time: '🕐', get_weather: '🌤️', search_web: '🔍', rag_search: '📚', exec_command: '⌘' };
   document.getElementById('pickerItems').innerHTML = availableTools.map(t => {
     const usable = isToolUsable(t);
     const reason = usable ? '' : toolUnavailableReason(t);
@@ -3374,7 +3373,7 @@ function renderPicker() {
     return `
       <label class="picker-item${usable ? '' : ' is-disabled'}"${reason ? ` title="${escAttr(reason)}"` : ''}>
         <input type="checkbox" value="${escAttr(name)}" onchange="onToolCheck()" ${selectedTools.includes(name)?'checked':''} ${usable?'':'disabled'} aria-label="${escAttr(name)}${usable ? '' : `，不可用：${reason}`}">
-        <span class="picker-item-icon" aria-hidden="true">${toolIcons[name] || '🔧'}</span>
+        <span class="picker-item-icon" aria-hidden="true"><agi-tool-icon name="${escAttr(name)}"></agi-tool-icon></span>
         <div class="picker-item-info">
           <div class="p-name">${escHtml(name)}${t.is_mcp ? '<span class="picker-item-mcp">MCP</span>' : ''}${usable ? '' : '<span class="picker-item-state">不可用</span>'}</div>
           <div class="p-desc">${escHtml(toolDisplayDescription(t))}</div>
@@ -4471,7 +4470,8 @@ function processRowsFromData(data) {
   const usage = data?.usage || {};
   const usageComponents = usage.components && typeof usage.components === 'object' ? usage.components : {};
   if (Number(usage.input_tokens || 0) || Number(usage.output_tokens || 0) || Object.keys(usageComponents).length) {
-    const tokenText = `输入 ${Number(usage.input_tokens || 0)} · 输出 ${Number(usage.output_tokens || 0)} · 缓存 ${Number(usage.cached_tokens || 0)}`;
+    const providerText = [usage.provider, usage.model].filter(Boolean).join(' / ');
+    const tokenText = `输入 ${Number(usage.input_tokens || 0)} · 输出 ${Number(usage.output_tokens || 0)} · 缓存 ${Number(usage.cached_tokens || 0)}${providerText ? ` · Provider ${providerText}` : ''}`;
     const version = Number(usage.summary_version || 0);
     const compressionTotal = Number(usage.compression_count_total ?? usage.compression_count ?? version);
     const costLabel = usage.cost_configured === true
@@ -4496,7 +4496,8 @@ function processRowsFromData(data) {
   }
 
   if (sources.length && !fallbackToChat) {
-    rows.push(processStepRow('result', '形成回答', '已基于检索来源整理最终答案。'));
+    const duration = Number(data?.task?.total_duration_ms || data?.task?.runtime?.total_duration_ms || 0);
+    rows.push(processStepRow('result', '形成回答', `已基于检索来源整理最终答案。${duration ? ` · 总耗时 ${duration}ms` : ''}`));
   } else if (fallbackToChat) {
     rows.push(processStepRow('retrieval', '知识库未命中', '已切换为通用模型回答。'));
     rows.push(processStepRow('result', '形成回答', '以下内容由通用模型生成，不是知识库证据。'));
@@ -4511,8 +4512,11 @@ function processRowsFromData(data) {
 
 function routeDetailText(diagnostics = {}) {
   const routes = Array.isArray(diagnostics?.active_routes) ? diagnostics.active_routes : [];
+  const failed = Array.isArray(diagnostics?.failed_routes) ? diagnostics.failed_routes : [];
   const parts = [];
   if (routes.length) parts.push(`召回：${routes.join(' + ')}`);
+  if (failed.length) parts.push(`不可用：${failed.join(' + ')}`);
+  if (diagnostics?.fallback) parts.push(`降级：${diagnostics.fallback}`);
   if (Number(diagnostics?.result_count || 0)) parts.push(`候选：${Number(diagnostics.result_count)}`);
   const scope = diagnostics?.document_scope || {};
   if (scope.restricted) {
@@ -4520,6 +4524,14 @@ function routeDetailText(diagnostics = {}) {
     parts.push(`范围：${selected.length} 篇指定资料`);
   }
   if (diagnostics?.fallback_to_chat) parts.push('知识库未命中，以下为通用模型生成');
+  const timings = diagnostics?.timings_ms && typeof diagnostics.timings_ms === 'object'
+    ? diagnostics.timings_ms
+    : {};
+  const timingEntries = Object.entries(timings)
+    .filter(([, value]) => Number(value) > 0)
+    .slice(0, 4)
+    .map(([name, value]) => `${name.replace(/_ms$/, '')} ${Number(value)}ms`);
+  if (timingEntries.length) parts.push(`耗时：${timingEntries.join(' / ')}`);
   return parts.join(' · ');
 }
 
