@@ -302,6 +302,12 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn("检索诊断", html)
         self.assertIn("const diagnosticsOpen = Boolean(card.querySelector('.paper-task-diagnostics')?.open)", html)
         self.assertIn("if (diagnostics) diagnostics.open = diagnosticsOpen", html)
+        self.assertIn("restoreActivePaperDigestTasks", html)
+        self.assertIn("paperDigestPollingTaskIds", html)
+        self.assertIn("/api/artifacts?limit=100", html)
+        self.assertIn("Date.now() - latestUpdatedAt <= 24 * 60 * 60 * 1000", html)
+        self.assertIn("await restoreActivePaperDigestTasks()", html)
+        self.assertIn("verifyAuthSession().then(() => restoreActivePaperDigestTasks())", html)
 
     def test_image_attachment_forwards_web_toggle_and_renders_structured_sources(self):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -1398,7 +1404,7 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertIn("function paperDigestTaskCardHtml", html)
         self.assertIn("function updatePaperDigestTaskCards", html)
         self.assertIn("if (tc.tool_name === 'run_skill')", html)
-        self.assertIn("pollPaperDigestTask(paperTask.task_id)", html)
+        self.assertIn("startPaperDigestTaskPolling(paperTask.task_id)", html)
         self.assertIn("后台任务已创建，进度和产物会在任务卡片中持续更新。", html)
         self.assertIn("适配层", html)
 
