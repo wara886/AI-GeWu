@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from config.config import APIConfig
+from internal.infra.migrations import PostgresSchemaMigrator, SchemaMigration
 from internal.security.persistence import (
     sanitize_persisted_json,
     sanitize_persisted_text,
@@ -830,26 +831,17 @@ class Infrastructure:
             "CREATE INDEX IF NOT EXISTS rag_chunks_section_path_idx ON rag_chunks USING GIN ((metadata->'section_title_path'))",
             "CREATE INDEX IF NOT EXISTS document_versions_document_idx ON document_versions (document_id, version DESC)",
         ]
-        with self._pg.cursor() as cur:
-            for ddl in ddls:
-                try:
-                    cur.execute(ddl)
-                except Exception as e:
-                    try:
-                        self._pg.rollback()
-                    except Exception:
-                        pass
-                    logger.warning("⚠️  PG 建表失败: %s", e)
-            for ddl in rag_chunk_alters:
-                try:
-                    cur.execute(ddl)
-                except Exception as e:
-                    try:
-                        self._pg.rollback()
-                    except Exception:
-                        pass
-                    logger.warning("⚠️  PG rag_chunks 扩展字段初始化失败: %s", e)
-        logger.info("✅ PostgreSQL 表结构已初始化")
+        applied = PostgresSchemaMigrator(self._pg).apply((
+            SchemaMigration(
+                version=1,
+                name="bootstrap_existing_schema",
+                statements=tuple(ddls + rag_chunk_alters),
+            ),
+        ))
+        logger.info(
+            "✅ PostgreSQL Schema 已校验%s",
+            f"，已应用 Migration {list(applied)}" if applied else "",
+        )
 
     def _detect_pg_column_types(self):
         if not self._pg:

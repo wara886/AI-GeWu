@@ -1,0 +1,103 @@
+import pytest
+
+from internal.infra.migrations import (
+    PostgresSchemaMigrator,
+    SchemaMigration,
+    SchemaMigrationError,
+)
+
+
+class Cursor:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def execute(self, statement, params=None):
+        normalized = " ".join(str(statement).split())
+        self.connection.executed.append((normalized, params))
+        if self.connection.fail_on and self.connection.fail_on in normalized:
+            raise RuntimeError("database detail that must stay internal")
+        if normalized.startswith("INSERT INTO schema_migrations"):
+            self.connection.applied.add(int(params[0]))
+
+    def fetchall(self):
+        return [(version,) for version in sorted(self.connection.applied)]
+
+
+class Connection:
+    def __init__(self, applied=(), fail_on=""):
+        self.applied = set(applied)
+        self.fail_on = fail_on
+        self.executed = []
+        self.rollbacks = 0
+        self.commits = 0
+        self.autocommit = True
+
+    def cursor(self):
+        return Cursor(self)
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    def commit(self):
+        self.commits += 1
+
+
+def migration(version=1, *statements):
+    return SchemaMigration(
+        version=version,
+        name=f"migration_{version}",
+        statements=tuple(statements or (f"CREATE TABLE t{version} (id INT)",)),
+    )
+
+
+def test_migrator_applies_pending_versions_in_order_and_records_them():
+    connection = Connection()
+
+    applied = PostgresSchemaMigrator(connection).apply((migration(2), migration(1)))
+
+    assert applied == (1, 2)
+    assert connection.applied == {1, 2}
+    assert connection.commits == 2
+    assert connection.autocommit is True
+    inserts = [params for statement, params in connection.executed if statement.startswith("INSERT")]
+    assert inserts == [(1, "migration_1"), (2, "migration_2")]
+
+
+def test_migrator_skips_already_applied_version():
+    connection = Connection(applied=(1,))
+
+    applied = PostgresSchemaMigrator(connection).apply((migration(1, "ALTER TABLE hidden ADD x INT"),))
+
+    assert applied == ()
+    assert not any("ALTER TABLE hidden" in statement for statement, _params in connection.executed)
+
+
+def test_migrator_rolls_back_and_exposes_only_migration_identity_on_failure():
+    connection = Connection(fail_on="BROKEN")
+
+    with pytest.raises(SchemaMigrationError) as captured:
+        PostgresSchemaMigrator(connection).apply((migration(3, "BROKEN SECRET SQL"),))
+
+    assert str(captured.value) == "schema migration v3 (migration_3) failed"
+    assert "SECRET" not in str(captured.value)
+    assert connection.rollbacks == 1
+    assert 3 not in connection.applied
+
+
+def test_migrator_rejects_duplicate_or_empty_migrations_before_execution():
+    connection = Connection()
+
+    with pytest.raises(ValueError, match="unique"):
+        PostgresSchemaMigrator(connection).apply((migration(1), migration(1)))
+    with pytest.raises(ValueError, match="statements"):
+        PostgresSchemaMigrator(connection).apply((
+            SchemaMigration(version=2, name="empty", statements=()),
+        ))
+
+    assert connection.executed == []
