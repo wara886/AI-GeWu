@@ -40,14 +40,21 @@ class MultimodalArtifact:
     path: Path
     title: str
     media_kind: str
+    workspace_file_id: str = ""
 
     def to_dict(self) -> Dict[str, str]:
-        return {
+        legacy_download_path = f"/api/multimodal/artifacts/{self.artifact_id}"
+        payload = {
             "artifact_id": self.artifact_id,
             "title": self.title,
             "media_kind": self.media_kind,
-            "download_path": f"/api/multimodal/artifacts/{self.artifact_id}",
+            "download_path": legacy_download_path,
         }
+        if self.workspace_file_id:
+            payload["workspace_file_id"] = self.workspace_file_id
+            payload["download_path"] = f"/api/workspace/files/{self.workspace_file_id}/download"
+            payload["legacy_download_path"] = legacy_download_path
+        return payload
 
 
 class MultimodalService:
@@ -60,11 +67,13 @@ class MultimodalService:
         output_root: Path,
         max_bytes: int = 20 * 1024 * 1024,
         web_enhancer: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+        workspace_repository: Optional[Any] = None,
     ):
         self.llm = llm
         self.output_root = Path(output_root).expanduser().resolve()
         self.max_bytes = max(1, int(max_bytes))
         self.web_enhancer = web_enhancer
+        self.workspace_repository = workspace_repository
         self.document_parser = StructuredAttachmentParser()
         self._processors: Dict[str, Callable[..., Dict[str, Any]]] = {
             "image": self._process_image,
@@ -324,6 +333,16 @@ class MultimodalService:
         normalized = str(artifact_id or "")
         if not re.fullmatch(r"[a-f0-9]{32}", normalized):
             return None
+        repository = self.workspace_repository
+        if repository is not None and bool(getattr(repository, "enabled", False)):
+            for row in repository.list(owner_id=str(user_id or "default_user"), limit=200):
+                metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+                if str(metadata.get("multimodal_artifact_id") or "") != normalized:
+                    continue
+                return repository.path_for(
+                    str(row.get("file_id") or ""),
+                    owner_id=str(user_id or "default_user"),
+                )
         path = self._owner_root(user_id) / f"{normalized}.md"
         return path if path.is_file() else None
 
@@ -681,6 +700,38 @@ class MultimodalService:
 
     def _write_artifact(self, user_id: str, title: str, kind: str, markdown: str) -> MultimodalArtifact:
         artifact_id = uuid.uuid4().hex
+        filename = f"{title}_{artifact_id[:8]}.md"
+        repository = self.workspace_repository
+        if repository is not None and bool(getattr(repository, "enabled", False)):
+            row = repository.stage(
+                markdown.encode("utf-8"),
+                owner_id=str(user_id or "default_user"),
+                filename=filename,
+                content_type="text/markdown; charset=utf-8",
+                kind="artifact",
+            )
+            file_id = str(row.get("file_id") or "")
+            saved = repository.mark(
+                file_id,
+                owner_id=str(user_id or "default_user"),
+                status="available",
+                metadata={
+                    "source": "multimodal",
+                    "media_kind": str(kind or ""),
+                    "multimodal_artifact_id": artifact_id,
+                },
+            )
+            path = repository.path_for(file_id, owner_id=str(user_id or "default_user"))
+            if not saved or path is None:
+                raise RuntimeError("多模态产物登记到文件工作区失败")
+            return MultimodalArtifact(
+                artifact_id,
+                self._owner_hash(user_id),
+                path,
+                filename,
+                kind,
+                workspace_file_id=file_id,
+            )
         owner_hash = self._owner_hash(user_id)
         root = self._owner_root(user_id)
         root.mkdir(parents=True, exist_ok=True)
@@ -688,7 +739,7 @@ class MultimodalService:
         temp = root / f".{artifact_id}.tmp"
         temp.write_text(markdown, encoding="utf-8")
         os.replace(temp, path)
-        return MultimodalArtifact(artifact_id, owner_hash, path, f"{title}_{artifact_id[:8]}.md", kind)
+        return MultimodalArtifact(artifact_id, owner_hash, path, filename, kind)
 
     def _owner_root(self, user_id: str) -> Path:
         return self.output_root / f"user-{self._owner_hash(user_id)}"

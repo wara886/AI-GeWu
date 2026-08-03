@@ -26,8 +26,11 @@ from pydantic import BaseModel, Field
 from config.config import APIConfig
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
+from internal.domain import normalize_attachment_contexts
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
+from internal.memory.conversation import redact_persisted_content
+from internal.observability import observe_http_request
 from internal.quality import FeedbackValidationError, QualityFeedbackService
 from internal.middleware import ContextDelegationMiddleware
 from internal.repositories import (
@@ -41,7 +44,10 @@ from internal.services import (
     ChatCommand,
     ChatService,
     DOCUMENT_INGEST_KIND,
+    DocumentDeletionService,
     DocumentIngestService,
+    PAPER_REPRODUCTION_KIND,
+    PaperReproductionService,
     ReadOnlyRecoveryService,
     RecoveryCheckpointNotFound,
     RecoveryLeaseActive,
@@ -209,6 +215,9 @@ class ChatRequest(BaseModel):
     intent_override: str = ""
     intent_override_note: str = ""
     multimodal_context: List[Dict[str, str]] = Field(default_factory=list)
+    memory_mode: str = Field(default="persistent", pattern="^(persistent|temporary)$")
+    selected_document_ids: List[str] = Field(default_factory=list, max_length=100)
+    parent_task_id: str = Field(default="", max_length=128, exclude=True)
 
 
 class ResumeRequest(BaseModel):
@@ -263,6 +272,14 @@ class ResearchTaskRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=12000)
 
 
+class PaperReproductionTaskRequest(BaseModel):
+    source_file_id: str = Field(..., min_length=1, max_length=160)
+    commands: List[str] = Field(default_factory=list, max_length=3)
+    expected_metrics: Dict[str, float] = Field(default_factory=dict)
+    confirm_execution: bool = False
+    tolerance: float = Field(default=0.05, ge=0.0, le=1.0)
+
+
 class SandboxTaskRequest(BaseModel):
     command: str = Field(..., min_length=1, max_length=500)
     confirm: bool = False
@@ -315,6 +332,27 @@ class PaperDailyRunRequest(BaseModel):
     per_track: int = Field(default=2, ge=1, le=2)
     mailto: str = ""
     force_new: bool = False
+
+
+def resolve_selected_paper_upload(
+    rows: List[Dict[str, Any]],
+    selected_document_ids: List[str],
+) -> List[Dict[str, Any]]:
+    selected = {
+        str(item or "").strip()
+        for item in (selected_document_ids or [])
+        if str(item or "").strip()
+    }
+    if not selected:
+        return []
+    return [
+        row for row in (rows or [])
+        if str(row.get("kind") or "") == "upload"
+        and (
+            str(row.get("document_id") or "") in selected
+            or str(row.get("file_id") or "") in selected
+        )
+    ]
 
 
 class PaperDailyScheduleRequest(BaseModel):
@@ -627,17 +665,18 @@ def _build_artifact_items(
                 "action": "download",
                 "download_path": f"/api/skills/paper-daily-digest/tasks/{task_id}/artifacts/report",
             })
-            for index, pdf_path in enumerate(artifacts.get("pdfs") or []):
-                items.append({
-                    **common,
-                    "id": f"paper:{task_id}:pdf:{index}",
-                    "kind": "paper_pdf",
-                    "title": Path(str(pdf_path or "")).name or f"论文 {index + 1}.pdf",
-                    "subtitle": "开放获取论文 PDF",
-                    "action": "download",
-                    "download_path": f"/api/skills/paper-daily-digest/tasks/{task_id}/artifacts/pdf-{index}",
-                })
-        else:
+        pdf_paths = list(artifacts.get("pdfs") or [])
+        for index, pdf_path in enumerate(pdf_paths):
+            items.append({
+                **common,
+                "id": f"paper:{task_id}:pdf:{index}",
+                "kind": "paper_pdf",
+                "title": Path(str(pdf_path or "")).name or f"论文 {index + 1}.pdf",
+                "subtitle": "开放获取论文 PDF" if report_path else "失败任务保留的开放获取论文 PDF",
+                "action": "download",
+                "download_path": f"/api/skills/paper-daily-digest/tasks/{task_id}/artifacts/pdf-{index}",
+            })
+        if not report_path and not pdf_paths:
             items.append({
                 **common,
                 "id": f"paper:{task_id}:task",
@@ -876,6 +915,31 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             agent, inf, workspace_repository, research_run_queue,
         )
         research_run_queue.start(research_report_service.run_queued)
+    reproduction_run_queue = None
+    paper_reproduction_service = None
+    if bool(getattr(cfg, "paper_reproduction_worker_enabled", False)):
+        if not workspace_repository.enabled:
+            raise RuntimeError("论文复现后台化要求先启用 AGI_FILE_WORKSPACE_ENABLED")
+        reproduction_run_queue = PostgresRunQueue(
+            inf,
+            kind=PAPER_REPRODUCTION_KIND,
+            worker_count=max(1, int(getattr(cfg, "paper_reproduction_workers", 1) or 1)),
+            lease_seconds=max(
+                10,
+                int(getattr(cfg, "paper_reproduction_lease_seconds", 120) or 120),
+            ),
+            heartbeat_interval_seconds=max(
+                0.25,
+                float(
+                    getattr(cfg, "paper_reproduction_heartbeat_interval_seconds", 1)
+                    or 1
+                ),
+            ),
+        )
+        paper_reproduction_service = PaperReproductionService(
+            cfg, inf, workspace_repository, reproduction_run_queue,
+        )
+        reproduction_run_queue.start(paper_reproduction_service.run_queued)
     sandbox_run_queue = None
     sandbox_task_service = None
     if bool(getattr(cfg, "sandbox_task_worker_enabled", False)):
@@ -920,6 +984,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             document_run_queue.shutdown()
         if research_run_queue is not None:
             research_run_queue.shutdown()
+        if reproduction_run_queue is not None:
+            reproduction_run_queue.shutdown()
         if sandbox_run_queue is not None:
             sandbox_run_queue.shutdown()
     multimodal_service = MultimodalService(
@@ -927,6 +993,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         output_root=Path(os.environ.get("AGI_MULTIMODAL_OUTPUT_ROOT") or Path(__file__).resolve().parents[2] / "data" / "multimodal"),
         max_bytes=max(1, int(getattr(cfg, "upload_max_mb", 20))) * 1024 * 1024,
         web_enhancer=agent.enhance_image_with_web,
+        workspace_repository=workspace_repository,
     )
     agent.multimodal_service = multimodal_service
 
@@ -938,7 +1005,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Task-ID"],
+        expose_headers=["X-Request-ID", "X-Task-ID", "Server-Timing"],
     )
 
     rate_lock = threading.RLock()
@@ -983,6 +1050,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                     return JSONResponse(status_code=429, content={"detail": {"code": "rate_limit", "error": "请求过于频繁，请稍后重试"}})
                 bucket.append(now)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def request_observability(request: Request, call_next):
+        return await observe_http_request(request, call_next, logger)
 
     @app.get("/health")
     async def health():
@@ -1138,7 +1209,48 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     )
     recovery_service = ReadOnlyRecoveryService(agent, agent.run_repository)
 
+    def _persist_attachment_contexts(
+        result: Dict[str, Any],
+        *,
+        user_id: str,
+        session_id: str,
+        prompt: str,
+        scope: str,
+    ) -> None:
+        if scope != "session" or str(user_id or "").startswith("anon_"):
+            return
+        if not hasattr(inf, "save_attachment_context"):
+            return
+        raw_items = result.get("items") if isinstance(result.get("items"), list) else [result]
+        contexts = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            artifact = item.get("artifact") if isinstance(item.get("artifact"), dict) else {}
+            contexts.append({
+                "attachment_id": item.get("attachment_id") or artifact.get("artifact_id") or "",
+                "artifact_id": artifact.get("artifact_id") or "",
+                "kind": item.get("kind") or "document",
+                "document_kind": item.get("document_kind") or "",
+                "filename": item.get("filename") or "附件",
+                "mime_type": item.get("mime_type") or "",
+                "prompt": redact_persisted_content(prompt),
+                "answer": redact_persisted_content(item.get("answer") or ""),
+                "parser": item.get("parser") or item.get("parser_version") or "",
+                "sha256": item.get("sha256") or "",
+                "scope": "session",
+            })
+        for context in normalize_attachment_contexts(contexts):
+            inf.save_attachment_context(user_id, session_id, context, limit=8)
+
     def _chat_command(req: ChatRequest, user_id: str, runtime_task_id: str = "") -> ChatCommand:
+        stored_contexts: List[Dict[str, Any]] = []
+        if hasattr(inf, "list_attachment_contexts") and not str(user_id or "").startswith("anon_"):
+            stored_contexts = inf.list_attachment_contexts(
+                user_id,
+                agent._normalize_session_id(req.session_id),
+                limit=8,
+            )
         return ChatCommand(
             message=req.message,
             use_rag=req.use_rag,
@@ -1149,22 +1261,68 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             session_id=req.session_id,
             intent_override=req.intent_override,
             intent_override_note=req.intent_override_note,
-            multimodal_context=req.multimodal_context,
+            multimodal_context=normalize_attachment_contexts([*stored_contexts, *req.multimodal_context]),
+            memory_mode=req.memory_mode,
+            selected_document_ids=req.selected_document_ids,
             runtime_task_id=runtime_task_id,
+            parent_task_id=req.parent_task_id,
         )
 
     async def _maybe_submit_background_chat(req: ChatRequest, user_id: str) -> Optional[Dict[str, Any]]:
         compact = re.sub(r"\s+", "", str(req.message or "").lower())
         research_markers = ("生成研究报告", "多agent研究报告", "多智能体研究报告", "深度研究报告", "后台研究")
+        reproduction_markers = ("复现论文", "论文复现", "复现实验", "科研复现")
         sandbox_markers = ("后台执行命令", "后台运行命令", "长耗时沙箱")
         if str(user_id or "").startswith("anon_") and any(
-            marker in compact for marker in (*research_markers, *sandbox_markers)
+            marker in compact for marker in (*research_markers, *reproduction_markers, *sandbox_markers)
         ):
             return {
                 "success": False,
                 "mode": "auth_required",
                 "answer": "该操作会创建可恢复的后台任务和产物，请先登录后再运行。匿名会话不会持久化任务或文件。",
                 "error_code": "authentication_required",
+            }
+        if any(marker in compact for marker in reproduction_markers):
+            if paper_reproduction_service is None:
+                return {
+                    "success": False,
+                    "mode": "paper_reproduction_unavailable",
+                    "answer": "论文复现评估当前未启用，请检查后台 Worker 与文件工作区配置。",
+                    "error_code": "paper_reproduction_unavailable",
+                }
+            source_rows = await asyncio.to_thread(
+                workspace_repository.list, owner_id=user_id, limit=200,
+            )
+            matches = resolve_selected_paper_upload(source_rows, req.selected_document_ids)
+            if len(matches) != 1:
+                return {
+                    "success": False,
+                    "mode": "paper_source_required",
+                    "answer": (
+                        "请只选择一篇已上传并完成入库的论文，再发送“复现论文”。"
+                        if not matches
+                        else "一次只能复现一篇论文，请取消多余的文档选择后重试。"
+                    ),
+                    "error_code": "paper_source_required",
+                }
+            task = await asyncio.to_thread(
+                paper_reproduction_service.submit,
+                str(matches[0].get("file_id") or ""),
+                user_id,
+            )
+            return {
+                "success": True,
+                "mode": "background",
+                "answer": (
+                    "论文复现就绪度评估已进入后台任务。当前只提取代码、数据、环境和指标证据，"
+                    "不会执行论文中的命令；需要执行时请通过任务 API 显式提供命令并确认。"
+                ),
+                "background_task": task,
+                "task": {
+                    "task_id": task["task_id"],
+                    "status": "queued",
+                    "mode": PAPER_REPRODUCTION_KIND,
+                },
             }
         if research_report_service is not None and any(marker in compact for marker in research_markers):
             task = await asyncio.to_thread(research_report_service.submit, req.message, user_id)
@@ -1587,12 +1745,23 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         run_kind = str(metadata.get("run_kind") or "")
         if not run_id:
             return False
-        kinds = [run_kind] if run_kind else [DOCUMENT_INGEST_KIND, RESEARCH_REPORT_KIND, SANDBOX_TASK_KIND]
+        kinds = [run_kind] if run_kind else [
+            DOCUMENT_INGEST_KIND,
+            RESEARCH_REPORT_KIND,
+            PAPER_REPRODUCTION_KIND,
+            SANDBOX_TASK_KIND,
+        ]
         for kind in kinds:
             run = inf.get_background_run(run_id, str(row.get("user_id") or "default_user"), kind)
             if run and str(run.get("status") or "") in {"queued", "running", "cancel_requested"}:
                 return True
         return False
+
+    document_deletion_service = DocumentDeletionService(
+        inf,
+        workspace_repository,
+        active_run_check=_workspace_file_has_active_run,
+    )
 
     @app.delete("/api/workspace/files/{file_id}")
     async def workspace_file_delete(
@@ -1602,20 +1771,16 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if not workspace_repository.enabled:
             raise HTTPException(status_code=404, detail="文件工作区未启用")
         owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
-        row = await asyncio.to_thread(workspace_repository.get, file_id, owner_id=owner)
-        if not row:
-            raise HTTPException(status_code=404, detail="工作区文件不存在")
-        if await asyncio.to_thread(_workspace_file_has_active_run, row):
-            raise HTTPException(status_code=409, detail="后台任务仍在使用该文件，请先取消或等待完成")
-        document_id = str(row.get("document_id") or "")
-        if str(row.get("kind") or "") == "upload" and document_id and hasattr(inf, "delete_uploaded_document_status"):
-            rag_delete = await asyncio.to_thread(inf.delete_uploaded_document_status, document_id, owner_id=owner)
-            if str(rag_delete.get("status") or "") != "completed":
-                raise HTTPException(status_code=409, detail=rag_delete.get("error") or "知识库索引删除尚未完成")
-        deleted = await asyncio.to_thread(workspace_repository.delete, file_id, owner_id=owner)
-        if not deleted:
-            raise HTTPException(status_code=500, detail="工作区文件删除失败，原文件已保留")
-        return {"success": True, "file_id": file_id, "status": "deleted"}
+        result = await asyncio.to_thread(
+            document_deletion_service.delete_workspace_file,
+            file_id,
+            owner_id=owner,
+        )
+        if result.get("success"):
+            return result
+        status = str(result.get("status") or "")
+        code = 404 if status == "not_found" else (409 if status == "in_use" else 500)
+        raise HTTPException(status_code=code, detail=result.get("error") or "工作区文件删除失败")
 
     @app.post("/api/workspace/files/{file_id}/retry", status_code=202)
     async def workspace_file_retry(
@@ -1661,6 +1826,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return {
             DOCUMENT_INGEST_KIND: document_ingest_service,
             RESEARCH_REPORT_KIND: research_report_service,
+            PAPER_REPRODUCTION_KIND: paper_reproduction_service,
             SANDBOX_TASK_KIND: sandbox_task_service,
         }.get(str(kind or ""))
 
@@ -1674,6 +1840,30 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         _check_token_quota(owner)
         return await asyncio.to_thread(research_report_service.submit, req.query, owner)
+
+    @app.post("/api/reproduction/tasks", status_code=202)
+    async def paper_reproduction_task_submit(
+        req: PaperReproductionTaskRequest,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        if paper_reproduction_service is None:
+            raise HTTPException(status_code=404, detail="论文复现后台任务未启用")
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
+        try:
+            return await asyncio.to_thread(
+                paper_reproduction_service.submit,
+                req.source_file_id,
+                owner,
+                commands=req.commands,
+                expected_metrics=req.expected_metrics,
+                confirm_execution=req.confirm_execution,
+                tolerance=req.tolerance,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_reproduction_request", "error": str(exc)},
+            ) from exc
 
     @app.post("/api/sandbox/tasks", status_code=202)
     async def sandbox_task_submit(
@@ -1773,6 +1963,16 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             result = await asyncio.to_thread(document_ingest_service.submit, str(payload.get("file_id") or ""), owner)
         elif kind == RESEARCH_REPORT_KIND and research_report_service is not None:
             result = await asyncio.to_thread(research_report_service.submit, str(payload.get("query") or ""), owner)
+        elif kind == PAPER_REPRODUCTION_KIND and paper_reproduction_service is not None:
+            result = await asyncio.to_thread(
+                paper_reproduction_service.submit,
+                str(payload.get("source_file_id") or ""),
+                owner,
+                commands=list(payload.get("commands") or []),
+                expected_metrics=dict(payload.get("expected_metrics") or {}),
+                confirm_execution=bool(payload.get("confirm_execution")),
+                tolerance=float(payload.get("tolerance") or 0.05),
+            )
         elif kind == SANDBOX_TASK_KIND and sandbox_task_service is not None:
             result = await asyncio.to_thread(
                 sandbox_task_service.submit,
@@ -1852,7 +2052,15 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             )
             normalized_scope = "current_turn" if str(scope).strip().lower() == "current_turn" else "session"
             result["scope"] = normalized_scope
-            result["session_id"] = agent._normalize_session_id(session_id)
+            normalized_session_id = agent._normalize_session_id(session_id)
+            result["session_id"] = normalized_session_id
+            _persist_attachment_contexts(
+                result,
+                user_id=user_id,
+                session_id=normalized_session_id,
+                prompt=prompt,
+                scope=normalized_scope,
+            )
             if hasattr(inf, "record_usage_event"):
                 inf.record_usage_event(
                     user_id,
@@ -1917,7 +2125,15 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             )
             normalized_scope = "current_turn" if str(scope).strip().lower() == "current_turn" else "session"
             result["scope"] = normalized_scope
-            result["session_id"] = agent._normalize_session_id(session_id)
+            normalized_session_id = agent._normalize_session_id(session_id)
+            result["session_id"] = normalized_session_id
+            _persist_attachment_contexts(
+                result,
+                user_id=user_id,
+                session_id=normalized_session_id,
+                prompt=prompt,
+                scope=normalized_scope,
+            )
             if hasattr(inf, "record_usage_event"):
                 inf.record_usage_event(
                     user_id,
@@ -1939,6 +2155,63 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             logger.error("多附件处理失败: %s", exc)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    @app.get("/api/attachment-contexts")
+    async def attachment_contexts(
+        session_id: str = "default",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
+        normalized_session_id = agent._normalize_session_id(session_id)
+        items = []
+        if hasattr(inf, "list_attachment_contexts"):
+            items = await asyncio.to_thread(
+                inf.list_attachment_contexts,
+                owner,
+                normalized_session_id,
+                limit=8,
+            )
+        return {
+            "success": True,
+            "session_id": normalized_session_id,
+            "items": normalize_attachment_contexts(items),
+        }
+
+    @app.delete("/api/attachment-contexts")
+    async def clear_attachment_contexts(
+        session_id: str = "default",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
+        normalized_session_id = agent._normalize_session_id(session_id)
+        deleted = 0
+        if hasattr(inf, "delete_attachment_context"):
+            deleted = await asyncio.to_thread(
+                inf.delete_attachment_context,
+                owner,
+                normalized_session_id,
+            )
+        return {"success": True, "deleted": deleted, "session_id": normalized_session_id}
+
+    @app.delete("/api/attachment-contexts/{attachment_id}")
+    async def delete_attachment_context(
+        attachment_id: str,
+        session_id: str = "default",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
+        normalized_session_id = agent._normalize_session_id(session_id)
+        deleted = 0
+        if hasattr(inf, "delete_attachment_context"):
+            deleted = await asyncio.to_thread(
+                inf.delete_attachment_context,
+                owner,
+                normalized_session_id,
+                attachment_id,
+            )
+        if not deleted:
+            raise HTTPException(status_code=404, detail="附件上下文不存在")
+        return {"success": True, "deleted": deleted, "attachment_id": attachment_id}
+
     @app.get("/api/multimodal/artifacts/{artifact_id}")
     async def multimodal_artifact(
         artifact_id: str,
@@ -1954,11 +2227,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def delete_document(doc_id: str, authorization: Optional[str] = Header(default=None)):
         owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         try:
-            if hasattr(inf, "delete_uploaded_document_status"):
-                result = await asyncio.to_thread(inf.delete_uploaded_document_status, doc_id, owner_id=owner)
-                return {**result, "success": result.get("status") == "completed", "accepted": True}
-            deleted = await asyncio.to_thread(inf.delete_uploaded_document, doc_id)
-            return {"deleted_chunks": deleted, "success": True, "status": "completed"}
+            result = await asyncio.to_thread(
+                document_deletion_service.delete_document,
+                doc_id,
+                owner_id=owner,
+            )
+            return {**result, "accepted": True}
         except Exception as e:
             logger.error("文档删除接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
@@ -1967,11 +2241,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def delete_document_post(req: DocumentDeleteRequest, authorization: Optional[str] = Header(default=None)):
         owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         try:
-            if hasattr(inf, "delete_uploaded_document_status"):
-                result = await asyncio.to_thread(inf.delete_uploaded_document_status, req.doc_id, owner_id=owner)
-                return {**result, "success": result.get("status") == "completed", "accepted": True}
-            deleted = await asyncio.to_thread(inf.delete_uploaded_document, req.doc_id)
-            return {"deleted_chunks": deleted, "success": True, "status": "completed"}
+            result = await asyncio.to_thread(
+                document_deletion_service.delete_document,
+                req.doc_id,
+                owner_id=owner,
+            )
+            return {**result, "accepted": True}
         except Exception as e:
             logger.error("文档删除接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
@@ -2010,19 +2285,27 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         _user_id_from_auth(authorization, "default_user", require_auth=True)
         return await asyncio.to_thread(inf.retry_rag_consistency_jobs, limit=50)
 
+    def _owner_document_tool(owner: str, func, args: Dict[str, Any]):
+        try:
+            agent._activate_light_request_context(owner)
+            return func(args)
+        finally:
+            agent._release_request_runtime()
+
     @app.get("/api/documents")
-    async def documents_list(limit: int = 50):
+    async def documents_list(limit: int = 50, authorization: Optional[str] = Header(default=None)):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         bounded_limit = max(1, min(int(limit or 50), 200))
         docs = []
         if hasattr(inf, "list_documents"):
-            docs = await asyncio.to_thread(inf.list_documents, limit=bounded_limit)
+            docs = await asyncio.to_thread(inf.list_documents, limit=bounded_limit, owner_id=owner)
         if not docs and hasattr(inf, "list_uploaded_documents"):
-            docs = await asyncio.to_thread(inf.list_uploaded_documents, limit=bounded_limit)
+            docs = await asyncio.to_thread(inf.list_uploaded_documents, limit=bounded_limit, owner_id=owner)
         rag_docs = []
         if hasattr(inf, "list_rag_documents"):
             # Fetch enough rows to enrich versioned documents even when the
             # visible list has already reached its requested limit.
-            rag_docs = await asyncio.to_thread(inf.list_rag_documents, limit=200)
+            rag_docs = await asyncio.to_thread(inf.list_rag_documents, limit=200, owner_id=owner)
         indexed_by_source = {
             str(item.get("source_path") or ""): item
             for item in rag_docs
@@ -2062,7 +2345,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/documents")
     async def documents_create(req: DocumentCreateRequest, authorization: Optional[str] = Header(default=None)):
-        _user_id_from_auth(authorization, "default_user", require_auth=True)
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         if hasattr(inf, "write_document"):
             data = await asyncio.to_thread(
                 inf.write_document,
@@ -2070,14 +2353,14 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 title=req.title,
                 doc_type=req.doc_type,
                 source=req.source,
-                created_by=req.created_by,
+                created_by=owner,
                 content_md=req.content_md,
                 summary=req.summary,
                 metadata=req.metadata,
             )
             data["success"] = True
             if req.ingest_to_rag:
-                ingest_result = await asyncio.to_thread(agent._tool_ingest_document, {
+                ingest_result = await asyncio.to_thread(_owner_document_tool, owner, agent._tool_ingest_document, {
                     "document_id": data.get("document", {}).get("id", ""),
                     "version_id": data.get("version", {}).get("id", ""),
                     "title": req.title,
@@ -2085,7 +2368,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 data["ingest"] = json.loads(ingest_result)
             return data
 
-        result = await asyncio.to_thread(agent._tool_write_document, {
+        result = await asyncio.to_thread(_owner_document_tool, owner, agent._tool_write_document, {
             "title": req.title,
             "content_md": req.content_md,
             "source": req.source or "api_document",
@@ -2097,23 +2380,30 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             data["requested_document_id"] = req.document_id
         data.update({
             "doc_type": req.doc_type,
-            "created_by": req.created_by,
+            "created_by": owner,
             "summary": req.summary,
             "metadata": req.metadata,
         })
         return data
 
     @app.get("/api/documents/{document_id}")
-    async def document_get(document_id: str, max_chunks: int = 100):
+    async def document_get(
+        document_id: str,
+        max_chunks: int = 100,
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         if hasattr(inf, "get_document"):
             try:
-                data = await asyncio.to_thread(inf.get_document, document_id)
+                data = await asyncio.to_thread(inf.get_document, document_id, owner_id=owner)
                 return {**data, "success": True}
             except Exception:
                 # RAG-only documents predate the versioned document table. Let
                 # the unified reader fall back to their indexed chunks.
                 pass
         result = await asyncio.to_thread(
+            _owner_document_tool,
+            owner,
             agent._tool_read_document,
             {"document_id": document_id, "max_chunks": max(1, min(int(max_chunks or 100), 200))},
         )
@@ -2140,9 +2430,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         req: DocumentIngestRequest,
         authorization: Optional[str] = Header(default=None),
     ):
-        _user_id_from_auth(authorization, "default_user", require_auth=True)
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         if hasattr(inf, "get_document") or hasattr(inf, "get_document_version"):
-            result = await asyncio.to_thread(agent._tool_ingest_document, {
+            result = await asyncio.to_thread(_owner_document_tool, owner, agent._tool_ingest_document, {
                 "document_id": document_id,
                 "version_id": req.version_id,
             })
@@ -2151,11 +2441,14 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 raise HTTPException(status_code=400, detail=data.get("error") or "文档入库失败")
             return data
 
-        read_result = await asyncio.to_thread(agent._tool_read_document, {"document_id": document_id, "max_chunks": 200})
+        read_result = await asyncio.to_thread(
+            _owner_document_tool, owner, agent._tool_read_document,
+            {"document_id": document_id, "max_chunks": 200},
+        )
         read_data = json.loads(read_result)
         if not read_data.get("success"):
             raise HTTPException(status_code=404, detail=read_data.get("error") or "文档不存在")
-        ingest_result = await asyncio.to_thread(agent._tool_write_document, {
+        ingest_result = await asyncio.to_thread(_owner_document_tool, owner, agent._tool_write_document, {
             "title": read_data.get("title") or document_id,
             "content_md": read_data.get("content") or "",
             "source": f"document_ingest:{document_id}",
@@ -2171,10 +2464,10 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         req: DocumentMetadataUpdateRequest,
         authorization: Optional[str] = Header(default=None),
     ):
-        _user_id_from_auth(authorization, "default_user", require_auth=True)
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
         updates = req.model_dump(exclude_none=True)
         try:
-            result = await asyncio.to_thread(inf.update_rag_document_metadata, document_id, updates)
+            result = await asyncio.to_thread(inf.update_rag_document_metadata, document_id, updates, owner_id=owner)
             return {**result, "success": True}
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e))
@@ -2314,6 +2607,9 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "file_workspace_retention_days": int(getattr(cfg, "file_workspace_retention_days", 30) or 30),
             "document_ingest_worker_enabled": bool(getattr(cfg, "document_ingest_worker_enabled", False)),
             "research_report_worker_enabled": bool(getattr(cfg, "research_report_worker_enabled", False)),
+            "paper_reproduction_worker_enabled": bool(
+                getattr(cfg, "paper_reproduction_worker_enabled", False)
+            ),
             "sandbox_task_worker_enabled": bool(getattr(cfg, "sandbox_task_worker_enabled", False)),
             "rag_parallel_search_enabled": cfg.rag_parallel_search_enabled,
             "rag_upload_boost_enabled": cfg.rag_upload_boost_enabled,
@@ -2523,7 +2819,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
         documents: List[Dict[str, Any]] = []
         if hasattr(inf, "list_documents"):
-            documents.extend(await asyncio.to_thread(inf.list_documents, limit=bounded))
+            documents.extend(await asyncio.to_thread(inf.list_documents, limit=bounded, owner_id=owner))
         if hasattr(inf, "list_uploaded_documents"):
             uploaded_documents = await asyncio.to_thread(
                 inf.list_uploaded_documents,
@@ -2597,15 +2893,43 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         }
 
     @app.get("/api/memory")
-    async def memory(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
+    async def memory(
+        limit: int = 100,
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
         user_id = _user_id_from_auth(authorization, user_id, require_auth=True)
         with agent.request_lock(user_id):
             agent._ensure_user_context(user_id)
+            active_items = []
+            for item in getattr(agent.ltm, "items", []) or []:
+                if getattr(item, "superseded", False) or getattr(item, "quarantined", False):
+                    continue
+                active_items.append({
+                    "id": getattr(item, "id", 0),
+                    "content": getattr(item, "content", ""),
+                    "importance": float(getattr(item, "importance", 0.0) or 0.0),
+                    "category": str(getattr(item, "category", "general") or "general"),
+                    "tags": list(getattr(item, "tags", []) or []),
+                    "slot_hint": str(getattr(item, "slot_hint", "") or ""),
+                    "created_at": (
+                        getattr(item, "created_at", None).isoformat()
+                        if hasattr(getattr(item, "created_at", None), "isoformat")
+                        else getattr(item, "created_at", None)
+                    ),
+                    "last_accessed": (
+                        getattr(item, "last_accessed", None).isoformat()
+                        if hasattr(getattr(item, "last_accessed", None), "isoformat")
+                        else getattr(item, "last_accessed", None)
+                    ),
+                })
             return {
                 "user_id": agent.user_id,
                 "short_term_turns": agent.stm.count(),
-                "long_term_count": len(agent.ltm.items),
+                "long_term_count": len(active_items),
                 "preferences": agent._profile_preferences(),
+                "items": active_items[-max(1, min(int(limit or 100), 200)):][::-1],
+                "success": True,
             }
 
     @app.get("/api/memory/superseded")

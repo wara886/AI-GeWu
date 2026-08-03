@@ -6,7 +6,7 @@ import { useDocumentStore } from '../stores/documents'
 import { DOCUMENT_ACCEPT, DOCUMENT_ATTACHMENT_SUFFIXES } from '../attachments'
 
 const store = useDocumentStore()
-const personalOpen = ref(true)
+const personalOpen = ref(typeof window === 'undefined' || !window.matchMedia('(max-width: 760px)').matches)
 const libraryOpen = ref(false)
 const dragging = ref(false)
 const input = ref(null)
@@ -71,6 +71,10 @@ function openDocument(item) {
   bridge().openDocument?.(documentId(item))
 }
 
+function toggleSelection(item) {
+  store.toggleSelection(documentId(item))
+}
+
 function syncAuthentication() {
   authenticated.value = hasAuthToken()
 }
@@ -104,7 +108,9 @@ onBeforeUnmount(() => window.removeEventListener('agi:user-changed', syncAuthent
         <div v-else-if="!store.uploaded.length" class="doc-empty">暂无上传文件；内置技术文档仍可检索</div>
         <template v-else>
           <div v-for="item in store.uploaded.slice(0, 6)" :key="documentId(item)" class="doc-item vue-doc-item">
-            <Check :size="14" class="vue-doc-check" aria-hidden="true" />
+            <button class="vue-doc-select" :class="{ selected: store.selectedIds.includes(documentId(item)) }" type="button" :title="store.selectedIds.includes(documentId(item)) ? '取消限定此文档' : '限定检索此文档'" :aria-pressed="store.selectedIds.includes(documentId(item))" @click="toggleSelection(item)">
+              <Check :size="13" aria-hidden="true" />
+            </button>
             <span class="doc-name" :title="item.title || item.name">{{ item.title || item.name || documentId(item) }}</span>
             <span class="doc-chunks">{{ Number(item.chunk_count ?? item.chunks ?? 0) }} 块</span>
             <button class="vue-doc-icon-button danger" type="button" :disabled="store.removingIds.includes(documentId(item))" :aria-label="`删除 ${item.title || item.name || '文档'}`" title="删除" @click="remove(item)">
@@ -126,7 +132,10 @@ onBeforeUnmount(() => window.removeEventListener('agi:user-changed', syncAuthent
         <div v-else-if="!store.library.length" class="doc-empty">暂无文档记录；内置技术文档仍在知识库中</div>
         <template v-else>
           <article v-for="item in store.library.slice(0, 6)" :key="documentId(item)" class="vue-library-row">
-            <FileText :size="16" class="vue-library-icon" aria-hidden="true" />
+            <button class="vue-doc-select" :class="{ selected: store.selectedIds.includes(documentId(item)) }" type="button" :title="store.selectedIds.includes(documentId(item)) ? '取消限定此文档' : '限定检索此文档'" :aria-pressed="store.selectedIds.includes(documentId(item))" @click="toggleSelection(item)">
+              <Check v-if="store.selectedIds.includes(documentId(item))" :size="13" aria-hidden="true" />
+              <FileText v-else :size="14" aria-hidden="true" />
+            </button>
             <div class="vue-library-body">
               <div class="vue-library-title" :title="item.title || documentId(item)">{{ item.title || documentId(item) }}</div>
               <div class="vue-library-meta">

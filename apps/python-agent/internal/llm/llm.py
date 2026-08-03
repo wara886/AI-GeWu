@@ -14,6 +14,7 @@ import requests
 from config.config import APIConfig
 from internal.llm.local_embedding import LocalBGEEmbedder
 from internal.llm.provider_router import ProviderRoutingError, VisionProviderRouter
+from internal.promptctx import TokenBudgetManager
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,12 @@ class Client:
         self._provider_block_reason = ""
         self._vision_router = VisionProviderRouter.from_config(cfg)
         self._vision_route_local = threading.local()
+        self._context_budget = TokenBudgetManager(
+            model=str(getattr(cfg, "llm_model", "") or ""),
+            context_window_tokens=int(getattr(cfg, "llm_context_window_tokens", 32768) or 32768),
+            reserved_output_tokens=int(getattr(cfg, "llm_reserved_output_tokens", 4096) or 4096),
+            enabled=bool(getattr(cfg, "context_budget_enabled", True)),
+        )
         self._usage_totals = {
             "input_tokens": 0,
             "output_tokens": 0,
@@ -51,6 +58,8 @@ class Client:
             "cost_configured": self._cost_configured(),
             "calls": 0,
             "components": {},
+            "context_budget_calls": 0,
+            "context_trimmed_tokens": 0,
         }
         self._mock_responses = {
             "你是谁": "我是一个全能 AI 助手，具备知识库、工具调用、推理、记忆和稳定执行能力。",
@@ -61,9 +70,10 @@ class Client:
 
     def chat(self, messages: List[Message], system_prompt: str = "") -> str:
         """OpenAI 兼容 /chat/completions 调用。"""
+        system_prompt, messages, budget = self._prepare_text_request(system_prompt, messages)
         if not self.cfg.is_real_llm():
             answer = self._mock(messages)
-            self._record_usage(self._estimate_input(messages, system_prompt), self._estimate_tokens(answer), estimated=True)
+            self._record_api_usage(None, messages, system_prompt, answer, context_budget=budget)
             return answer
         if self._provider_is_blocked():
             return MODEL_UNAVAILABLE_MESSAGE
@@ -73,10 +83,14 @@ class Client:
             # Aggregate SSE internally for ordinary chat while keeping the
             # strict JSON path non-streaming.
             if str(getattr(self.cfg, "llm_reasoning_effort", "") or "").strip():
-                streamed = "".join(self._call_chat_stream(system_prompt, messages))
+                streamed = "".join(self._call_chat_stream(
+                    system_prompt,
+                    messages,
+                    context_budget=budget,
+                ))
                 if streamed.strip():
                     return streamed
-            return self._call_chat(system_prompt, messages)
+            return self._call_chat(system_prompt, messages, context_budget=budget)
         except Exception as e:
             logger.error("LLM API 调用失败: %s", e)
             return MODEL_UNAVAILABLE_MESSAGE
@@ -90,9 +104,19 @@ class Client:
         temperature: Optional[float] = None,
     ) -> str:
         """Request a strict JSON object and surface transport failures to callers."""
+        input_budget = max(
+            512,
+            int(getattr(self.cfg, "llm_context_window_tokens", 32768) or 32768)
+            - max(256, int(max_completion_tokens or 4096)),
+        )
+        system_prompt, messages, budget = self._prepare_text_request(
+            system_prompt,
+            messages,
+            budget_tokens=input_budget,
+        )
         if not self.cfg.is_real_llm():
             answer = self._mock(messages)
-            self._record_usage(self._estimate_input(messages, system_prompt), self._estimate_tokens(answer), estimated=True)
+            self._record_api_usage(None, messages, system_prompt, answer, context_budget=budget)
             return answer
         return self._call_chat(
             system_prompt,
@@ -101,13 +125,15 @@ class Client:
             max_completion_tokens=max(512, int(max_completion_tokens or 4096)),
             disable_thinking=True,
             temperature=temperature,
+            context_budget=budget,
         )
 
     def stream_chat(self, messages: List[Message], system_prompt: str = "") -> Iterator[str]:
         """Yield OpenAI-compatible streaming chat deltas, with non-stream fallback."""
+        system_prompt, messages, budget = self._prepare_text_request(system_prompt, messages)
         if not self.cfg.is_real_llm():
             answer = self._mock(messages)
-            self._record_usage(self._estimate_input(messages, system_prompt), self._estimate_tokens(answer), estimated=True)
+            self._record_api_usage(None, messages, system_prompt, answer, context_budget=budget)
             yield from _chunk_text(answer)
             return
         if self._provider_is_blocked():
@@ -115,7 +141,11 @@ class Client:
             return
         try:
             yielded = False
-            for chunk in self._call_chat_stream(system_prompt, messages):
+            for chunk in self._call_chat_stream(
+                system_prompt,
+                messages,
+                context_budget=budget,
+            ):
                 yielded = True
                 yield chunk
             if yielded:
@@ -127,7 +157,7 @@ class Client:
                 return
 
         try:
-            answer = self._call_chat(system_prompt, messages)
+            answer = self._call_chat(system_prompt, messages, context_budget=budget)
         except Exception as e:
             logger.error("LLM 普通生成也失败: %s", e)
             answer = MODEL_UNAVAILABLE_MESSAGE
@@ -251,6 +281,7 @@ class Client:
         max_completion_tokens: Optional[int] = None,
         disable_thinking: bool = False,
         temperature: Optional[float] = None,
+        context_budget: Optional[Dict[str, Any]] = None,
     ) -> str:
         self._raise_if_provider_blocked()
         msgs: List[Dict[str, str]] = []
@@ -285,10 +316,22 @@ class Client:
         if not choices:
             raise RuntimeError(f"API 返回空结果, body: {resp.text}")
         answer = choices[0].get("message", {}).get("content", "")
-        self._record_api_usage(data.get("usage"), messages, system_prompt, answer)
+        self._record_api_usage(
+            data.get("usage"),
+            messages,
+            system_prompt,
+            answer,
+            context_budget=context_budget,
+        )
         return answer
 
-    def _call_chat_stream(self, system_prompt: str, messages: List[Message]) -> Iterator[str]:
+    def _call_chat_stream(
+        self,
+        system_prompt: str,
+        messages: List[Message],
+        *,
+        context_budget: Optional[Dict[str, Any]] = None,
+    ) -> Iterator[str]:
         self._raise_if_provider_blocked()
         msgs: List[Dict[str, str]] = []
         if system_prompt:
@@ -352,7 +395,28 @@ class Client:
                         text = str(content)
                         collected.append(text)
                         yield text
-        self._record_api_usage(final_usage, messages, system_prompt, "".join(collected))
+        self._record_api_usage(
+            final_usage,
+            messages,
+            system_prompt,
+            "".join(collected),
+            context_budget=context_budget,
+        )
+
+    def _prepare_text_request(
+        self,
+        system_prompt: str,
+        messages: List[Message],
+        *,
+        budget_tokens: int = 0,
+    ) -> tuple[str, List[Message], Dict[str, Any]]:
+        bounded_system, bounded_rows, diagnostics = self._context_budget.prepare_chat(
+            system_prompt,
+            messages,
+            budget_tokens=budget_tokens,
+        )
+        bounded_messages = [Message(role=role, content=content) for role, content in bounded_rows]
+        return bounded_system, bounded_messages, diagnostics
 
     def _apply_reasoning_effort(self, payload: Dict[str, Any]) -> None:
         """Attach an OpenAI-compatible reasoning level only when explicitly configured."""
@@ -401,6 +465,7 @@ class Client:
             "calls": 0,
             "estimated": False,
             "components": {},
+            "context_budgets": [],
         }
 
     def current_usage(self) -> Dict[str, Any]:
@@ -420,19 +485,47 @@ class Client:
         messages: List[Message],
         system_prompt: str,
         answer: str,
+        *,
+        context_budget: Optional[Dict[str, Any]] = None,
     ) -> None:
+        estimated_prompt = self._estimate_input(messages, system_prompt)
         if isinstance(usage, dict):
             prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
             completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
             details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
             cached = int(details.get("cached_tokens") or 0) if isinstance(details, dict) else 0
+            if prompt > 0:
+                self._context_budget.calibrate(estimated_prompt, prompt)
+            self._record_context_budget(context_budget, actual_prompt_tokens=prompt)
             self._record_usage(prompt, completion, cached_tokens=cached, estimated=False)
             return
+        self._record_context_budget(context_budget, actual_prompt_tokens=0)
         self._record_usage(
-            self._estimate_input(messages, system_prompt),
+            estimated_prompt,
             self._estimate_tokens(answer),
             estimated=True,
         )
+
+    def _record_context_budget(
+        self,
+        diagnostics: Optional[Dict[str, Any]],
+        *,
+        actual_prompt_tokens: int,
+    ) -> None:
+        if not isinstance(diagnostics, dict):
+            return
+        row = dict(diagnostics)
+        row["actual_prompt_tokens"] = max(0, int(actual_prompt_tokens or 0))
+        row["calibration_ratio_after"] = round(self._context_budget.calibration_ratio, 4)
+        current = getattr(self._usage_local, "current", None)
+        if not isinstance(current, dict):
+            self.begin_usage()
+            current = self._usage_local.current
+        current.setdefault("context_budgets", []).append(row)
+        trimmed = max(0, int(row.get("trimmed_tokens") or 0))
+        with self._usage_lock:
+            self._usage_totals["context_budget_calls"] += 1
+            self._usage_totals["context_trimmed_tokens"] += trimmed
 
     def _record_usage(self, input_tokens: int, output_tokens: int, *, cached_tokens: int = 0, estimated: bool) -> None:
         current = getattr(self._usage_local, "current", None)

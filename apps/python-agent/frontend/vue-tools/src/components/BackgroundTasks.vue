@@ -9,7 +9,8 @@ const active = computed(() => store.tasks.filter(task => ['queued', 'running', '
 const recent = computed(() => store.tasks.filter(task => !active.value.includes(task)).slice(0, 12))
 
 const label = kind => ({
-  document_ingest: '文档入库', research_report: '研究报告', sandbox_exec: '沙箱执行', paper_daily: '论文日报',
+  document_ingest: '文档入库', research_report: '研究报告', paper_reproduction: '论文复现评估',
+  sandbox_exec: '沙箱执行', paper_daily: '论文日报',
 }[kind] || kind || '后台任务')
 
 const icon = kind => kind === 'sandbox_exec' ? TerminalSquare : SearchCheck
@@ -42,7 +43,7 @@ onBeforeUnmount(() => store.stopPolling())
     </div>
     <div v-else-if="!store.tasks.length" class="artifact-state compact">
       <SearchCheck :size="22" aria-hidden="true" /><strong>暂无后台任务</strong>
-      <span>大文档、研究报告和长耗时沙箱任务会显示在这里。</span>
+      <span>大文档、研究报告、论文复现评估和长耗时沙箱任务会显示在这里。</span>
     </div>
     <div v-else class="background-task-list">
       <article v-for="task in [...active, ...recent]" :key="task.task_id" class="background-task-row">

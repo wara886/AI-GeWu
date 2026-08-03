@@ -2,8 +2,10 @@ import importlib.util
 import hashlib
 from io import BytesIO
 import json
+import threading
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -61,6 +63,179 @@ def paper(track: str, index: int, path: Path) -> dict:
 
 
 class PaperDailyDedupTests(unittest.TestCase):
+    def test_long_running_command_emits_heartbeats(self):
+        beats = []
+
+        result = PaperDailyDigestRunner._execute_command(
+            [sys.executable, "-c", "import time; time.sleep(0.65)"],
+            cwd=str(APP_ROOT),
+            timeout=3,
+            cancel_event=threading.Event(),
+            heartbeat=lambda: beats.append(time.monotonic()),
+            heartbeat_interval=0.1,
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertGreaterEqual(len(beats), 2)
+
+    def test_analysis_callback_emits_heartbeats_without_changing_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(),
+                skillhub=MagicMock(),
+                app_root=str(APP_ROOT),
+                output_root=str(Path(tmp) / "papers"),
+                enable_scheduler=False,
+            )
+            runner._heartbeat = MagicMock()
+
+            result = runner._call_with_heartbeat(
+                "analysis-task",
+                lambda: (time.sleep(0.35), "analyzed")[1],
+                heartbeat_interval=0.1,
+            )
+
+            self.assertEqual(result, "analyzed")
+            self.assertGreaterEqual(runner._heartbeat.call_count, 2)
+            runner.shutdown()
+
+    def test_failed_task_collects_only_valid_partial_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "papers" / "alice" / "2026-07-17" / "partial"
+            valid_pdf = run_dir / "non-imaging-optics" / "valid.pdf"
+            invalid_pdf = run_dir / "ai-agent" / "invalid.pdf"
+            write_pdf(valid_pdf, b"-valid")
+            invalid_pdf.parent.mkdir(parents=True, exist_ok=True)
+            invalid_pdf.write_bytes(b"not-a-pdf")
+            manifest_path = run_dir / "manifest.json"
+            analysis_path = run_dir / "analysis.json"
+            manifest_path.write_text(
+                json.dumps({
+                    "complete": False,
+                    "papers": [
+                        {"track": "non-imaging-optics", "pdf_path": str(valid_pdf)},
+                        {"track": "ai-agent", "pdf_path": str(invalid_pdf)},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            analysis_path.write_text(json.dumps({"papers": []}), encoding="utf-8")
+
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(),
+                skillhub=MagicMock(),
+                app_root=str(APP_ROOT),
+                output_root=str(root / "papers"),
+                enable_scheduler=False,
+            )
+            runner._tasks["partial"] = {
+                "task_id": "partial",
+                "user_id": "alice",
+                "run_dir": str(run_dir),
+                "paper_count": 4,
+            }
+
+            partial = runner._collect_partial_artifacts("partial")
+
+            self.assertEqual(partial["downloaded_papers"], 1)
+            self.assertEqual(partial["expected_papers"], 4)
+            self.assertEqual(partial["artifacts"]["pdfs"], [str(valid_pdf.resolve())])
+            self.assertEqual(partial["artifacts"]["manifest"], str(manifest_path.resolve()))
+            self.assertEqual(partial["artifacts"]["analysis"], str(analysis_path.resolve()))
+            self.assertNotIn("digest", partial["artifacts"])
+            runner.shutdown()
+
+    def test_partial_artifact_collection_tolerates_non_object_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "papers" / "alice" / "2026-07-17" / "invalid"
+            run_dir.mkdir(parents=True)
+            (run_dir / "manifest.json").write_text("[]", encoding="utf-8")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(),
+                skillhub=MagicMock(),
+                app_root=str(APP_ROOT),
+                output_root=str(root / "papers"),
+                enable_scheduler=False,
+            )
+            runner._tasks["invalid"] = {
+                "task_id": "invalid",
+                "user_id": "alice",
+                "run_dir": str(run_dir),
+                "paper_count": 4,
+            }
+
+            partial = runner._collect_partial_artifacts("invalid")
+
+            self.assertFalse(partial["available"])
+            self.assertEqual(partial["artifacts"], {})
+            runner.shutdown()
+
+    def test_failure_summary_is_structured_by_stage(self):
+        timeout = PaperDailyDigestRunner._failure_summary(
+            RuntimeError("timeout after 420s"),
+            stage="discovery",
+        )
+        analysis = PaperDailyDigestRunner._failure_summary(
+            RuntimeError("论文分析失败"),
+            stage="analysis",
+        )
+
+        self.assertEqual(timeout["code"], "timeout")
+        self.assertTrue(timeout["recoverable"])
+        self.assertEqual(analysis["code"], "analysis_failed")
+        self.assertEqual(analysis["stage"], "analysis")
+
+    def test_incomplete_discovery_failure_exposes_downloaded_pdfs_for_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skillhub = SkillHubService(str(root / "skillhub"), enabled=True)
+            skillhub.install("paper-daily-digest", user_id="alice")
+            runner = PaperDailyDigestRunner(
+                llm=MagicMock(),
+                skillhub=skillhub,
+                app_root=str(APP_ROOT),
+                output_root=str(root / "papers"),
+                enable_scheduler=False,
+            )
+            runner._executor.submit = MagicMock()
+            accepted = runner.start(
+                user_id="alice",
+                run_date="2026-07-17",
+                per_track=2,
+            )
+            run_dir = Path(accepted["run_dir"])
+
+            def incomplete_fetch(_command, **_kwargs):
+                pdf_path = run_dir / "ai-agent" / "partial.pdf"
+                write_pdf(pdf_path, b"-partial")
+                (run_dir / "manifest.json").write_text(
+                    json.dumps({
+                        "complete": False,
+                        "papers": [{
+                            "track": "ai-agent",
+                            "title": "Partial paper",
+                            "pdf_path": str(pdf_path),
+                        }],
+                        "errors": ["OpenAlex timeout"],
+                    }),
+                    encoding="utf-8",
+                )
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            with patch.object(runner, "_execute_command", side_effect=incomplete_fetch):
+                runner._run(accepted["task_id"], "")
+
+            status = runner.status(accepted["task_id"], user_id="alice")
+            self.assertEqual(status["status"], "failed")
+            self.assertEqual(status["failure"]["code"], "source_unavailable")
+            self.assertTrue(status["failure"]["recoverable"])
+            self.assertEqual(status["partial_result"]["downloaded_papers"], 1)
+            self.assertEqual(len(status["artifacts"]["pdfs"]), 1)
+            self.assertIn("已保留 1 篇合法 PDF", status["message"])
+            runner.shutdown()
+
     def test_request_honors_session_deadline_and_uses_bounded_retry(self):
         module = load_fetch_module()
         session = MagicMock()

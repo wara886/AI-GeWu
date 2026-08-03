@@ -56,7 +56,7 @@ def classify_intent(
         return IntentResult(intent="explicit", confidence=1.0)
     if (
         _is_memory_request(compact)
-        or _is_direct_tool_request(compact)
+        or _is_direct_tool_request(text, compact)
         or _is_identity_question(compact)
         or _is_direct_code_request(compact)
     ):
@@ -181,8 +181,24 @@ def _is_memory_request(compact: str) -> bool:
     return any(marker in compact for marker in ("记住", "帮我记", "请记", "我喜欢", "我叫", "我是"))
 
 
-def _is_direct_tool_request(compact: str) -> bool:
-    return any(marker in compact for marker in ("今天上海天气", "现在几点", "执行命令", "运行命令", "搜索一下"))
+def _is_direct_tool_request(text: str, compact: str) -> bool:
+    return (
+        any(marker in compact for marker in ("今天上海天气", "现在几点", "执行命令", "运行命令", "搜索一下"))
+        or _is_plain_exec_command(text)
+    )
+
+
+def _is_plain_exec_command(text: str) -> bool:
+    normalized = str(text or "").strip()
+    if not normalized:
+        return False
+    if re.search(r"(?:解释|说明|介绍|为什么|为何|如何|怎么).{0,12}(?:执行|运行|终端|命令)", normalized, re.I):
+        return False
+    return bool(re.match(
+        r"^(?:(?:请|麻烦)(?:你)?|帮我)?\s*(?:执行|运行|跑一下)\s+(?!这段代码\b|以下代码\b)(?=\S).+",
+        normalized,
+        re.I | re.S,
+    ))
 
 
 def _is_direct_code_request(compact: str) -> bool:
@@ -202,7 +218,8 @@ def _is_direct_explanation_request(compact: str) -> bool:
         "帮我运行", "请运行", "立即运行", "实际运行", "运行一下",
         "调用工具", "删除", "发送", "发布", "支付", "退款",
     )
-    return any(marker in compact for marker in explanation_markers) and not any(
+    asks_how_to_run = bool(re.search(r"(?:如何|怎么).{0,12}(?:运行|执行|终端|命令)", compact))
+    return (asks_how_to_run or any(marker in compact for marker in explanation_markers)) and not any(
         marker in compact for marker in side_effect_markers
     )
 

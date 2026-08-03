@@ -46,6 +46,35 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertEqual(answer, MODEL_UNAVAILABLE_MESSAGE)
         self.assertNotIn("模拟 LLM", answer)
 
+    def test_chat_history_persistence_redacts_credentials(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.inf = SimpleNamespace(save_chat_history=MagicMock())
+        agent._save_chat_history(
+            "user",
+            "api_key=sk-1234567890123456 bearer eyJheader.payload.signature",
+            "alice",
+            "session-a",
+        )
+
+        persisted = agent.inf.save_chat_history.call_args.args[1]
+        self.assertNotIn("sk-1234567890123456", persisted)
+        self.assertNotIn("eyJheader.payload.signature", persisted)
+        self.assertIn("[已隐藏]", persisted)
+
+    def test_think_panel_does_not_inject_process_rows_as_html(self):
+        component = (
+            Path(APP_ROOT)
+            / "frontend"
+            / "vue-tools"
+            / "src"
+            / "components"
+            / "ThinkPanel.ce.vue"
+        ).read_text(encoding="utf-8")
+
+        self.assertNotIn('v-html="row"', component)
+        self.assertIn("parseLegacyRow", component)
+        self.assertIn("{{ row.content }}", component)
+
     def test_non_retryable_provider_failure_opens_bounded_circuit(self):
         from internal.llm.llm import Client, MODEL_UNAVAILABLE_MESSAGE, Message
 
@@ -267,6 +296,9 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn("paperDigestDiagnosticsHtml", html)
         self.assertIn("discovery_funnel", html)
         self.assertIn("download_failures", html)
+        self.assertIn("partial_result", html)
+        self.assertIn("失败类型", html)
+        self.assertIn("可在产物工作区下载", html)
         self.assertIn("检索诊断", html)
 
     def test_image_attachment_forwards_web_toggle_and_renders_structured_sources(self):
@@ -348,6 +380,36 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         serialized = str(items)
         self.assertNotIn("/private/runtime", serialized)
         self.assertIn("/api/skills/paper-daily-digest/tasks/paper-1/artifacts/report", serialized)
+
+    def test_artifact_workspace_exposes_partial_paper_pdfs_without_report(self):
+        paper_tasks = [{
+            "task_id": "paper-partial",
+            "status": "failed",
+            "paper_count": 4,
+            "date": "2026-07-17",
+            "message": "来源不足，已保留 2 篇论文",
+            "artifacts": {
+                "pdfs": [
+                    "/private/runtime/partial-a.pdf",
+                    "/private/runtime/partial-b.pdf",
+                ],
+                "manifest": "/private/runtime/manifest.json",
+            },
+        }]
+
+        items = _build_artifact_items([], paper_tasks, [], user_id="alice")
+
+        pdf_items = [item for item in items if item["kind"] == "paper_pdf"]
+        self.assertEqual(len(pdf_items), 2)
+        self.assertTrue(all(item["status"] == "failed" for item in pdf_items))
+        self.assertEqual(
+            [item["download_path"] for item in pdf_items],
+            [
+                "/api/skills/paper-daily-digest/tasks/paper-partial/artifacts/pdf-0",
+                "/api/skills/paper-daily-digest/tasks/paper-partial/artifacts/pdf-1",
+            ],
+        )
+        self.assertNotIn("/private/runtime", str(items))
 
     def test_vue_artifact_workspace_is_built_and_mounted(self):
         frontend = os.path.join(APP_ROOT, "frontend")
@@ -683,8 +745,8 @@ Always reproduce the issue and gather evidence before changing code.
         agent._ensure_user_context = lambda user_id, session_id="default": user_id
         agent._should_auto_use_rag = lambda *_args: False
         agent._start_runtime = MagicMock(return_value=SimpleNamespace(
-            complete=lambda: None,
-            snapshot=lambda: {"status": "completed"},
+            wait_for_user=lambda _reason: None,
+            snapshot=lambda: {"status": "waiting_for_user"},
         ))
         agent._preferred_skill_route = lambda _query: False
         agent._unknown_explicit_skill_intent = lambda *_args, **_kwargs: {
@@ -703,6 +765,7 @@ Always reproduce the issue and gather evidence before changing code.
         )
 
         self.assertEqual(response.mode, "clarify")
+        self.assertEqual(response.task["status"], "waiting_for_user")
         self.assertEqual(agent.stm.count(), 0)
         agent._save_chat_history.assert_not_called()
         agent._async_update_memory.assert_not_called()

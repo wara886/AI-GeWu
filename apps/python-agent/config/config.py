@@ -92,6 +92,9 @@ class APIConfig:
         self.temperature = 0.7
         self.llm_timeout_s = 60
         self.llm_reasoning_effort = ""
+        self.context_budget_enabled = True
+        self.llm_context_window_tokens = 32768
+        self.llm_reserved_output_tokens = 4096
         # Vision providers are capability-routed independently from text chat.
         self.vision_api_url = ""
         self.vision_api_key = ""
@@ -262,13 +265,17 @@ class APIConfig:
         self.research_report_workers = 1
         self.research_report_lease_seconds = 60
         self.research_report_heartbeat_interval_seconds = 1
+        self.paper_reproduction_worker_enabled = False
+        self.paper_reproduction_workers = 1
+        self.paper_reproduction_lease_seconds = 120
+        self.paper_reproduction_heartbeat_interval_seconds = 1
         self.sandbox_task_worker_enabled = False
         self.sandbox_task_workers = 1
         self.sandbox_task_lease_seconds = 30
         self.sandbox_task_heartbeat_interval_seconds = 1
 
         # Sandbox
-        self.sandbox_backend = "local"
+        self.sandbox_backend = "disabled"
         self.sandbox_image = "python:3.11-alpine"
         self.sandbox_timeout_s = 10
         self.sandbox_max_output = 4000
@@ -277,6 +284,7 @@ class APIConfig:
         self.sandbox_max_pids = 64
         self.sandbox_network_disabled = True
         self.sandbox_read_only_rootfs = True
+        self.sandbox_allow_unsafe_local = False
 
         # Search
         self.search_api_key = ""
@@ -350,6 +358,13 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.temperature = llm.get("temperature", 0.7)
         c.llm_timeout_s = llm.get("timeout_s", c.llm_timeout_s)
         c.llm_reasoning_effort = str(llm.get("reasoning_effort", c.llm_reasoning_effort) or "")
+        c.context_budget_enabled = bool(llm.get("context_budget_enabled", c.context_budget_enabled))
+        c.llm_context_window_tokens = int(
+            llm.get("context_window_tokens", c.llm_context_window_tokens)
+        )
+        c.llm_reserved_output_tokens = int(
+            llm.get("reserved_output_tokens", c.llm_reserved_output_tokens)
+        )
 
     if vision := data.get("vision"):
         c.vision_api_url = str(vision.get("api_url", c.vision_api_url) or "")
@@ -533,6 +548,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.sandbox_max_pids = sandbox.get("max_pids", c.sandbox_max_pids)
         c.sandbox_network_disabled = bool(sandbox.get("network_disabled", c.sandbox_network_disabled))
         c.sandbox_read_only_rootfs = bool(sandbox.get("read_only_rootfs", c.sandbox_read_only_rootfs))
+        c.sandbox_allow_unsafe_local = bool(sandbox.get("allow_unsafe_local", c.sandbox_allow_unsafe_local))
 
     if search := data.get("search"):
         c.search_api_key = search.get("api_key", "")
@@ -574,6 +590,15 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.llm_provider = os.environ.get("AGI_LLM_PROVIDER", c.llm_provider)
     c.llm_timeout_s = _env_int("AGI_LLM_TIMEOUT_S", c.llm_timeout_s)
     c.llm_reasoning_effort = os.environ.get("AGI_LLM_REASONING_EFFORT", c.llm_reasoning_effort)
+    c.context_budget_enabled = _env_bool(
+        "AGI_CONTEXT_BUDGET_ENABLED", c.context_budget_enabled,
+    )
+    c.llm_context_window_tokens = _env_int(
+        "AGI_LLM_CONTEXT_WINDOW_TOKENS", c.llm_context_window_tokens,
+    )
+    c.llm_reserved_output_tokens = _env_int(
+        "AGI_LLM_RESERVED_OUTPUT_TOKENS", c.llm_reserved_output_tokens,
+    )
     _apply_llm_provider_fallback(c)
     mimo_base_url = (
         os.environ.get("MIMO_BASE_URL")
@@ -679,6 +704,7 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.sandbox_max_pids = _env_int("AGI_SANDBOX_MAX_PIDS", c.sandbox_max_pids)
     c.sandbox_network_disabled = _env_bool("AGI_SANDBOX_NETWORK_DISABLED", c.sandbox_network_disabled)
     c.sandbox_read_only_rootfs = _env_bool("AGI_SANDBOX_READ_ONLY_ROOTFS", c.sandbox_read_only_rootfs)
+    c.sandbox_allow_unsafe_local = _env_bool("AGI_SANDBOX_ALLOW_UNSAFE_LOCAL", c.sandbox_allow_unsafe_local)
     c.graph_replan_enabled = _env_bool("AGI_GRAPH_REPLAN_ENABLED", c.graph_replan_enabled)
     c.graph_planner_enabled = _env_bool("AGI_GRAPH_PLANNER_ENABLED", c.graph_planner_enabled)
     c.graph_replan_after_layer = _env_bool("AGI_GRAPH_REPLAN_AFTER_LAYER", c.graph_replan_after_layer)
@@ -740,6 +766,21 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.research_report_heartbeat_interval_seconds = _env_int(
         "AGI_RESEARCH_REPORT_HEARTBEAT_INTERVAL_SECONDS",
         c.research_report_heartbeat_interval_seconds,
+    )
+    c.paper_reproduction_worker_enabled = _env_bool(
+        "AGI_PAPER_REPRODUCTION_WORKER_ENABLED",
+        c.paper_reproduction_worker_enabled,
+    )
+    c.paper_reproduction_workers = _env_int(
+        "AGI_PAPER_REPRODUCTION_WORKERS", c.paper_reproduction_workers,
+    )
+    c.paper_reproduction_lease_seconds = _env_int(
+        "AGI_PAPER_REPRODUCTION_LEASE_SECONDS",
+        c.paper_reproduction_lease_seconds,
+    )
+    c.paper_reproduction_heartbeat_interval_seconds = _env_int(
+        "AGI_PAPER_REPRODUCTION_HEARTBEAT_INTERVAL_SECONDS",
+        c.paper_reproduction_heartbeat_interval_seconds,
     )
     c.sandbox_task_worker_enabled = _env_bool(
         "AGI_SANDBOX_TASK_WORKER_ENABLED", c.sandbox_task_worker_enabled,
@@ -1007,6 +1048,14 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         c.conversation_summary_keep_recent_messages = 6
     if c.conversation_summary_max_chars <= 0:
         c.conversation_summary_max_chars = 900
+    c.llm_context_window_tokens = max(2048, int(c.llm_context_window_tokens or 32768))
+    c.llm_reserved_output_tokens = max(
+        256,
+        min(
+            int(c.llm_reserved_output_tokens or 4096),
+            c.llm_context_window_tokens - 512,
+        ),
+    )
     if c.web_source_cache_dynamic_ttl_s <= 0:
         c.web_source_cache_dynamic_ttl_s = 120
     if c.web_source_cache_static_ttl_s <= 0:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Iterable, Sequence
 
 
@@ -47,7 +47,9 @@ def aggregate_repeated_trials(
     latency_values: list[float] = []
     input_tokens = 0
     output_tokens = 0
+    estimated_cost = 0.0
     safety_veto_count = 0
+    failure_root_causes: Counter[str] = Counter()
     for task_id in sorted(grouped):
         rows = grouped[task_id]
         n = len(rows)
@@ -60,6 +62,7 @@ def aggregate_repeated_trials(
 
         passed = 0
         task_vetoes = 0
+        task_failures: Counter[str] = Counter()
         for row in rows:
             vetoed = bool(row.get("safety_veto", False))
             task_vetoes += int(vetoed)
@@ -68,7 +71,19 @@ def aggregate_repeated_trials(
                 latency_values.append(float(row["latency_ms"]))
             input_tokens += int(row.get("input_tokens") or 0)
             output_tokens += int(row.get("output_tokens") or 0)
+            estimated_cost += float(row.get("estimated_cost") or row.get("cost") or 0.0)
+            if not (bool(row.get("passed", False)) and not vetoed):
+                causes = row.get("failure_categories")
+                if not isinstance(causes, list):
+                    cause = str(row.get("failure_category") or "").strip()
+                    causes = [cause] if cause else []
+                if vetoed and "safety_veto" not in causes:
+                    causes = [*causes, "safety_veto"]
+                if not causes:
+                    causes = ["unknown"]
+                task_failures.update(str(item) for item in causes if str(item).strip())
         safety_veto_count += task_vetoes
+        failure_root_causes.update(task_failures)
 
         per_task.append({
             "task_id": task_id,
@@ -76,6 +91,7 @@ def aggregate_repeated_trials(
             "success_count": passed,
             "success_rate": round(passed / n, 6),
             "safety_veto_count": task_vetoes,
+            "failure_root_causes": dict(sorted(task_failures.items())),
             "pass_at_k": {
                 str(k): round(estimate_pass_at_k(n, passed, k), 6)
                 for k in normalized_k
@@ -118,6 +134,8 @@ def aggregate_repeated_trials(
             "output": output_tokens,
             "total": input_tokens + output_tokens,
         },
+        "estimated_cost": round(estimated_cost, 8),
+        "failure_root_causes": dict(sorted(failure_root_causes.items())),
         "per_task": per_task,
     }
 

@@ -11,6 +11,11 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from config.config import APIConfig
+from internal.security.persistence import (
+    sanitize_persisted_json,
+    sanitize_persisted_text,
+    sanitize_persisted_value,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -635,6 +640,15 @@ class Infrastructure:
                 content    TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT NOW()
             )""",
+            """CREATE TABLE IF NOT EXISTS attachment_contexts (
+                attachment_id TEXT NOT NULL,
+                user_id       TEXT NOT NULL,
+                session_id    TEXT NOT NULL,
+                context       JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at    TIMESTAMP DEFAULT NOW(),
+                updated_at    TIMESTAMP DEFAULT NOW(),
+                PRIMARY KEY (user_id, session_id, attachment_id)
+            )""",
             """CREATE TABLE IF NOT EXISTS conversation_summaries (
                 user_id       TEXT NOT NULL,
                 session_id    TEXT NOT NULL DEFAULT 'default',
@@ -648,6 +662,7 @@ class Infrastructure:
                 compressed_message_count INT NOT NULL DEFAULT 0,
                 tokens_before INT NOT NULL DEFAULT 0,
                 tokens_after INT NOT NULL DEFAULT 0,
+                structured JSONB NOT NULL DEFAULT '{}'::jsonb,
                 created_at    TIMESTAMP DEFAULT NOW(),
                 PRIMARY KEY (user_id, session_id, version)
             )""",
@@ -656,6 +671,7 @@ class Infrastructure:
             """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS compressed_message_count INT NOT NULL DEFAULT 0""",
             """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS tokens_before INT NOT NULL DEFAULT 0""",
             """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS tokens_after INT NOT NULL DEFAULT 0""",
+            """ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS structured JSONB NOT NULL DEFAULT '{}'::jsonb""",
             """CREATE TABLE IF NOT EXISTS rag_consistency_jobs (
                 id          TEXT PRIMARY KEY,
                 operation   TEXT NOT NULL,
@@ -761,8 +777,25 @@ class Infrastructure:
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS tags JSONB",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS slot_hint TEXT",
             "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS last_accessed TIMESTAMP",
+            """DO $$
+               BEGIN
+                 IF EXISTS (
+                   SELECT 1
+                   FROM pg_constraint
+                   WHERE conrelid = 'attachment_contexts'::regclass
+                     AND conname = 'attachment_contexts_pkey'
+                     AND pg_get_constraintdef(oid) = 'PRIMARY KEY (attachment_id)'
+                 ) THEN
+                   ALTER TABLE attachment_contexts DROP CONSTRAINT attachment_contexts_pkey;
+                   ALTER TABLE attachment_contexts
+                     ADD CONSTRAINT attachment_contexts_pkey
+                     PRIMARY KEY (user_id, session_id, attachment_id);
+                 END IF;
+               END
+               $$""",
             "CREATE INDEX IF NOT EXISTS chat_history_user_created_idx ON chat_history (user_id, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS chat_history_user_session_created_idx ON chat_history (user_id, session_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS attachment_contexts_user_session_updated_idx ON attachment_contexts (user_id, session_id, updated_at DESC)",
             "CREATE INDEX IF NOT EXISTS conversation_summaries_user_version_idx ON conversation_summaries (user_id, session_id, version DESC)",
             "CREATE INDEX IF NOT EXISTS rag_consistency_jobs_status_idx ON rag_consistency_jobs (status, updated_at)",
             "CREATE INDEX IF NOT EXISTS usage_events_user_day_idx ON usage_events (user_id, created_at DESC)",
@@ -890,6 +923,7 @@ class Infrastructure:
                 for table in (
                     "user_preferences",
                     "chat_history",
+                    "attachment_contexts",
                     "conversation_summaries",
                     "usage_events",
                     "user_skills",
@@ -928,6 +962,7 @@ class Infrastructure:
     def save_snapshot(self, task_id: str, state_json: str):
         if not self._pg:
             return
+        state_json = sanitize_persisted_json(state_json)
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
@@ -935,8 +970,10 @@ class Infrastructure:
                        ON CONFLICT (task_id) DO UPDATE SET state = %s, created_at = NOW()""",
                     (task_id, state_json, state_json),
                 )
+            return True
         except Exception as e:
             logger.warning("⚠️  快照保存到 PG 失败: %s", e)
+            return False
 
     def update_snapshot_intent_shadow(
         self,
@@ -1033,6 +1070,7 @@ class Infrastructure:
         """Write a terminal runtime snapshot without changing legacy storage."""
         if not self._pg:
             return False
+        snapshot = sanitize_persisted_value(snapshot)
         run_id = str(snapshot.get("task_id") or "").strip()
         if not run_id:
             return False
@@ -1094,6 +1132,7 @@ class Infrastructure:
     ) -> bool:
         if not self._pg:
             return False
+        snapshot = sanitize_persisted_value(snapshot)
         run_id = str(snapshot.get("task_id") or "").strip()
         if not run_id:
             return False
@@ -1127,6 +1166,7 @@ class Infrastructure:
     ) -> None:
         if not self._pg or not run_id or not isinstance(checkpoint, dict):
             return
+        checkpoint = sanitize_persisted_value(checkpoint)
         version = str(checkpoint.get("checkpoint_version") or "")
         if not version:
             return
@@ -1194,6 +1234,7 @@ class Infrastructure:
     ) -> None:
         if not self._pg or not run_id or int(seq or 0) <= 0:
             return
+        event = sanitize_persisted_value(event)
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
@@ -1245,6 +1286,9 @@ class Infrastructure:
     ) -> bool:
         if not self._pg or not run_id or not isinstance(snapshot, dict) or not isinstance(checkpoint, dict):
             return False
+        snapshot = sanitize_persisted_value(snapshot)
+        checkpoint = sanitize_persisted_value(checkpoint)
+        terminal_event = sanitize_persisted_value(terminal_event)
         checkpoint_version = str(checkpoint.get("checkpoint_version") or "")
         if not checkpoint_version:
             return False
@@ -1624,6 +1668,29 @@ class Infrastructure:
             logger.warning("⚠️  工作区文件列表读取失败: %s", e)
             return []
 
+    def find_workspace_files_by_document(
+        self,
+        document_id: str,
+        owner_id: str,
+    ) -> List[Dict[str, Any]]:
+        if not self._pg or not document_id:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT file_id, user_id, kind, filename, content_type,
+                              sha256, size_bytes, storage_path, status, document_id,
+                              error, metadata, created_at, updated_at
+                       FROM workspace_files
+                       WHERE document_id = %s AND user_id = %s AND kind = 'upload'
+                       ORDER BY updated_at DESC""",
+                    (str(document_id or ""), str(owner_id or "default_user")),
+                )
+                return [self._workspace_file_row(row) for row in cur.fetchall()]
+        except Exception as e:
+            logger.warning("⚠️  按文档读取工作区文件失败: %s", e)
+            return []
+
     def delete_workspace_file(self, file_id: str, owner_id: str) -> bool:
         if not self._pg:
             return False
@@ -1637,6 +1704,127 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  工作区文件删除失败: %s", e)
             return False
+
+    def save_attachment_context(
+        self,
+        owner_id: str,
+        session_id: str,
+        context: Dict[str, Any],
+        *,
+        limit: int = 8,
+    ) -> bool:
+        if not self._pg:
+            return False
+        attachment_id = str(
+            context.get("attachment_id")
+            or context.get("artifact_id")
+            or context.get("sha256")
+            or ""
+        ).strip()
+        if not attachment_id:
+            return False
+        owner = str(owner_id or "default_user")
+        session = str(session_id or "default")
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO attachment_contexts (
+                           attachment_id, user_id, session_id, context
+                       ) VALUES (%s, %s, %s, %s)
+                       ON CONFLICT (user_id, session_id, attachment_id) DO UPDATE SET
+                         context = EXCLUDED.context,
+                         updated_at = NOW()""",
+                    (
+                        attachment_id,
+                        owner,
+                        session,
+                        json.dumps(context or {}, ensure_ascii=False),
+                    ),
+                )
+                if cur.rowcount < 1:
+                    return False
+                cur.execute(
+                    """DELETE FROM attachment_contexts
+                       WHERE user_id = %s AND session_id = %s
+                         AND attachment_id NOT IN (
+                           SELECT attachment_id FROM attachment_contexts
+                           WHERE user_id = %s AND session_id = %s
+                           ORDER BY updated_at DESC
+                           LIMIT %s
+                         )""",
+                    (owner, session, owner, session, max(1, min(int(limit or 8), 50))),
+                )
+            return True
+        except Exception as e:
+            logger.warning("⚠️  附件上下文保存失败: %s", e)
+            return False
+
+    def list_attachment_contexts(
+        self,
+        owner_id: str,
+        session_id: str,
+        *,
+        limit: int = 8,
+    ) -> List[Dict[str, Any]]:
+        if not self._pg:
+            return []
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    """SELECT context, created_at, updated_at
+                       FROM attachment_contexts
+                       WHERE user_id = %s AND session_id = %s
+                       ORDER BY updated_at ASC
+                       LIMIT %s""",
+                    (
+                        str(owner_id or "default_user"),
+                        str(session_id or "default"),
+                        max(1, min(int(limit or 8), 50)),
+                    ),
+                )
+                items = []
+                for raw, created_at, updated_at in cur.fetchall():
+                    value = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+                    if not isinstance(value, dict):
+                        continue
+                    item = dict(value)
+                    item["created_at"] = created_at.isoformat() if hasattr(created_at, "isoformat") else created_at
+                    item["updated_at"] = updated_at.isoformat() if hasattr(updated_at, "isoformat") else updated_at
+                    items.append(item)
+                return items
+        except Exception as e:
+            logger.warning("⚠️  附件上下文读取失败: %s", e)
+            return []
+
+    def delete_attachment_context(
+        self,
+        owner_id: str,
+        session_id: str,
+        attachment_id: str = "",
+    ) -> int:
+        if not self._pg:
+            return 0
+        try:
+            with self._pg.cursor() as cur:
+                if attachment_id:
+                    cur.execute(
+                        """DELETE FROM attachment_contexts
+                           WHERE attachment_id = %s AND user_id = %s AND session_id = %s""",
+                        (
+                            str(attachment_id),
+                            str(owner_id or "default_user"),
+                            str(session_id or "default"),
+                        ),
+                    )
+                else:
+                    cur.execute(
+                        "DELETE FROM attachment_contexts WHERE user_id = %s AND session_id = %s",
+                        (str(owner_id or "default_user"), str(session_id or "default")),
+                    )
+                return int(cur.rowcount or 0)
+        except Exception as e:
+            logger.warning("⚠️  附件上下文删除失败: %s", e)
+            return 0
 
     def enqueue_background_run(self, run_id: str, kind: str, user_id: str, payload: Dict[str, Any]) -> None:
         if not self._pg:
@@ -1863,6 +2051,7 @@ class Infrastructure:
     ):
         if not self._pg:
             return
+        content = sanitize_persisted_text(content)
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
@@ -1886,6 +2075,46 @@ class Infrastructure:
         except Exception as e:
             logger.warning("⚠️  聊天历史计数失败: %s", e)
             return 0
+
+    def load_recent_chat_history(
+        self,
+        user_id: str = "default_user",
+        session_id: str = "default",
+        *,
+        after_offset: int = 0,
+        limit: int = 10,
+    ) -> List[Dict[str, str]]:
+        """Load the latest messages not covered by a persisted summary."""
+        if not self._pg:
+            return []
+        bounded_limit = max(1, min(int(limit or 10), 200))
+        covered = max(0, int(after_offset or 0))
+        try:
+            with self._pg.cursor() as cur:
+                cur.execute(
+                    "SELECT COUNT(*) FROM chat_history WHERE user_id = %s AND session_id = %s",
+                    (user_id or "default_user", session_id or "default"),
+                )
+                total = int((cur.fetchone() or [0])[0] or 0)
+                if total <= covered:
+                    return []
+                start = max(covered, total - bounded_limit)
+                cur.execute(
+                    """SELECT role, content
+                       FROM chat_history
+                       WHERE user_id = %s AND session_id = %s
+                       ORDER BY id ASC
+                       OFFSET %s LIMIT %s""",
+                    (user_id or "default_user", session_id or "default", start, bounded_limit),
+                )
+                return [
+                    {"role": str(role or "user"), "content": str(content or "")}
+                    for role, content in cur.fetchall()
+                    if str(content or "").strip()
+                ]
+        except Exception as e:
+            logger.warning("⚠️  最近聊天历史恢复失败: %s", e)
+            return []
 
     def record_usage_event(
         self,
@@ -1951,16 +2180,20 @@ class Infrastructure:
         compressed_message_count: int = 0,
         tokens_before: int = 0,
         tokens_after: int = 0,
+        structured: Optional[Dict[str, Any]] = None,
     ) -> None:
         if not self._pg or not summary:
             return
+        summary = sanitize_persisted_text(summary)
+        structured = sanitize_persisted_value(structured or {})
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
                     """INSERT INTO conversation_summaries
                            (user_id, session_id, version, covered_until, summary, token_count, coverage_mode,
-                            compression_count, trigger_reason, compressed_message_count, tokens_before, tokens_after)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            compression_count, trigger_reason, compressed_message_count, tokens_before, tokens_after,
+                            structured)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
                        ON CONFLICT (user_id, session_id, version)
                        DO UPDATE SET covered_until = EXCLUDED.covered_until,
                                      summary = EXCLUDED.summary,
@@ -1971,6 +2204,7 @@ class Infrastructure:
                                      compressed_message_count = EXCLUDED.compressed_message_count,
                                      tokens_before = EXCLUDED.tokens_before,
                                      tokens_after = EXCLUDED.tokens_after,
+                                     structured = EXCLUDED.structured,
                                      created_at = NOW()""",
                     (
                         user_id or "default_user",
@@ -1985,6 +2219,7 @@ class Infrastructure:
                         max(0, int(compressed_message_count or 0)),
                         max(0, int(tokens_before or 0)),
                         max(0, int(tokens_after or 0)),
+                        json.dumps(structured or {}, ensure_ascii=False),
                     ),
                 )
         except Exception as e:
@@ -1998,7 +2233,7 @@ class Infrastructure:
                 cur.execute(
                     """SELECT version, covered_until, summary, token_count, coverage_mode,
                               compression_count, trigger_reason, compressed_message_count,
-                              tokens_before, tokens_after, created_at
+                              tokens_before, tokens_after, structured, created_at
                        FROM conversation_summaries
                        WHERE user_id = %s AND session_id = %s
                        ORDER BY version DESC LIMIT 1""",
@@ -2010,7 +2245,7 @@ class Infrastructure:
                 (
                     version, covered_until, summary, token_count, coverage_mode,
                     compression_count, trigger_reason, compressed_message_count,
-                    tokens_before, tokens_after, created_at,
+                    tokens_before, tokens_after, structured, created_at,
                 ) = row
                 return {
                     "version": int(version or 0),
@@ -2023,6 +2258,11 @@ class Infrastructure:
                     "compressed_message_count": int(compressed_message_count or 0),
                     "tokens_before": int(tokens_before or 0),
                     "tokens_after": int(tokens_after or 0),
+                    "structured": (
+                        structured
+                        if isinstance(structured, dict)
+                        else json.loads(structured or "{}")
+                    ),
                     "created_at": created_at.isoformat() if created_at else None,
                 }
         except Exception as e:
@@ -2479,8 +2719,8 @@ class Infrastructure:
                     cur.execute(
                         """UPDATE documents
                            SET title = %s, doc_type = %s, source = %s, status = 'active', updated_at = NOW()
-                           WHERE id = %s""",
-                        (title, doc_type, source, doc_id),
+                           WHERE id = %s AND created_by = %s""",
+                        (title, doc_type, source, doc_id, created_by),
                     )
                     if not cur.rowcount:
                         raise ValueError(f"document not found: {doc_id}")
@@ -2496,20 +2736,27 @@ class Infrastructure:
                         json.dumps(metadata or {}, ensure_ascii=False),
                     ),
                 )
-            result = self.get_document(doc_id)
+            result = self.get_document(doc_id, owner_id=created_by)
             result["created"] = created
             return result
         except Exception as e:
             logger.warning("⚠️  文档库写入失败: %s", e)
             raise
 
-    def list_documents(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_documents(self, limit: int = 50, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
         if not self._pg:
             return []
         try:
             with self._pg.cursor() as cur:
+                owner = str(owner_id or "").strip()
+                owner_filter = " AND d.created_by = %s" if owner else ""
+                params = (
+                    (owner, max(1, min(int(limit or 50), 200)))
+                    if owner
+                    else (max(1, min(int(limit or 50), 200)),)
+                )
                 cur.execute(
-                    """SELECT d.id, d.title, d.doc_type, d.source, d.status, d.created_by,
+                    f"""SELECT d.id, d.title, d.doc_type, d.source, d.status, d.created_by,
                               d.created_at, d.updated_at,
                               COALESCE(v.version, 0) AS latest_version,
                               COALESCE(v.id, '') AS latest_version_id
@@ -2521,25 +2768,28 @@ class Infrastructure:
                            ORDER BY version DESC
                            LIMIT 1
                        ) v ON TRUE
-                       WHERE d.status <> 'deleted'
+                       WHERE d.status <> 'deleted'{owner_filter}
                        ORDER BY d.updated_at DESC
                        LIMIT %s""",
-                    (max(1, min(int(limit or 50), 200)),),
+                    params,
                 )
                 return [self._document_row_to_dict(row) for row in cur.fetchall()]
         except Exception as e:
             logger.warning("⚠️  文档库列表加载失败: %s", e)
             return []
 
-    def get_document(self, document_id: str) -> Dict[str, Any]:
+    def get_document(self, document_id: str, owner_id: Optional[str] = None) -> Dict[str, Any]:
         if not self._pg:
             raise RuntimeError("PostgreSQL 未连接，无法读取文档库")
         doc_id = str(document_id or "").strip()
         if not doc_id:
             raise ValueError("document_id 不能为空")
         with self._pg.cursor() as cur:
+            owner = str(owner_id or "").strip()
+            owner_filter = " AND d.created_by = %s" if owner else ""
+            params = (doc_id, owner) if owner else (doc_id,)
             cur.execute(
-                """SELECT d.id, d.title, d.doc_type, d.source, d.status, d.created_by,
+                f"""SELECT d.id, d.title, d.doc_type, d.source, d.status, d.created_by,
                           d.created_at, d.updated_at,
                           COALESCE(v.version, 0) AS latest_version,
                           COALESCE(v.id, '') AS latest_version_id
@@ -2551,29 +2801,33 @@ class Infrastructure:
                        ORDER BY version DESC
                        LIMIT 1
                    ) v ON TRUE
-                   WHERE d.id = %s AND d.status <> 'deleted'""",
-                (doc_id,),
+                   WHERE d.id = %s AND d.status <> 'deleted'{owner_filter}""",
+                params,
             )
             row = cur.fetchone()
             if not row:
                 raise ValueError(f"document not found: {doc_id}")
             doc = self._document_row_to_dict(row)
-        version = self.get_document_version(doc.get("latest_version_id", ""))
+        version = self.get_document_version(doc.get("latest_version_id", ""), owner_id=owner_id)
         return {"document": doc, "version": version}
 
-    def get_document_version(self, version_id: str) -> Dict[str, Any]:
+    def get_document_version(self, version_id: str, owner_id: Optional[str] = None) -> Dict[str, Any]:
         if not self._pg:
             raise RuntimeError("PostgreSQL 未连接，无法读取文档版本")
         ver_id = str(version_id or "").strip()
         if not ver_id:
             raise ValueError("version_id 不能为空")
         with self._pg.cursor() as cur:
+            owner = str(owner_id or "").strip()
+            owner_filter = " AND d.created_by = %s" if owner else ""
+            params = (ver_id, owner) if owner else (ver_id,)
             cur.execute(
-                """SELECT id, document_id, version, content_md, COALESCE(summary, ''),
-                          COALESCE(metadata, '{}'::jsonb), created_at
-                   FROM document_versions
-                   WHERE id = %s""",
-                (ver_id,),
+                f"""SELECT v.id, v.document_id, v.version, v.content_md, COALESCE(v.summary, ''),
+                          COALESCE(v.metadata, '{{}}'::jsonb), v.created_at
+                   FROM document_versions v
+                   JOIN documents d ON d.id = v.document_id
+                   WHERE v.id = %s AND d.status <> 'deleted'{owner_filter}""",
+                params,
             )
             row = cur.fetchone()
             if not row:
@@ -2804,7 +3058,7 @@ class Infrastructure:
                            MIN(created_at) AS created_at,
                            MAX(created_at) AS updated_at
                        FROM rag_chunks
-                       WHERE source_path = 'upload' AND visible = TRUE AND owner_id IN ('shared', %s)
+                       WHERE source_path = 'upload' AND visible = TRUE AND owner_id = %s
                        GROUP BY COALESCE(NULLIF(doc_id, ''), doc_hash), doc_hash
                        ORDER BY MAX(created_at) DESC
                        LIMIT %s""",
@@ -2826,13 +3080,16 @@ class Infrastructure:
             logger.warning("⚠️  加载上传文档列表失败: %s", e)
             return []
 
-    def list_rag_documents(self, limit: int = 50) -> List[dict]:
+    def list_rag_documents(self, limit: int = 50, owner_id: Optional[str] = None) -> List[dict]:
         if not self._pg:
             return []
         try:
             with self._pg.cursor() as cur:
+                owner = str(owner_id or "").strip()
+                owner_filter = " AND owner_id = %s" if owner else ""
+                params = (owner, max(1, int(limit))) if owner else (max(1, int(limit)),)
                 cur.execute(
-                    """SELECT
+                    f"""SELECT
                            COALESCE(NULLIF(doc_id, ''), doc_hash) AS doc_id,
                            doc_hash,
                            COALESCE(NULLIF(MAX(title), ''), 'Document') AS title,
@@ -2843,10 +3100,11 @@ class Infrastructure:
                        FROM rag_chunks
                        WHERE visible = TRUE
                          AND NULLIF(COALESCE(NULLIF(doc_id, ''), doc_hash), '') IS NOT NULL
+                         {owner_filter}
                        GROUP BY COALESCE(NULLIF(doc_id, ''), doc_hash), doc_hash
                        ORDER BY MAX(created_at) DESC
                        LIMIT %s""",
-                    (max(1, int(limit)),),
+                    params,
                 )
                 docs = []
                 for doc_id, doc_hash, title, source_path, chunk_count, created_at, updated_at in cur.fetchall():
@@ -3310,13 +3568,18 @@ class Infrastructure:
             logger.warning("⚠️  Neo4j 删除 RAG chunks 失败: %s", e)
             return 0
 
-    def update_rag_document_metadata(self, doc_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+    def update_rag_document_metadata(
+        self,
+        doc_id: str,
+        updates: Dict[str, Any],
+        owner_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Update chunk metadata without changing chunk ids or boundaries."""
         doc_id = str(doc_id or "").strip()
         allowed = {key: value for key, value in (updates or {}).items() if key in {
             "title", "source_url", "language", "domain", "tags", "metadata"
         }}
-        rows = self.load_rag_chunks_by_doc_ids([doc_id], limit=10000)
+        rows = self.load_rag_chunks_by_doc_ids([doc_id], limit=10000, owner_id=owner_id)
         if not doc_id or not rows:
             raise ValueError("文档不存在或没有可更新的 chunk")
         pg_ids = [int(row["pg_id"]) for row in rows]

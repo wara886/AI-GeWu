@@ -1,0 +1,697 @@
+:root {
+  --ui-radius-xs: 5px;
+  --ui-radius-sm: 6px;
+  --ui-radius-md: 8px;
+  --ui-radius-lg: 10px;
+  --ui-content-width: 900px;
+  --ui-ease: 160ms ease;
+}
+
+button,
+input,
+textarea,
+select {
+  letter-spacing: 0;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 58%, transparent);
+  outline-offset: 2px;
+}
+
+.sidebar {
+  width: 248px;
+  min-width: 248px;
+}
+
+.sidebar-logo {
+  min-height: 64px;
+  padding: 13px 14px;
+}
+
+.logo-mark {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--ui-radius-md);
+  background: var(--text);
+  color: var(--card);
+  font-size: 0;
+}
+
+.logo-name {
+  font-size: 14px;
+  font-weight: 720;
+}
+
+.logo-sub {
+  color: var(--text2);
+  font-size: 10px;
+}
+
+.sec-label {
+  padding: 13px 14px 6px;
+  color: var(--text2);
+  font-size: 10px;
+}
+
+.blackhole {
+  padding: 0 10px 10px;
+}
+
+.upload-zone {
+  min-height: 78px;
+  padding: 10px;
+  border-width: 1px;
+  border-radius: var(--ui-radius-md);
+  background: var(--surface2);
+}
+
+.upload-zone:hover,
+.upload-zone.drag {
+  background: color-mix(in srgb, var(--primary-l) 40%, var(--surface));
+}
+
+.doc-item,
+.vue-library-row,
+.session-item,
+.snapshot-item {
+  border-radius: var(--ui-radius-sm);
+}
+
+.controls-bar {
+  min-height: 52px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: 8px 14px;
+}
+
+.controls-modes,
+.controls-actions,
+.controls-context {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.controls-modes {
+  gap: 6px;
+  padding-right: 12px;
+  border-right: 1px solid var(--border);
+}
+
+.controls-actions {
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.controls-actions > *,
+.artifact-host,
+.memory-host {
+  flex: 0 0 auto;
+}
+
+.controls-actions::-webkit-scrollbar {
+  display: none;
+}
+
+.controls-context {
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.rag-toggle-wrap,
+.web-toggle-wrap,
+.tools-btn,
+.skill-hub-btn,
+.artifact-trigger,
+.memory-trigger,
+.theme-toggle,
+.account-btn {
+  min-height: 32px;
+  border-width: 1px;
+  border-radius: var(--ui-radius-md);
+  box-shadow: none;
+  transition:
+    border-color var(--ui-ease),
+    background var(--ui-ease),
+    color var(--ui-ease);
+}
+
+.rag-toggle-wrap,
+.web-toggle-wrap,
+.tools-btn,
+.skill-hub-btn,
+.theme-toggle {
+  padding: 5px 9px;
+}
+
+.artifact-trigger,
+.memory-trigger {
+  min-height: 32px;
+  padding: 5px 9px;
+}
+
+.toggle-label,
+.tools-btn,
+.skill-hub-btn,
+.artifact-trigger,
+.memory-trigger,
+.theme-toggle,
+.account-btn {
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.controls-right {
+  display: none;
+}
+
+.runtime-status {
+  margin-left: 0;
+}
+
+.status-pill {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--ui-radius-xs);
+  font-size: 10px;
+}
+
+.account-btn {
+  max-width: 124px;
+  overflow: hidden;
+  padding: 5px 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.messages {
+  gap: 16px;
+  padding: 22px 24px 28px;
+}
+
+.welcome {
+  flex: 0 1 auto;
+  min-height: min(420px, 62vh);
+  justify-content: flex-end;
+  padding: 44px 28px 54px;
+}
+
+.welcome-emoji {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 18px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 10px 26px var(--shadow);
+  font-size: 0;
+}
+
+.welcome-title {
+  margin-bottom: 7px;
+  font-size: 21px;
+  font-weight: 720;
+}
+
+.welcome-desc {
+  max-width: 500px;
+  color: var(--text2);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.msg-row {
+  width: min(100%, var(--ui-content-width));
+  margin-inline: auto;
+  gap: 11px;
+}
+
+.msg-body {
+  width: min(100%, 780px);
+  max-width: calc(100% - 42px);
+  gap: 3px;
+}
+
+.msg-row.user .msg-body {
+  width: auto;
+  max-width: min(72%, 680px);
+}
+
+.avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--ui-radius-md);
+  font-size: 11px;
+}
+
+.avatar.ai {
+  background: var(--text);
+  color: var(--card);
+}
+
+.avatar.user {
+  background: var(--surface);
+  color: var(--text2);
+  border: 1px solid var(--border);
+}
+
+.msg-name {
+  color: var(--text2);
+  font-size: 10px;
+}
+
+.bubble {
+  font-size: 14px;
+  line-height: 1.68;
+}
+
+.bubble.ai {
+  padding: 3px 0 5px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.bubble.user {
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--primary) 54%, var(--border));
+  border-radius: var(--ui-radius-md) var(--ui-radius-xs) var(--ui-radius-md) var(--ui-radius-md);
+  background: var(--primary);
+  box-shadow: none;
+}
+
+.message-feedback {
+  min-height: 26px;
+  margin-top: 2px;
+}
+
+.think-wrap,
+.vue-source-panel {
+  margin: 5px 0 7px;
+  border-radius: var(--ui-radius-md);
+  background: var(--surface);
+}
+
+.think-header,
+.vue-source-header {
+  min-height: 36px;
+  padding: 7px 10px;
+  background: var(--surface2);
+}
+
+.think-label,
+.vue-source-header {
+  font-size: 11px;
+}
+
+.think-badge,
+.vue-source-count,
+.step-type {
+  border-radius: var(--ui-radius-xs);
+}
+
+.think-body.open,
+.vue-source-list {
+  gap: 0;
+  padding: 0 10px 8px;
+  background: var(--surface);
+}
+
+.step-row {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  gap: 10px;
+  padding: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--border2);
+  border-radius: 0;
+  background: transparent;
+}
+
+.step-type {
+  min-width: 0;
+  padding: 2px 5px;
+  font-size: 9px;
+}
+
+.step-content {
+  line-height: 1.48;
+}
+
+.step-meta {
+  margin-top: 3px;
+  font-size: 10px;
+}
+
+.vue-source-summary {
+  padding: 8px 0;
+  border-top: 1px solid var(--border2);
+}
+
+.vue-source-card {
+  padding: 9px 0;
+  border: 0;
+  border-top: 1px solid var(--border2);
+  border-radius: 0;
+  background: transparent;
+}
+
+.vue-source-meta span,
+.vue-skill-permissions span,
+.skill-tag {
+  border-radius: var(--ui-radius-xs);
+}
+
+.input-area {
+  padding: 10px 20px 12px;
+  background: color-mix(in srgb, var(--card) 94%, var(--bg));
+}
+
+.vue-chat-input > * {
+  width: min(100%, var(--ui-content-width));
+  margin-inline: auto;
+}
+
+.input-box {
+  min-height: 46px;
+  padding: 11px 14px;
+  border-width: 1px;
+  border-radius: var(--ui-radius-lg);
+  background: var(--surface);
+  box-shadow: 0 4px 14px var(--shadow);
+}
+
+.input-box:focus {
+  background: var(--surface);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--primary) 10%, transparent),
+    0 5px 18px var(--shadow);
+}
+
+.send-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: var(--ui-radius-lg);
+  box-shadow: none;
+}
+
+.attachment-button {
+  bottom: 7px;
+  left: 9px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--ui-radius-md);
+  background: transparent;
+}
+
+.attachment-chip,
+.attachment-thumbnail,
+.attachment-lightbox-dialog {
+  border-radius: var(--ui-radius-md);
+}
+
+.attachment-chip {
+  background: var(--surface);
+}
+
+.attachment-scope {
+  min-height: 30px;
+  margin-bottom: 7px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-md);
+  background: var(--surface2);
+}
+
+.attachment-scope select {
+  border-radius: var(--ui-radius-sm);
+}
+
+.hint-chip {
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+}
+
+.hint-chip:hover {
+  background: var(--surface);
+  transform: none;
+}
+
+.vue-input-mode {
+  border-radius: var(--ui-radius-sm);
+}
+
+.skill-hub-modal.vue-skill-modal,
+.artifact-drawer,
+.memory-drawer {
+  border-radius: var(--ui-radius-lg);
+}
+
+.skill-hub-head.vue-skill-head,
+.artifact-header,
+.memory-header {
+  background: var(--surface);
+}
+
+.skill-hub-kicker {
+  display: none;
+}
+
+.skill-card.vue-skill-card,
+.artifact-row,
+.memory-row,
+.background-task-row {
+  border-radius: var(--ui-radius-md);
+  box-shadow: none;
+}
+
+.artifact-trigger:focus-visible,
+.memory-trigger:focus-visible,
+.skill-hub-btn:focus-visible,
+.theme-toggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 58%, transparent);
+  outline-offset: 2px;
+}
+
+.vue-doc-icon-button:disabled {
+  cursor: wait;
+}
+
+@media (max-width: 1180px) {
+  .controls-context .runtime-status {
+    display: none;
+  }
+
+  .controls-bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .artifact-trigger-label,
+  .memory-trigger span {
+    display: none;
+  }
+
+  .artifact-trigger,
+  .memory-trigger {
+    width: 32px;
+    padding: 0;
+  }
+
+  .vue-skill-trigger {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .vue-skill-trigger > span:not(.vue-skill-count),
+  .theme-toggle > span:last-child {
+    display: none;
+  }
+
+  .theme-toggle {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (min-width: 761px) and (max-width: 900px) {
+  .tools-btn {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .tools-btn > span:not(#toolsIconRoot):not(.tool-count) {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  body {
+    min-width: 320px;
+  }
+
+  .sidebar {
+    position: relative;
+    max-height: 84px;
+    transition: max-height var(--ui-ease);
+  }
+
+  .sidebar:has(.vue-section-toggle[aria-expanded="true"]) {
+    max-height: min(46vh, 360px);
+    overflow-y: auto;
+  }
+
+  .vue-documents > .library-label,
+  .vue-library-documents,
+  #sidebar-sessions-root,
+  #sidebar-snapshots-root {
+    display: none !important;
+  }
+
+  .sidebar-logo {
+    min-height: 52px;
+    padding: 9px 12px;
+  }
+
+  .controls-bar {
+    display: flex;
+    min-height: 0;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 7px 8px;
+  }
+
+  .controls-modes {
+    width: 100%;
+    padding: 0 0 6px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .controls-modes > button {
+    flex: 1 1 0;
+    min-height: 38px;
+  }
+
+  .controls-actions {
+    flex: 1 1 0;
+    gap: 5px;
+    padding-bottom: 1px;
+  }
+
+  .controls-actions > *,
+  .controls-actions .tools-btn-wrap {
+    flex: 0 0 auto;
+    width: auto;
+  }
+
+  .controls-actions .tools-btn,
+  .controls-actions .skill-hub-btn,
+  .controls-actions .theme-toggle {
+    width: auto;
+    min-height: 38px;
+  }
+
+  .controls-context {
+    flex: 0 0 auto;
+  }
+
+  .controls-context .account-wrap {
+    grid-column: auto;
+    margin: 0;
+  }
+
+  .account-btn {
+    width: auto;
+    max-width: 90px;
+    min-height: 38px;
+  }
+
+  .tool-picker {
+    top: 154px;
+    max-height: calc(100vh - 164px);
+  }
+
+  .messages {
+    gap: 13px;
+    padding: 16px 12px 20px;
+  }
+
+  .welcome {
+    min-height: min(340px, 54vh);
+    padding: 30px 16px 36px;
+  }
+
+  .welcome-title {
+    font-size: 19px;
+  }
+
+  .welcome-desc {
+    max-width: 34rem;
+    font-size: 13px;
+  }
+
+  .msg-body {
+    max-width: calc(100% - 39px);
+  }
+
+  .msg-row.user .msg-body {
+    max-width: calc(100% - 48px);
+  }
+
+  .bubble {
+    font-size: 14px;
+  }
+
+  .step-row {
+    grid-template-columns: 58px minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .input-area {
+    padding: 9px 10px calc(10px + env(safe-area-inset-bottom));
+  }
+
+  .input-box {
+    font-size: 16px;
+  }
+
+  .attachment-scope {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .attachment-scope small {
+    flex: 1 1 100%;
+  }
+
+  .skill-hub-modal.vue-skill-modal,
+  .artifact-drawer,
+  .memory-drawer {
+    border-radius: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

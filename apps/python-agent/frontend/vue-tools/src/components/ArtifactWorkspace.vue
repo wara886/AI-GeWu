@@ -106,7 +106,18 @@
                     <ExternalLink v-else :size="16" aria-hidden="true" />
                     <span>{{ actionLabel(item) }}</span>
                   </button>
-                  <button v-if="item.workspace_file_id" class="vue-doc-icon-button danger" type="button" title="删除产物" :aria-label="`删除：${item.title}`" @click="removeWorkspaceItem(item)"><Trash2 :size="15" /></button>
+                  <button
+                    v-if="item.workspace_file_id"
+                    class="vue-doc-icon-button danger"
+                    type="button"
+                    :disabled="isDeleting(item)"
+                    :title="isDeleting(item) ? '正在删除产物' : '删除产物'"
+                    :aria-label="isDeleting(item) ? `正在删除：${item.title}` : `删除：${item.title}`"
+                    @click="removeWorkspaceItem(item)"
+                  >
+                    <LoaderCircle v-if="isDeleting(item)" :size="15" class="spinning" aria-hidden="true" />
+                    <Trash2 v-else :size="15" aria-hidden="true" />
+                  </button>
                 </div>
               </article>
             </div>
@@ -147,6 +158,7 @@ const taskStore = useBackgroundTaskStore()
 const open = ref(false)
 const activeTab = ref('all')
 const query = ref('')
+const deletingIds = ref([])
 
 const category = kind => {
   if (kind === 'document') return 'documents'
@@ -249,12 +261,21 @@ async function handleItem(item) {
 }
 
 async function removeWorkspaceItem(item) {
+  const id = String(item.workspace_file_id || item.id || '')
+  if (!id || deletingIds.value.includes(id)) return
+  deletingIds.value.push(id)
   try {
     await store.deleteWorkspaceItem(item)
     taskStore.load()
   } catch (error) {
     store.error = error.message || '产物删除失败'
+  } finally {
+    deletingIds.value = deletingIds.value.filter(value => value !== id)
   }
+}
+
+function isDeleting(item) {
+  return deletingIds.value.includes(String(item.workspace_file_id || item.id || ''))
 }
 
 function handleEscape(event) {

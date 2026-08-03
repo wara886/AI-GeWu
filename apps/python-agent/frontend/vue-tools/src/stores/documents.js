@@ -1,10 +1,24 @@
 import { defineStore } from 'pinia'
-import { fetchJson, hasAuthToken, request } from '../api'
+import { bridge, currentUserId, fetchJson, hasAuthToken, request } from '../api'
+
+function selectionKey() {
+  return `agi_selected_rag_documents:${currentUserId()}`
+}
+
+function readSelection() {
+  try {
+    const value = JSON.parse(localStorage.getItem(selectionKey()) || '[]')
+    return Array.isArray(value) ? value.map(String).filter(Boolean) : []
+  } catch {
+    return []
+  }
+}
 
 export const useDocumentStore = defineStore('documents', {
   state: () => ({
     uploaded: [], library: [], loading: false, uploading: false,
     removingIds: [], ingestingIds: [], error: '', notice: '',
+    selectedIds: readSelection(),
   }),
   actions: {
     async load() {
@@ -23,15 +37,36 @@ export const useDocumentStore = defineStore('documents', {
             if (![401, 403].includes(Number(error?.status || 0))) throw error
           }
         }
-        const library = await fetchJson('/api/documents?limit=100')
+        const library = hasAuthToken()
+          ? await fetchJson('/api/documents?limit=100')
+          : { documents: [] }
         this.uploaded = Array.isArray(uploaded) ? uploaded : (uploaded.documents || [])
         const documents = Array.isArray(library) ? library : (library.documents || [])
         this.library = documents.filter(item => !/^(REST Smoke|UX Smoke Report)$/i.test(String(item.title || '').trim()))
+        const available = new Set(
+          [...this.uploaded, ...this.library]
+            .map(item => String(item.id || item.doc_id || item.doc_hash || ''))
+            .filter(Boolean)
+        )
+        this.selectedIds = readSelection().filter(id => available.has(id))
+        this.syncSelection()
       } catch (error) {
         this.error = error.message || '文档加载失败'
       } finally {
         this.loading = false
       }
+    },
+    syncSelection() {
+      localStorage.setItem(selectionKey(), JSON.stringify(this.selectedIds))
+      bridge().setSelectedDocumentIds?.(this.selectedIds)
+    },
+    toggleSelection(documentId) {
+      const id = String(documentId || '')
+      if (!id) return
+      this.selectedIds = this.selectedIds.includes(id)
+        ? this.selectedIds.filter(item => item !== id)
+        : [...this.selectedIds, id]
+      this.syncSelection()
     },
     async upload(file) {
       this.uploading = true
@@ -60,6 +95,8 @@ export const useDocumentStore = defineStore('documents', {
       const previous = this.uploaded.slice()
       this.removingIds.push(documentId)
       this.uploaded = this.uploaded.filter(item => String(item.doc_id || item.doc_hash || '') !== String(documentId))
+      this.selectedIds = this.selectedIds.filter(id => id !== String(documentId))
+      this.syncSelection()
       this.error = ''
       try {
         const response = await request(`/api/documents/${encodeURIComponent(documentId)}`, { method: 'DELETE' })

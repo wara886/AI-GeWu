@@ -181,9 +181,9 @@ services:
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       TAVILY_API_URL: ${TAVILY_API_URL:-https://api.tavily.com/search}
       AGI_MCP_ALLOW_PRIVATE_ENDPOINTS: ${AGI_MCP_ALLOW_PRIVATE_ENDPOINTS:-false}
-      # The app container has no Docker CLI/socket. Keep execution inside its
-      # existing container boundary by default; `mock` disables execution.
-      AGI_SANDBOX_BACKEND: ${AGI_SANDBOX_BACKEND:-local}
+      # The app container has no Docker socket. Fail closed instead of claiming
+      # local execution has Docker-grade network and resource isolation.
+      AGI_SANDBOX_BACKEND: ${AGI_SANDBOX_BACKEND:-disabled}
       AGI_SANDBOX_IMAGE: ${AGI_SANDBOX_IMAGE:-python:3.11-alpine}
       AGI_SANDBOX_TIMEOUT_S: ${AGI_SANDBOX_TIMEOUT_S:-10}
       AGI_SANDBOX_MAX_OUTPUT: ${AGI_SANDBOX_MAX_OUTPUT:-4000}
@@ -192,6 +192,7 @@ services:
       AGI_SANDBOX_MAX_PIDS: ${AGI_SANDBOX_MAX_PIDS:-64}
       AGI_SANDBOX_NETWORK_DISABLED: ${AGI_SANDBOX_NETWORK_DISABLED:-true}
       AGI_SANDBOX_READ_ONLY_ROOTFS: ${AGI_SANDBOX_READ_ONLY_ROOTFS:-true}
+      AGI_SANDBOX_ALLOW_UNSAFE_LOCAL: ${AGI_SANDBOX_ALLOW_UNSAFE_LOCAL:-false}
       AGI_NEO4J_ENABLED: "true"
       AGI_NEO4J_URI: bolt://neo4j:7687
       AGI_NEO4J_USER: ${AGI_NEO4J_USER:-neo4j}

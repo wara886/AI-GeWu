@@ -1,15 +1,17 @@
 import { createApp, defineCustomElement } from 'vue'
-import { Wrench } from '@lucide/vue'
+import { Contrast, Sparkles, Wrench } from '@lucide/vue'
 import { createPinia } from 'pinia'
 import ArtifactWorkspace from './components/ArtifactWorkspace.vue'
 import ChatInput from './components/ChatInput.vue'
 import MessageBubbleElement from './components/MessageBubble.ce.vue'
+import MemoryCenter from './components/MemoryCenter.vue'
 import SidebarDocuments from './components/SidebarDocuments.vue'
 import SidebarSessions from './components/SidebarSessions.vue'
 import SidebarSnapshots from './components/SidebarSnapshots.vue'
 import SkillHub from './components/SkillHub.vue'
 import SourcePanelElement from './components/SourcePanel.ce.vue'
 import ThinkPanelElement from './components/ThinkPanel.ce.vue'
+import ToolIconElement from './components/ToolIcon.ce.vue'
 import { bridge } from './api'
 import { useAuthStore } from './stores/auth'
 import { useChatStore } from './stores/chat'
@@ -19,6 +21,14 @@ import { useSnapshotStore } from './stores/snapshots'
 import { useSkillStore } from './stores/skills'
 import './styles.css'
 
+function mountIcon(id, component, props) {
+  const target = document.getElementById(id)
+  if (target && !target.dataset.vueIconMounted) {
+    target.dataset.vueIconMounted = 'true'
+    createApp(component, { ...props, 'aria-hidden': 'true' }).mount(target)
+  }
+}
+
 if (!customElements.get('agi-think-panel')) {
   customElements.define('agi-think-panel', defineCustomElement(ThinkPanelElement, { shadowRoot: false }))
 }
@@ -27,6 +37,9 @@ if (!customElements.get('agi-source-panel')) {
 }
 if (!customElements.get('agi-message-bubble')) {
   customElements.define('agi-message-bubble', defineCustomElement(MessageBubbleElement, { shadowRoot: false }))
+}
+if (!customElements.get('agi-tool-icon')) {
+  customElements.define('agi-tool-icon', defineCustomElement(ToolIconElement, { shadowRoot: false }))
 }
 
 const mountPoint = document.getElementById('artifact-workspace-root')
@@ -60,6 +73,10 @@ if (mountPoint) {
     createApp(SidebarDocuments).use(pinia).mount(documentMountPoint)
     document.body.classList.add('vue-sidebar-documents-ready')
   }
+  const memoryMountPoint = document.getElementById('memory-center-root')
+  if (memoryMountPoint) {
+    createApp(MemoryCenter).use(pinia).mount(memoryMountPoint)
+  }
   const sidebarMountPoint = document.getElementById('sidebar-sessions-root')
   if (sidebarMountPoint) {
     createApp(SidebarSessions).use(pinia).mount(sidebarMountPoint)
@@ -84,5 +101,11 @@ if (mountPoint) {
   if (toolsIconMountPoint) {
     createApp(Wrench, { size: 14, strokeWidth: 1.9, 'aria-hidden': 'true' }).mount(toolsIconMountPoint)
   }
+  mountIcon('logoIconRoot', Sparkles, { size: 18, strokeWidth: 1.9 })
+  mountIcon('welcomeIconRoot', Sparkles, { size: 30, strokeWidth: 1.7 })
+  mountIcon('themeIconRoot', Contrast, { size: 14, strokeWidth: 1.9 })
+  window.addEventListener('agi:welcome-reset', () => {
+    mountIcon('welcomeIconRoot', Sparkles, { size: 30, strokeWidth: 1.7 })
+  })
   window.dispatchEvent(new CustomEvent('agi:vue-ready'))
 }

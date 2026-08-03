@@ -4,6 +4,9 @@ llm:
   model: your-llm-model-name
   temperature: 0.7
   timeout_s: 200
+  context_budget_enabled: true
+  context_window_tokens: 32768
+  reserved_output_tokens: 4096
 
 embedding:
   provider: local
@@ -147,7 +150,7 @@ graph_runtime:
 
 sandbox:
   # Host-side Python runs use an ephemeral Docker container for every command.
-  # docker-compose overrides this to local because the app is already isolated.
+  # Compose fails closed unless an isolated Docker execution service is supplied.
   backend: docker
   image: python:3.11-alpine
   timeout_s: 10
@@ -157,6 +160,7 @@ sandbox:
   max_pids: 64
   network_disabled: true
   read_only_rootfs: true
+  allow_unsafe_local: false
 
 server:
   port: "8080"

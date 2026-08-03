@@ -4,8 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI-GeWu 助手</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260728-gewu1">
+<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260731-p5">
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1046,7 +1047,7 @@ body {
 .typing span {
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--text3);
-  animation: bounce 1.2s infinite;
+  animation: typing-pulse 1.2s ease-in-out infinite;
 }
 .typing span:nth-child(2) { animation-delay: .18s; }
 .typing span:nth-child(3) { animation-delay: .36s; }
@@ -1083,9 +1084,9 @@ body {
   padding: 2px 5px;
   font-weight: 700;
 }
-@keyframes bounce {
-  0%,60%,100% { transform: translateY(0); opacity: .6; }
-  30% { transform: translateY(-5px); opacity: 1; }
+@keyframes typing-pulse {
+  0%,100% { transform: scale(.88); opacity: .42; }
+  50% { transform: scale(1); opacity: 1; }
 }
 
 /* ════════════════════════════════════
@@ -1489,7 +1490,6 @@ body {
   height: 100%;
   border-radius: inherit;
   background: var(--primary);
-  transition: width .25s ease;
 }
 .paper-task-actions {
   justify-content: flex-end;
@@ -2083,13 +2083,14 @@ body {
   }
 }
 </style>
+<link rel="stylesheet" href="/assets/ui-polish.css?v=20260731-p5">
 </head>
 <body>
 
 <!-- ═══════════════ SIDEBAR ═══════════════ -->
 <aside class="sidebar">
   <div class="sidebar-logo">
-    <div class="logo-mark">✦</div>
+    <div class="logo-mark" id="logoIconRoot" aria-hidden="true"></div>
     <div>
       <div class="logo-name">AI-GeWu 助手</div>
       <div class="logo-sub">个人研究 Agent 工作台</div>
@@ -2140,79 +2141,86 @@ body {
 
   <!-- Controls -->
   <div class="controls-bar">
-    <button class="rag-toggle-wrap" id="ragToggle" type="button" onclick="toggleRAG()" aria-pressed="false">
-      <div class="toggle-pill"></div>
-      <span class="toggle-label">技术知识库</span>
-    </button>
-
-    <button class="web-toggle-wrap" id="webToggle" type="button" onclick="toggleWeb()" aria-pressed="false">
-      <div class="toggle-pill"></div>
-      <span class="toggle-label">联网增强</span>
-    </button>
-
-    <div class="tools-btn-wrap" id="toolsBtnWrap">
-      <button class="tools-btn" id="toolsBtn" type="button" onclick="toggleToolPicker()" aria-label="工具，未选择" aria-expanded="false">
-        <span id="toolsIconRoot" aria-hidden="true"></span>
-        <span>工具</span>
-        <span class="tool-count" id="toolCount" style="display:none">0</span>
+    <div class="controls-modes" aria-label="回答模式">
+      <button class="rag-toggle-wrap" id="ragToggle" type="button" onclick="toggleRAG()" aria-pressed="false">
+        <div class="toggle-pill"></div>
+        <span class="toggle-label">技术知识库</span>
       </button>
-      <div class="tool-picker" id="toolPicker" aria-hidden="true" inert>
-        <div class="picker-title">选择工具（支持多选）</div>
-        <div id="pickerItems"></div>
-        <div class="picker-divider"></div>
-        <button class="mcp-add-btn" type="button" onclick="toggleMCPForm()">＋ 接入 MCP 工具</button>
-        <div class="mcp-form" id="mcpForm" aria-hidden="true" inert>
-          <div class="mcp-note">仅支持 HTTP(S) 公网端点。本机、内网和保留地址默认禁用。</div>
-          <label class="mcp-field-label" for="mcpName">工具名称</label>
-          <input class="mcp-input" id="mcpName" placeholder="英文，如 my_tool" autocomplete="off">
-          <label class="mcp-field-label" for="mcpDesc">工具描述</label>
-          <input class="mcp-input" id="mcpDesc" placeholder="简要说明工具用途" autocomplete="off">
-          <label class="mcp-field-label" for="mcpEndpoint">HTTP 端点</label>
-          <input class="mcp-input" id="mcpEndpoint" type="url" inputmode="url" placeholder="https://example.com/tool" autocomplete="url" oninput="clearMCPStatus()">
-          <label class="mcp-private-optin">
-            <input id="mcpAllowPrivate" type="checkbox" onchange="clearMCPStatus()">
-            <span>服务端已显式开启私网访问（AGI_MCP_ALLOW_PRIVATE_ENDPOINTS）</span>
-          </label>
-          <div class="mcp-status" id="mcpStatus" role="status" aria-live="polite"></div>
-          <div class="mcp-actions">
-            <button class="mcp-test" id="mcpTestBtn" type="button" onclick="testMCPConnection()">测试连接</button>
-            <button class="mcp-submit" id="mcpSubmitBtn" type="button" onclick="submitMCPTool()">注册</button>
+
+      <button class="web-toggle-wrap" id="webToggle" type="button" onclick="toggleWeb()" aria-pressed="false">
+        <div class="toggle-pill"></div>
+        <span class="toggle-label">联网增强</span>
+      </button>
+    </div>
+
+    <div class="controls-actions" aria-label="工作区工具">
+      <div class="tools-btn-wrap" id="toolsBtnWrap">
+        <button class="tools-btn" id="toolsBtn" type="button" onclick="toggleToolPicker()" aria-label="工具，未选择" aria-expanded="false">
+          <span id="toolsIconRoot" aria-hidden="true"></span>
+          <span>工具</span>
+          <span class="tool-count" id="toolCount" style="display:none">0</span>
+        </button>
+        <div class="tool-picker" id="toolPicker" aria-hidden="true" inert>
+          <div class="picker-title">选择工具（支持多选）</div>
+          <div id="pickerItems"></div>
+          <div class="picker-divider"></div>
+          <button class="mcp-add-btn" type="button" onclick="toggleMCPForm()">＋ 接入 MCP 工具</button>
+          <div class="mcp-form" id="mcpForm" aria-hidden="true" inert>
+            <div class="mcp-note">仅支持 HTTP(S) 公网端点。本机、内网和保留地址默认禁用。</div>
+            <label class="mcp-field-label" for="mcpName">工具名称</label>
+            <input class="mcp-input" id="mcpName" placeholder="英文，如 my_tool" autocomplete="off">
+            <label class="mcp-field-label" for="mcpDesc">工具描述</label>
+            <input class="mcp-input" id="mcpDesc" placeholder="简要说明工具用途" autocomplete="off">
+            <label class="mcp-field-label" for="mcpEndpoint">HTTP 端点</label>
+            <input class="mcp-input" id="mcpEndpoint" type="url" inputmode="url" placeholder="https://example.com/tool" autocomplete="url" oninput="clearMCPStatus()">
+            <label class="mcp-private-optin">
+              <input id="mcpAllowPrivate" type="checkbox" onchange="clearMCPStatus()">
+              <span>服务端已显式开启私网访问（AGI_MCP_ALLOW_PRIVATE_ENDPOINTS）</span>
+            </label>
+            <div class="mcp-status" id="mcpStatus" role="status" aria-live="polite"></div>
+            <div class="mcp-actions">
+              <button class="mcp-test" id="mcpTestBtn" type="button" onclick="testMCPConnection()">测试连接</button>
+              <button class="mcp-submit" id="mcpSubmitBtn" type="button" onclick="submitMCPTool()">注册</button>
+            </div>
           </div>
         </div>
       </div>
+
+      <button class="skill-hub-btn legacy-skill-hub-ui" id="skillHubBtn" type="button" onclick="openSkillHub()" aria-expanded="false" aria-controls="skillHubBackdrop">
+        <span>Skill 广场</span>
+      </button>
+      <div id="skill-hub-root"></div>
+
+      <div id="artifact-workspace-root"></div>
+      <div id="memory-center-root"></div>
+
+      <button class="theme-toggle" id="themeToggle" type="button" onclick="cycleThemeMode()" aria-label="主题：自动">
+        <span class="theme-icon" id="themeIconRoot" aria-hidden="true"></span>
+        <span id="themeLabel">自动</span>
+      </button>
     </div>
 
-    <button class="skill-hub-btn legacy-skill-hub-ui" id="skillHubBtn" type="button" onclick="openSkillHub()" aria-expanded="false" aria-controls="skillHubBackdrop">
-      <span>Skill 广场</span>
-    </button>
-    <div id="skill-hub-root"></div>
-
-    <div id="artifact-workspace-root"></div>
-
-    <button class="theme-toggle" id="themeToggle" type="button" onclick="cycleThemeMode()" aria-label="主题：自动">
-      <span class="theme-icon" id="themeIcon">◐</span>
-      <span id="themeLabel">自动</span>
-    </button>
-
-    <div class="controls-right" id="modeHint">直接对话模式</div>
-    <div class="runtime-status" id="runtimeStatus">状态加载中</div>
-    <div class="account-wrap">
-      <button class="account-btn" id="accountBtn" onclick="toggleAccountPanel()">免登录</button>
-      <div class="account-panel" id="accountPanel" aria-hidden="true" inert>
-        <div class="account-label">可选登录</div>
-        <div class="account-note">免登录数据仅保存在本地匿名空间；登录后只读取当前账号的数据。</div>
-        <div class="auth-row">
-          <input class="user-input" id="authUsername" placeholder="用户名" maxlength="32">
-          <input class="user-input" id="authPassword" placeholder="密码" type="password" maxlength="64">
-        </div>
-        <div class="auth-actions">
-          <button class="auth-btn primary" onclick="loginUser()">登录</button>
-          <button class="auth-btn" onclick="registerUser()">注册</button>
-          <button class="auth-btn" onclick="logoutUser()">退出</button>
-        </div>
-        <div class="auth-status" id="authStatus">免登录：独立临时会话</div>
-        <div class="account-label">当前身份</div>
-        <input class="user-input" id="userIdInput" value="anonymous" maxlength="64" readonly aria-readonly="true">
+    <div class="controls-context">
+      <div class="controls-right" id="modeHint">直接对话模式</div>
+      <div class="runtime-status" id="runtimeStatus">状态加载中</div>
+      <div class="account-wrap">
+        <button class="account-btn" type="button" id="accountBtn" onclick="toggleAccountPanel()">免登录</button>
+        <form class="account-panel" id="accountPanel" aria-hidden="true" inert onsubmit="event.preventDefault(); loginUser()">
+          <div class="account-label">可选登录</div>
+          <div class="account-note">免登录数据仅保存在本地匿名空间；登录后只读取当前账号的数据。</div>
+          <div class="auth-row">
+            <input class="user-input" id="authUsername" placeholder="用户名" maxlength="32" autocomplete="username">
+            <input class="user-input" id="authPassword" placeholder="密码" type="password" maxlength="64" autocomplete="current-password">
+          </div>
+          <div class="auth-actions">
+            <button class="auth-btn primary" type="submit">登录</button>
+            <button class="auth-btn" type="button" onclick="registerUser()">注册</button>
+            <button class="auth-btn" type="button" onclick="logoutUser()">退出</button>
+          </div>
+          <div class="auth-status" id="authStatus">免登录：独立临时会话</div>
+          <div class="account-label">当前身份</div>
+          <input class="user-input" id="userIdInput" value="anonymous" maxlength="64" readonly aria-readonly="true">
+        </form>
       </div>
     </div>
   </div>
@@ -2220,7 +2228,7 @@ body {
   <!-- Messages -->
   <div class="messages" id="messages">
     <div class="welcome" id="welcome">
-      <div class="welcome-emoji">✦</div>
+      <div class="welcome-emoji" id="welcomeIconRoot" aria-hidden="true"></div>
       <div class="welcome-title">你好，有什么我能帮你的？</div>
       <div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div>
     </div>
@@ -2229,7 +2237,7 @@ body {
   <!-- Input -->
   <div class="input-area legacy-chat-input">
     <div class="input-row">
-      <textarea class="input-box" id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行…" rows="1"
+      <textarea class="input-box" id="input" placeholder="输入消息…" rows="1"
         onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
       <button class="send-btn" id="sendBtn" onclick="handleSendBtn()" aria-label="发送消息" title="发送">
         <svg class="send-icon send-icon-arrow" viewBox="0 0 24 24" aria-hidden="true">
@@ -2271,6 +2279,7 @@ body {
 // ══════════════════════════════════════════
 let ragOn = false;
 let webOn = false;
+let selectedRagDocumentIds = [];
 let readonlyRecoveryOn = false;
 let readonlyRecoveryDelayMs = 30000;
 let selectedTools = [];   // names of checked tools
@@ -2413,19 +2422,17 @@ function cycleThemeMode() {
 
 function updateThemeButton() {
   const button = document.getElementById('themeToggle');
-  const icon = document.getElementById('themeIcon');
   const label = document.getElementById('themeLabel');
-  if (!button || !icon || !label) return;
+  if (!button || !label) return;
   const resolved = resolvedThemeMode();
   const meta = {
-    auto: ['◐', `自动·${resolved === 'dark' ? '深色' : '浅色'}`, `主题：自动，当前${resolved === 'dark' ? '深色' : '浅色'}`],
-    light: ['☼', '浅色', '主题：浅色'],
-    dark: ['☾', '深色', '主题：深色'],
+    auto: [`自动·${resolved === 'dark' ? '深色' : '浅色'}`, `主题：自动，当前${resolved === 'dark' ? '深色' : '浅色'}`],
+    light: ['浅色', '主题：浅色'],
+    dark: ['深色', '主题：深色'],
   }[normalizeThemeMode(themeMode)];
-  icon.textContent = meta[0];
-  label.textContent = meta[1];
-  button.setAttribute('aria-label', meta[2]);
-  button.title = `${meta[2]}；点击切换`;
+  label.textContent = meta[0];
+  button.setAttribute('aria-label', meta[1]);
+  button.title = `${meta[1]}；点击切换`;
 }
 
 if (themeMedia) {
@@ -2623,7 +2630,7 @@ async function verifyAuthSession() {
 // ══════════════════════════════════════════
 function newSession() {
   const id = Date.now().toString();
-  sessions.unshift({ id, title: '新对话', messages: [], multimodalContexts: [], ts: Date.now() });
+  sessions.unshift({ id, title: '新对话', messages: [], multimodalContexts: [], temporaryMemory: false, ts: Date.now() });
   if (sessions.length > 5) sessions = sessions.slice(0, 5);
   currentId = id;
   saveSessions();
@@ -2638,6 +2645,7 @@ function switchSession(id) {
   if (!sess) return;
   clearMessages();
   sess.messages.forEach(m => appendBubble(m.role, m.html, true));
+  syncServerAttachmentContexts(id);
   window.dispatchEvent(new CustomEvent('agi:sessions-changed'));
 }
 
@@ -2648,6 +2656,22 @@ function saveSessions() {
 
 function curSession() {
   return sessions.find(s => s.id === currentId);
+}
+
+function temporaryMemoryEnabled() {
+  return Boolean(curSession()?.temporaryMemory);
+}
+
+function setTemporaryMemory(enabled) {
+  const session = curSession();
+  if (!session) return false;
+  session.temporaryMemory = Boolean(enabled);
+  saveSessions();
+  updateModeHint();
+  window.dispatchEvent(new CustomEvent('agi:memory-mode-changed', {
+    detail: { temporary: session.temporaryMemory },
+  }));
+  return session.temporaryMemory;
 }
 
 function pushMessage(role, html) {
@@ -2707,6 +2731,35 @@ function currentMultimodalContexts() {
   return (stored.length ? stored : deriveMultimodalContextsFromMessages(session)).slice(-8);
 }
 
+async function syncServerAttachmentContexts(sessionId = currentId) {
+  if (!authToken || !sessionId || isFileMode) return [];
+  try {
+    const response = await fetch(
+      apiUrl(`/api/attachment-contexts?session_id=${encodeURIComponent(sessionId)}`),
+      { headers: authHeaders() }
+    );
+    if (!response.ok) return [];
+    const data = await response.json().catch(() => ({}));
+    const incoming = Array.isArray(data.items) ? data.items : [];
+    const session = sessions.find(item => item.id === sessionId);
+    if (!session || !incoming.length) return incoming;
+    const merged = [...(Array.isArray(session.multimodalContexts) ? session.multimodalContexts : [])];
+    for (const context of incoming) {
+      const stableId = context?.attachment_id || context?.artifact_id || context?.sha256 || context?.filename;
+      const index = merged.findIndex(item => (
+        item?.attachment_id || item?.artifact_id || item?.sha256 || item?.filename
+      ) === stableId);
+      if (index >= 0) merged[index] = context;
+      else merged.push(context);
+    }
+    session.multimodalContexts = merged.slice(-8);
+    saveSessions();
+    return incoming;
+  } catch (_) {
+    return [];
+  }
+}
+
 function rememberMultimodalContext(context) {
   const session = curSession();
   if (!session || !context?.answer) return;
@@ -2734,6 +2787,12 @@ function rememberMultimodalContext(context) {
 
 function deleteSession(e, id) {
   e.stopPropagation();
+  if (authToken && !isFileMode) {
+    fetch(apiUrl(`/api/attachment-contexts?session_id=${encodeURIComponent(id)}`), {
+      method: 'DELETE',
+      headers: authHeaders(),
+    }).catch(() => {});
+  }
   sessions = sessions.filter(s => s.id !== id);
   saveSessions();
   if (currentId === id) {
@@ -2913,6 +2972,11 @@ async function loadLibraryDocuments() {
     renderLibraryDocs('请通过 http://127.0.0.1:8080 打开应用');
     return;
   }
+  if (!authToken) {
+    libraryDocs = [];
+    renderLibraryDocs();
+    return;
+  }
   try {
     const data = await fetch(apiUrl('/api/documents?limit=6'), {
       headers: authHeaders()
@@ -3037,6 +3101,7 @@ async function loadSnapshots() {
 
 function snapshotStatusText(status = '') {
   const value = String(status || '').toLowerCase();
+  if (value.includes('waiting_for_user') || value.includes('waiting')) return '等待输入';
   if (value.includes('complete') || value === 'done') return '已完成';
   if (value.includes('run') || value.includes('progress')) return '执行中';
   if (value.includes('fail') || value.includes('error')) return '失败';
@@ -3301,7 +3366,6 @@ function statusPillHtml(label, ok) {
 }
 
 function renderPicker() {
-  const toolIcons = { get_time: '🕐', get_weather: '🌤️', search_web: '🔍', rag_search: '📚', exec_command: '⌘' };
   document.getElementById('pickerItems').innerHTML = availableTools.map(t => {
     const usable = isToolUsable(t);
     const reason = usable ? '' : toolUnavailableReason(t);
@@ -3309,7 +3373,7 @@ function renderPicker() {
     return `
       <label class="picker-item${usable ? '' : ' is-disabled'}"${reason ? ` title="${escAttr(reason)}"` : ''}>
         <input type="checkbox" value="${escAttr(name)}" onchange="onToolCheck()" ${selectedTools.includes(name)?'checked':''} ${usable?'':'disabled'} aria-label="${escAttr(name)}${usable ? '' : `，不可用：${reason}`}">
-        <span class="picker-item-icon" aria-hidden="true">${toolIcons[name] || '🔧'}</span>
+        <span class="picker-item-icon" aria-hidden="true"><agi-tool-icon name="${escAttr(name)}"></agi-tool-icon></span>
         <div class="picker-item-info">
           <div class="p-name">${escHtml(name)}${t.is_mcp ? '<span class="picker-item-mcp">MCP</span>' : ''}${usable ? '' : '<span class="picker-item-state">不可用</span>'}</div>
           <div class="p-desc">${escHtml(toolDisplayDescription(t))}</div>
@@ -3676,7 +3740,15 @@ function paperDigestDiagnosticsHtml(task = {}) {
   const funnels = task.discovery_funnel && typeof task.discovery_funnel === 'object' ? task.discovery_funnel : {};
   const statuses = task.source_status && typeof task.source_status === 'object' ? task.source_status : {};
   const errors = Array.isArray(task.discovery_errors) ? task.discovery_errors.slice(-3) : [];
-  if (!Object.keys(funnels).length && !Object.keys(statuses).length && !errors.length) return '';
+  const failure = task.failure && typeof task.failure === 'object' ? task.failure : {};
+  const failureLabels = {
+    timeout: '外部服务超时',
+    source_unavailable: '论文来源不足',
+    analysis_failed: '正文解析或模型分析失败',
+    report_failed: 'Word 生成或格式验收失败',
+    runtime_failed: '运行失败',
+  };
+  if (!Object.keys(funnels).length && !Object.keys(statuses).length && !errors.length && !failure.code) return '';
   const providerRows = Object.entries(statuses).map(([name, row = {}]) =>
     `${name}: ${row.status || 'unknown'} · 候选 ${Number(row.candidate_count || 0)} · 错误 ${Number(row.error_count || 0)}`
   );
@@ -3685,7 +3757,10 @@ function paperDigestDiagnosticsHtml(task = {}) {
     const failures = Object.entries(row.download_failures || {}).map(([kind, count]) => `${kind} ${count}`).join('、') || '0';
     return `${trackNames[track] || track}: 合并 ${Number(row.merged_unique || 0)} → 合格 ${Number(row.topically_eligible || 0)} → 下载 ${Number(row.download_succeeded || 0)}/${Number(row.download_attempted || 0)} → 入选 ${Number(row.selected || 0)}/${Number(row.requested || 0)}；下载失败 ${failures}`;
   });
-  const lines = [...providerRows, ...funnelRows, ...errors.map(item => `最近错误: ${item}`)];
+  const failureRows = failure.code
+    ? [`失败类型: ${failureLabels[failure.code] || failure.code} · 阶段 ${failure.stage || 'unknown'}${failure.recoverable ? ' · 可重试' : ''}`]
+    : [];
+  const lines = [...failureRows, ...providerRows, ...funnelRows, ...errors.map(item => `最近错误: ${item}`)];
   return `<details class="paper-task-diagnostics"><summary>检索诊断</summary>${lines.map(line => `<div>${escHtml(line)}</div>`).join('')}</details>`;
 }
 
@@ -3706,6 +3781,11 @@ function paperDigestTaskCardInnerHtml(task = {}) {
   };
   const statusClass = status === 'completed' ? '' : (status === 'failed' ? ' failed' : (['cancelled', 'interrupted'].includes(status) ? ' interrupted' : ' running'));
   const message = String(task.message || stages[stage] || (status === 'queued' ? '任务已进入队列，即将开始检索。' : '正在处理论文日报。'));
+  const partial = task.partial_result && typeof task.partial_result === 'object' ? task.partial_result : {};
+  const partialCount = Math.max(0, Number(partial.downloaded_papers || 0));
+  const partialNote = partialCount > 0 && !message.includes(`已保留 ${partialCount} 篇`)
+    ? ` 已保留 ${partialCount}/${Math.max(partialCount, Number(partial.expected_papers || 0))} 篇合法 PDF，可在产物工作区下载。`
+    : '';
   const reportReady = status === 'completed' && Boolean(task.artifacts?.report);
   const perTrack = Math.max(1, Number(task.papers_per_track || 2));
   const paperCount = Math.max(2, Number(task.paper_count || perTrack * 2));
@@ -3720,7 +3800,7 @@ function paperDigestTaskCardInnerHtml(task = {}) {
       <span class="paper-task-title">论文前沿日报</span>
       <span class="task-status${statusClass}">${escHtml(labels[status] || status)}</span>
     </div>
-    <div class="paper-task-message">${escHtml(status === 'failed' ? (task.error || message) : message)}</div>
+    <div class="paper-task-message">${escHtml(`${message}${partialNote}`)}</div>
     ${diagnostics}
     <div class="paper-task-progress" aria-label="任务进度 ${progress}%"><span style="width:${progress}%"></span></div>
     <div class="paper-task-actions"><span class="skill-meta">${progress}% · ${escHtml(countLabel)} · 共 ${paperCount} 篇</span>${actions}</div>`;
@@ -3909,20 +3989,22 @@ document.addEventListener('keydown', e => {
 
 function updateModeHint() {
   const el = document.getElementById('modeHint');
+  const memorySuffix = temporaryMemoryEnabled() ? ' · 临时会话' : '';
+  const documentSuffix = selectedRagDocumentIds.length ? ` · ${selectedRagDocumentIds.length} 篇资料` : '';
   if (selectedTools.length > 0) {
-    el.textContent = `工具模式 · ${selectedTools.join(', ')}`;
+    el.textContent = `工具模式 · ${selectedTools.join(', ')}${memorySuffix}${documentSuffix}`;
     el.style.color = 'var(--amber)';
   } else if (ragOn && webOn) {
-    el.textContent = '知识库 + 联网协同模式';
+    el.textContent = `知识库 + 联网协同模式${memorySuffix}${documentSuffix}`;
     el.style.color = 'var(--primary)';
   } else if (ragOn) {
-    el.textContent = '知识库增强模式';
+    el.textContent = `知识库增强模式${memorySuffix}${documentSuffix}`;
     el.style.color = 'var(--green)';
   } else if (webOn) {
-    el.textContent = '联网增强模式';
+    el.textContent = `联网增强模式${memorySuffix}${documentSuffix}`;
     el.style.color = 'var(--primary)';
   } else {
-    el.textContent = '直接对话模式';
+    el.textContent = `直接对话模式${memorySuffix}${documentSuffix}`;
     el.style.color = 'var(--text3)';
   }
   window.dispatchEvent(new CustomEvent('agi:chat-mode-changed', {
@@ -3935,7 +4017,8 @@ function updateModeHint() {
 // ══════════════════════════════════════════
 function clearMessages() {
   const el = document.getElementById('messages');
-  el.innerHTML = '<div class="welcome" id="welcome"><div class="welcome-emoji">✦</div><div class="welcome-title">你好，有什么我能帮你的？</div><div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div></div>';
+  el.innerHTML = '<div class="welcome" id="welcome"><div class="welcome-emoji" id="welcomeIconRoot" aria-hidden="true"></div><div class="welcome-title">你好，有什么我能帮你的？</div><div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div></div>';
+  window.dispatchEvent(new CustomEvent('agi:welcome-reset'));
 }
 
 function hideWelcome() {
@@ -4274,26 +4357,30 @@ function buildProcessPanelHtml({ label = 'AI-GeWu 助手', badgeText = '处理�
   return `<agi-think-panel label="${escAttr(label)}" badge="${escAttr(badgeText)}" tone="${escAttr(tone)}" payload="${escAttr(vuePanelPayload(cleanRows))}"${open ? ' initial-open' : ''}${running ? ' running' : ''}></agi-think-panel>`;
 }
 
-function processStepHtml(type, title, content = '', meta = '') {
+function processStepRow(type, title, content = '', meta = '') {
   const typeMap = {
-    thought: ['step-thought', '思考'],
-    action: ['step-action', '动作'],
-    observation: ['step-observation', '观察'],
-    final: ['step-final', '最终'],
-    sandbox: ['step-sandbox', '沙箱'],
-    retrieval: ['step-retrieval', '检索'],
-    memory: ['step-memory', '记忆'],
-    route: ['step-route', '模式'],
-    skill: ['step-action', 'Skill'],
+    thought: ['planning', 'thought', '思考'],
+    planning: ['planning', 'thought', '思考'],
+    action: ['action', 'action', '动作'],
+    observation: ['observation', 'observation', '观察'],
+    final: ['result', 'final', '结果'],
+    result: ['result', 'final', '结果'],
+    sandbox: ['sandbox', 'sandbox', '沙箱'],
+    retrieval: ['retrieval', 'retrieval', '检索'],
+    memory: ['observation', 'memory', '记忆'],
+    route: ['planning', 'route', '模式'],
+    skill: ['action', 'action', 'Skill'],
+    artifact: ['artifact', 'observation', '产物'],
   };
-  const [cls, label] = typeMap[type] || ['step-thought', type || '步骤'];
-  const titleHtml = title ? `<div class="step-title">${escHtml(title)}</div>` : '';
-  const contentHtml = content ? `<div>${escHtml(content)}</div>` : '';
-  const metaHtml = meta ? `<div class="step-meta">${escHtml(meta)}</div>` : '';
-  return `<div class="step-row">
-    <span class="step-type ${cls}">${escHtml(label)}</span>
-    <div class="step-content">${titleHtml}${contentHtml}${metaHtml}</div>
-  </div>`;
+  const [category, tone, label] = typeMap[type] || ['planning', 'thought', type || '步骤'];
+  return {
+    category,
+    tone,
+    label,
+    title: String(title || ''),
+    content: String(content || ''),
+    meta: String(meta || ''),
+  };
 }
 
 function toolNameLabel(name = '') {
@@ -4323,38 +4410,37 @@ function processRowsFromData(data) {
       memory: '记忆增强',
       multimodal: '多模态解析',
     }[mode] || mode;
-    rows.push(processStepHtml('thought', modeText, routeDetailText(diagnostics) || '已判断本次任务的处理路径'));
+    rows.push(processStepRow('planning', modeText, routeDetailText(diagnostics) || '已判断本次任务的处理路径'));
   }
 
   for (const s of steps) {
     const rawType = String(s.type || '').toLowerCase();
-    const rowType = rawType.includes('retrieval') ? 'retrieval'
+    const rowText = `${s.title || ''} ${s.content || ''}`.toLowerCase();
+    const rowType = rawType.includes('artifact') || /产物|artifact/.test(rowText) ? 'artifact'
+      : rawType.includes('retrieval') ? 'retrieval'
       : rawType.includes('action') ? 'action'
       : rawType.includes('observation') ? 'observation'
       : rawType.includes('final') ? 'final'
       : 'thought';
     const params = s.params && Object.keys(s.params).length > 0 ? JSON.stringify(s.params, null, 2) : '';
-    rows.push(processStepHtml(rowType, s.title || stepTitleText(s.type), s.content || '', params));
+    rows.push(processStepRow(rowType, s.title || stepTitleText(s.type), s.content || '', params));
   }
 
   if (toolCall && toolCall.tool_name && !steps.length) {
     const name = String(toolCall.tool_name || '');
     const isSandbox = /exec|python|shell|sandbox|command/i.test(name);
     const params = toolCall.params ? JSON.stringify(toolCall.params, null, 2) : '';
-    const sandboxHtml = isSandbox ? sandboxArtifactHtml(toolCall) : '';
-    if (sandboxHtml) {
-      rows.push(`<div class="step-row">
-        <span class="step-type step-sandbox">沙箱</span>
-        <div class="step-content">${sandboxHtml}</div>
-      </div>`);
+    const sandboxRow = isSandbox ? sandboxProcessRow(toolCall) : null;
+    if (sandboxRow) {
+      rows.push(sandboxRow);
     } else {
-      rows.push(processStepHtml(isSandbox ? 'sandbox' : 'action', toolNameLabel(name), params ? `参数：${params}` : '已调用工具'));
+      rows.push(processStepRow(isSandbox ? 'sandbox' : 'action', toolNameLabel(name), params ? `参数：${params}` : '已调用工具'));
     }
-    if (toolCall.tool_result && !sandboxHtml) {
+    if (toolCall.tool_result && !sandboxRow) {
       const observation = name === 'run_skill'
         ? '后台任务已创建，进度和产物会在任务卡片中持续更新。'
         : String(toolCall.tool_result).slice(0, 1200);
-      rows.push(processStepHtml('observation', name === 'run_skill' ? '任务状态' : '工具结果', observation));
+      rows.push(processStepRow('observation', name === 'run_skill' ? '任务状态' : '工具结果', observation));
     }
   }
 
@@ -4369,13 +4455,23 @@ function processRowsFromData(data) {
     const projectMarker = '/apps/python-agent/';
     const pathLabel = path.includes(projectMarker) ? path.split(projectMarker).pop() : path;
     const skillMeta = [`版本 ${skill?.version || '1.0.0'}`, permissions.length ? `权限 ${permissions.join('、')}` : '', adapters.length ? `适配层 ${adapters.join(' + ')}` : '', pathLabel ? `本地文件：${pathLabel}` : ''].filter(Boolean).join(' · ');
-    rows.push(processStepHtml('skill', skill?.name || skill?.id || '本地 Skill', detail, skillMeta));
+    rows.push(processStepRow('skill', skill?.name || skill?.id || '本地 Skill', detail, skillMeta));
+  }
+
+  if (sources.length && !fallbackToChat) {
+    const scope = diagnostics?.document_scope || {};
+    const selectedIds = Array.isArray(scope.selected_document_ids) ? scope.selected_document_ids : [];
+    const scopeText = scope.restricted
+      ? `限定 ${selectedIds.length} 篇资料 · 实际返回 ${Number(scope.matched_result_count ?? sources.length)} 条`
+      : `实际返回 ${sources.length} 条来源`;
+    rows.push(processStepRow('retrieval', retrievalTitleText(diagnostics, sources.length), scopeText, routeDetailText(diagnostics)));
   }
 
   const usage = data?.usage || {};
   const usageComponents = usage.components && typeof usage.components === 'object' ? usage.components : {};
   if (Number(usage.input_tokens || 0) || Number(usage.output_tokens || 0) || Object.keys(usageComponents).length) {
-    const tokenText = `输入 ${Number(usage.input_tokens || 0)} · 输出 ${Number(usage.output_tokens || 0)} · 缓存 ${Number(usage.cached_tokens || 0)}`;
+    const providerText = [usage.provider, usage.model].filter(Boolean).join(' / ');
+    const tokenText = `输入 ${Number(usage.input_tokens || 0)} · 输出 ${Number(usage.output_tokens || 0)} · 缓存 ${Number(usage.cached_tokens || 0)}${providerText ? ` · Provider ${providerText}` : ''}`;
     const version = Number(usage.summary_version || 0);
     const compressionTotal = Number(usage.compression_count_total ?? usage.compression_count ?? version);
     const costLabel = usage.cost_configured === true
@@ -4396,18 +4492,19 @@ function processRowsFromData(data) {
       ? `\n本轮压缩 ${Number(usage.compressed_message_count || 0)} 条消息 · ${Number(usage.compression_tokens_before || 0)} → ${Number(usage.compression_tokens_after || 0)} Token · 触发：${usage.compression_trigger_reason || '阈值'}`
       : '';
     const costText = `${costLabel} · ${summaryLabel}${usage.estimated ? ' · Token 含估算' : ''}${compressionDetail}${componentText ? `\n${componentText}` : ''}`;
-    rows.push(processStepHtml('memory', 'Token 与费用', tokenText, costText));
+    rows.push(processStepRow('memory', 'Token 与费用', tokenText, costText));
   }
 
   if (sources.length && !fallbackToChat) {
-    rows.push(processStepHtml('observation', '形成回答', '已基于检索来源整理最终答案。'));
+    const duration = Number(data?.task?.total_duration_ms || data?.task?.runtime?.total_duration_ms || 0);
+    rows.push(processStepRow('result', '形成回答', `已基于检索来源整理最终答案。${duration ? ` · 总耗时 ${duration}ms` : ''}`));
   } else if (fallbackToChat) {
-    rows.push(processStepHtml('retrieval', '知识库未命中', '已切换为通用模型回答。'));
-    rows.push(processStepHtml('observation', '形成回答', '以下内容由通用模型生成，不是知识库证据。'));
+    rows.push(processStepRow('retrieval', '知识库未命中', '已切换为通用模型回答。'));
+    rows.push(processStepRow('result', '形成回答', '以下内容由通用模型生成，不是知识库证据。'));
   }
 
-  if (routes.length && !rows.some(row => row.includes('知识库检索'))) {
-    rows.unshift(processStepHtml('route', '检索路由', routeDetailText(diagnostics)));
+  if (routes.length && !rows.some(row => row.category === 'retrieval')) {
+    rows.unshift(processStepRow('route', '检索路由', routeDetailText(diagnostics)));
   }
 
   return rows;
@@ -4415,10 +4512,26 @@ function processRowsFromData(data) {
 
 function routeDetailText(diagnostics = {}) {
   const routes = Array.isArray(diagnostics?.active_routes) ? diagnostics.active_routes : [];
+  const failed = Array.isArray(diagnostics?.failed_routes) ? diagnostics.failed_routes : [];
   const parts = [];
   if (routes.length) parts.push(`召回：${routes.join(' + ')}`);
+  if (failed.length) parts.push(`不可用：${failed.join(' + ')}`);
+  if (diagnostics?.fallback) parts.push(`降级：${diagnostics.fallback}`);
   if (Number(diagnostics?.result_count || 0)) parts.push(`候选：${Number(diagnostics.result_count)}`);
+  const scope = diagnostics?.document_scope || {};
+  if (scope.restricted) {
+    const selected = Array.isArray(scope.selected_document_ids) ? scope.selected_document_ids : [];
+    parts.push(`范围：${selected.length} 篇指定资料`);
+  }
   if (diagnostics?.fallback_to_chat) parts.push('知识库未命中，以下为通用模型生成');
+  const timings = diagnostics?.timings_ms && typeof diagnostics.timings_ms === 'object'
+    ? diagnostics.timings_ms
+    : {};
+  const timingEntries = Object.entries(timings)
+    .filter(([, value]) => Number(value) > 0)
+    .slice(0, 4)
+    .map(([name, value]) => `${name.replace(/_ms$/, '')} ${Number(value)}ms`);
+  if (timingEntries.length) parts.push(`耗时：${timingEntries.join(' / ')}`);
   return parts.join(' · ');
 }
 
@@ -4460,40 +4573,29 @@ function processPanelMeta(data) {
   return { label: 'AI-GeWu 助手', badgeText: '处理过程', badgeClass: 'badge-react' };
 }
 
-function sandboxArtifactHtml(toolCall = {}) {
-  if (toolCall.tool_name !== 'exec_command') return '';
+function sandboxProcessRow(toolCall = {}) {
+  if (toolCall.tool_name !== 'exec_command') return null;
   const payload = toolCall.payload_json && typeof toolCall.payload_json === 'object'
     ? toolCall.payload_json
     : parseSandboxTextResult(toolCall.tool_result || '');
-  if (!payload || payload.kind !== 'sandbox_exec') return '';
+  if (!payload || payload.kind !== 'sandbox_exec') return null;
   const exitCode = Number(payload.exit_code);
   const ok = Boolean(toolCall.success) && exitCode === 0;
   const statusText = ok ? '执行成功' : (payload.risk_level === 'block' ? '已拦截' : '执行失败');
-  const chips = [
+  const output = [
+    payload.risk_reason || '',
+    String(payload.stdout || '').trim(),
+    String(payload.stderr || '').trim(),
+  ].filter(Boolean).join('\n').slice(0, 1600) || '无输出';
+  const meta = [
     payload.backend ? `后端 ${payload.backend}` : '',
     Number.isFinite(exitCode) ? `退出码 ${exitCode}` : '',
     payload.duration_ms !== undefined && payload.duration_ms !== null ? `${payload.duration_ms}ms` : '',
     payload.risk_level ? `风险 ${payload.risk_level}` : '',
     payload.killed ? '超时终止' : '',
     payload.truncated ? '输出截断' : '',
-  ].filter(Boolean);
-  const stdout = String(payload.stdout || '').trim();
-  const stderr = String(payload.stderr || '').trim();
-  const violations = Array.isArray(payload.violations) ? payload.violations.join('、') : '';
-  const reason = payload.risk_reason || violations;
-  return `<div class="sandbox-card">
-    <div class="sandbox-card-head">
-      <div class="sandbox-title">沙箱执行</div>
-      <span class="sandbox-status ${ok ? 'ok' : 'fail'}">${escHtml(statusText)}</span>
-    </div>
-    <div class="sandbox-meta">${chips.map(c => `<span class="sandbox-chip">${escHtml(c)}</span>`).join('')}</div>
-    <div class="sandbox-command">${escRawHtml(payload.command || '')}</div>
-    <div class="sandbox-output">
-      ${reason ? `<div><div class="sandbox-output-label">策略提示</div><pre>${escRawHtml(reason)}</pre></div>` : ''}
-      ${stdout ? `<div><div class="sandbox-output-label">stdout</div><pre>${escRawHtml(stdout)}</pre></div>` : ''}
-      ${stderr ? `<div><div class="sandbox-output-label">stderr</div><pre>${escRawHtml(stderr)}</pre></div>` : (!stdout ? '<div class="sandbox-output-label">无输出</div>' : '')}
-    </div>
-  </div>`;
+  ].filter(Boolean).join(' · ');
+  return processStepRow('sandbox', `沙箱执行 · ${statusText}`, `${payload.command || ''}\n${output}`.trim(), meta);
 }
 
 function parseSandboxTextResult(text = '') {
@@ -4587,6 +4689,7 @@ function buildClarifyHtml(data) {
   const choiceId = 'intent_' + Date.now() + '_' + Math.random().toString(16).slice(2);
   intentChoiceStore[choiceId] = {
     query: data.query || '',
+    taskId: data?.task?.task_id || '',
     candidates
   };
   const buttons = candidates.map((c, idx) => `
@@ -4624,7 +4727,8 @@ function chooseIntent(choiceId, idx) {
     selected_tools: Array.isArray(candidate.selected_tools) ? candidate.selected_tools : [],
     explicit: true,
     intent_override: candidate.intent || 'chat',
-    intent_override_note: candidate.label || ''
+    intent_override_note: candidate.label || '',
+    parent_task_id: stored.taskId || ''
   }, false);
 }
 
@@ -4644,7 +4748,8 @@ function chooseCustomIntent(choiceId) {
     selected_tools: [],
     explicit: true,
     intent_override: 'custom',
-    intent_override_note: note
+    intent_override_note: note,
+    parent_task_id: stored.taskId || ''
   }, false);
 }
 
@@ -4822,7 +4927,7 @@ function buildStreamEventHtml(events) {
   const allRows = Array.isArray(events) ? events : [];
   const rows = allRows.length > 4 ? [allRows[0], ...allRows.slice(-3)] : allRows;
   if (!rows.length) return '';
-  const stepRows = rows.map(item => processStepHtml(item.stepType || 'thought', item.title || item.label || '', item.detail || ''));
+  const stepRows = rows.map(item => processStepRow(item.stepType || 'thought', item.title || item.label || '', item.detail || ''));
   return buildProcessPanelHtml({
     label: 'AI-GeWu 助手',
     badgeText: '处理中',
@@ -5239,12 +5344,13 @@ async function send() {
     use_rag: ragOn,
     use_web: webOn,
     selected_tools: selectedTools,
-    explicit: webOn || selectedTools.length > 0
+    explicit: ragOn || webOn || selectedTools.length > 0
   }, true);
 }
 
 async function sendChatMessage(msg, overrides = {}, renderUser = true) {
   if (!currentId) newSession();
+  await syncServerAttachmentContexts(currentId);
 
   if (renderUser) {
     const userHtml = escHtml(msg);
@@ -5275,7 +5381,10 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
       session_id: currentId || 'default',
       intent_override: overrides.intent_override || '',
       intent_override_note: overrides.intent_override_note || '',
-      multimodal_context: currentMultimodalContexts()
+      multimodal_context: currentMultimodalContexts(),
+      memory_mode: temporaryMemoryEnabled() ? 'temporary' : 'persistent',
+      selected_document_ids: [...selectedRagDocumentIds],
+      parent_task_id: overrides.parent_task_id || ''
     };
     let data;
     try {
@@ -5452,11 +5561,21 @@ window.AGISaberBridge = {
   getCurrentUserId: () => currentUserId,
   getChatMode: () => ({ useRag: ragOn, useWeb: webOn, selectedTools: [...selectedTools] }),
   getLoading: () => isLoading,
+  getMemoryMode: () => ({ temporary: temporaryMemoryEnabled() }),
+  setTemporaryMemory: enabled => setTemporaryMemory(enabled),
+  getSelectedDocumentIds: () => [...selectedRagDocumentIds],
+  setSelectedDocumentIds: ids => {
+    selectedRagDocumentIds = Array.from(new Set(
+      (Array.isArray(ids) ? ids : []).map(String).filter(Boolean)
+    )).slice(0, 100);
+    updateModeHint();
+    return [...selectedRagDocumentIds];
+  },
   submitMessage: message => sendChatMessage(String(message || '').trim(), {
     use_rag: ragOn,
     use_web: webOn,
     selected_tools: [...selectedTools],
-    explicit: webOn || selectedTools.length > 0
+    explicit: ragOn || webOn || selectedTools.length > 0
   }, true),
   submitAttachment: (file, prompt, scope) => sendMultimodalAttachment(file, prompt, scope),
   submitAttachments: (files, prompt, scope) => sendMultimodalAttachments(files, prompt, scope),
@@ -5502,6 +5621,6 @@ if (sessions.length > 0) {
   // don't auto-switch, just show sessions in sidebar
 }
 </script>
-<script type="module" src="/assets/vue-tools/app.js?v=20260728-gewu1"></script>
+<script type="module" src="/assets/vue-tools/app.js?v=20260731-p5"></script>
 </body>
 </html>

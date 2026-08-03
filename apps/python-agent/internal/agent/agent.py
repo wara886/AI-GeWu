@@ -28,7 +28,12 @@ from internal.infra.infra import Infrastructure
 from internal.domain import AttachmentContext, normalize_attachment_contexts
 from internal.llm.llm import Client as LLMClient, Message
 from internal.memory.guard import filter_memory_kvs, inspect_memory_content
-from internal.memory.conversation import ConversationCompressor, ConversationSummary, estimate_message_tokens
+from internal.memory.conversation import (
+    ConversationCompressor,
+    ConversationSummary,
+    estimate_message_tokens,
+    redact_persisted_content,
+)
 from internal.memory.memory import LongTerm, Preference, ShortTerm
 from internal.promptctx.promptctx import (
     ContextQuery,
@@ -54,6 +59,7 @@ from internal.runtime import (
     tool_executor_version,
 )
 from internal.runtime.runtime import RuntimePhase, RuntimeState
+from internal.security.persistence import sanitize_persisted_value
 from internal.skills import SkillHubService
 from internal.tools.tools import (
     Tool,
@@ -95,7 +101,10 @@ class ChatOptions:
     intent_override: str = ""
     intent_override_note: str = ""
     multimodal_context: List[Dict[str, Any]] = field(default_factory=list)
+    memory_mode: str = "persistent"
+    selected_document_ids: List[str] = field(default_factory=list)
     runtime_task_id: str = ""
+    parent_task_id: str = ""
 
 
 @dataclass
@@ -405,14 +414,19 @@ class UnifiedAgent:
                         "conversation_summary": profile.get("conversation_summary") or ConversationSummary(),
                     }
                 else:
+                    restored_summary = (
+                        self._load_persisted_conversation_summary(target, target_session)
+                        if not self._is_ephemeral_user_id(target)
+                        else ConversationSummary()
+                    )
                     session = {
-                        "stm": ShortTerm(self.cfg.short_term_max_turns),
-                        "conversation_compressor": self._new_conversation_compressor(),
-                        "conversation_summary": (
-                            self._load_persisted_conversation_summary(target, target_session)
-                            if not self._is_ephemeral_user_id(target)
-                            else ConversationSummary()
+                        "stm": self._restore_short_term(
+                            target,
+                            target_session,
+                            restored_summary,
                         ),
+                        "conversation_compressor": self._new_conversation_compressor(),
+                        "conversation_summary": restored_summary,
                     }
                 sessions[target_session] = session
             if target_session == "default":
@@ -458,18 +472,53 @@ class UnifiedAgent:
             last_compressed_messages=int(item.get("compressed_message_count") or 0),
             last_tokens_before=int(item.get("tokens_before") or 0),
             last_tokens_after=int(item.get("tokens_after") or 0),
+            structured=item.get("structured") if isinstance(item.get("structured"), dict) else {},
         )
+
+    def _restore_short_term(
+        self,
+        user_id: str,
+        session_id: str,
+        summary: ConversationSummary,
+    ) -> ShortTerm:
+        stm = ShortTerm(self.cfg.short_term_max_turns)
+        if self._is_ephemeral_user_id(user_id):
+            return stm
+        loader = getattr(self.inf, "load_recent_chat_history", None)
+        if not callable(loader):
+            return stm
+        limit = max(2, int(self.cfg.short_term_max_turns or 5) * 2)
+        try:
+            rows = loader(
+                user_id,
+                self._normalize_session_id(session_id),
+                after_offset=max(0, int(summary.covered_messages or 0)),
+                limit=limit,
+            )
+        except TypeError:
+            rows = loader(user_id, self._normalize_session_id(session_id))
+        except Exception:
+            rows = []
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            role = str(row.get("role") or "user")
+            content = str(row.get("content") or "").strip()
+            if content:
+                stm.add(role, content)
+        return stm
 
     def _save_chat_history(self, role: str, content: str, user_id: str, session_id: str = "default"):
         if self._is_ephemeral_user_id(user_id):
             return
+        persisted_content = redact_persisted_content(content)
         try:
-            self.inf.save_chat_history(role, content, user_id, self._normalize_session_id(session_id))
+            self.inf.save_chat_history(role, persisted_content, user_id, self._normalize_session_id(session_id))
         except TypeError:
             try:
-                self.inf.save_chat_history(role, content, user_id)
+                self.inf.save_chat_history(role, persisted_content, user_id)
             except TypeError:
-                self.inf.save_chat_history(role, content)
+                self.inf.save_chat_history(role, persisted_content)
 
     def _llm_generate(self, system_prompt: str, user_msg: str) -> str:
         return self.llm.chat([Message(role="user", content=user_msg)], system_prompt=system_prompt)
@@ -710,6 +759,16 @@ class UnifiedAgent:
             getattr(opts, "user_id", "default_user"),
             getattr(opts, "session_id", "default"),
         )
+        temporary_memory = str(getattr(opts, "memory_mode", "persistent") or "persistent") == "temporary"
+        opts.skip_memory_update = bool(opts.skip_memory_update or temporary_memory)
+        local = getattr(self, "_request_local", None)
+        if local is not None:
+            local.memory_mode = "temporary" if temporary_memory else "persistent"
+            local.selected_document_ids = {
+                str(item).strip()
+                for item in (getattr(opts, "selected_document_ids", None) or [])
+                if str(item).strip()
+            }
         if self._should_auto_use_rag(query, opts):
             setattr(opts, "_auto_use_rag", True)
             opts.use_rag = True
@@ -730,6 +789,7 @@ class UnifiedAgent:
             },
         )
         runtime = self._start_runtime(query, getattr(opts, "runtime_task_id", ""))
+        runtime.parent_task_id = str(getattr(opts, "parent_task_id", "") or "")
         skill_route = self._preferred_skill_route(query)
         intent_result = self._unknown_explicit_skill_intent(
             query,
@@ -753,7 +813,7 @@ class UnifiedAgent:
             has_resolved_topic = self._has_resolved_learning_topic(query)
             if session is not None and is_learning_topic and has_resolved_topic:
                 session["pending_learning_topic"] = query
-            runtime.complete()
+            runtime.wait_for_user("clarification")
             resp.task = runtime.snapshot()
             self._save_runtime_snapshot(runtime, resp)
             return resp
@@ -763,7 +823,8 @@ class UnifiedAgent:
         # unresolved wording can leak into the next model call and its summary.
         self.stm.add("user", query)
         session_id = str(getattr(getattr(self, "_request_local", None), "session_id", "default") or "default")
-        self._save_chat_history("user", query, user_id, session_id)
+        if not temporary_memory:
+            self._save_chat_history("user", query, user_id, session_id)
 
         # 偏好提取统一在异步线程做（避免主线程阻塞 + 重复提取）
         if not opts.skip_memory_update:
@@ -810,8 +871,11 @@ class UnifiedAgent:
                 elif self._should_write_memory(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
-                    resp.answer = self._chat_response(mem_prefix, hist_msgs)
+                    if temporary_memory:
+                        resp.answer = self._temporary_memory_ack()
+                    else:
+                        mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
+                        resp.answer = self._chat_response(mem_prefix, hist_msgs)
                 elif self._is_learning_plan_override(opts):
                     resp.mode = "learning_plan"
                     self._activate_runtime(runtime, resp.mode)
@@ -875,8 +939,11 @@ class UnifiedAgent:
                 if self._should_write_memory(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
-                    mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
-                    resp.answer = self._chat_response(mem_prefix, hist_msgs)
+                    if temporary_memory:
+                        resp.answer = self._temporary_memory_ack()
+                    else:
+                        mem_prefix = self._assemble_runtime_context_prefix(query_for_response, resp.mode, runtime.task_id)
+                        resp.answer = self._chat_response(mem_prefix, hist_msgs)
                 elif self._is_learning_plan_override(opts):
                     resp.mode = "learning_plan"
                     self._activate_runtime(runtime, resp.mode)
@@ -967,8 +1034,9 @@ class UnifiedAgent:
             runtime.complete()
 
         self.stm.add("assistant", resp.answer)
-        self._save_chat_history("assistant", resp.answer, user_id, session_id)
-        if not self._is_ephemeral_user_id(user_id):
+        if not temporary_memory:
+            self._save_chat_history("assistant", resp.answer, user_id, session_id)
+        if not self._is_ephemeral_user_id(user_id) and not temporary_memory:
             threading.Thread(target=self._consolidate_memory_target, args=(self.ltm,), daemon=True).start()
 
         if not self._is_ephemeral_user_id(user_id):
@@ -979,8 +1047,8 @@ class UnifiedAgent:
             resp.task = runtime.snapshot()
         self._save_runtime_snapshot(runtime, resp)
         resp.short_term_count = self.stm.count()
-        resp.long_term_count = len(self.ltm.items)
-        resp.preferences = self._profile_preferences()
+        resp.long_term_count = 0 if temporary_memory else len(self.ltm.items)
+        resp.preferences = {} if temporary_memory else self._profile_preferences()
         local = getattr(self, "_request_local", None)
         if local is not None and hasattr(local, "conversation_summary"):
             summary = getattr(local, "conversation_summary", ConversationSummary())
@@ -1313,7 +1381,9 @@ class UnifiedAgent:
             original_generate = getattr(self.rag, "_generate_fn", None)
             local = getattr(self, "_request_local", None)
             previous_owner = getattr(self.rag, "_active_owner_id", "shared")
+            previous_document_ids = getattr(self.rag, "_active_document_ids", set())
             self.rag._active_owner_id = str(getattr(local, "user_id", "shared") or "shared")
+            self.rag._active_document_ids = set(getattr(local, "selected_document_ids", set()) or set())
             if token_callback:
                 self.rag.set_generate_fn(
                     lambda system_prompt, user_msg: self._stream_rag_generation(
@@ -1333,6 +1403,7 @@ class UnifiedAgent:
                 return answer, rows, diagnostics
             finally:
                 self.rag._active_owner_id = previous_owner
+                self.rag._active_document_ids = previous_document_ids
                 if token_callback:
                     self.rag.set_generate_fn(original_generate)
 
@@ -1346,6 +1417,11 @@ class UnifiedAgent:
         if inf is None or not hasattr(inf, "load_recent_upload_doc_ids"):
             return False
         local = getattr(self, "_request_local", None)
+        if getattr(local, "selected_document_ids", set()):
+            # The standard path applies the explicit document scope under the
+            # RAG request lock. The learning-plan shortcut predates that scope
+            # and must not bypass it.
+            return True
         owner = str(getattr(local, "user_id", "shared") or "shared")
         try:
             try:
@@ -3105,7 +3181,9 @@ class UnifiedAgent:
         try:
             local = getattr(self, "_request_local", None)
             previous_owner = getattr(self.rag, "_active_owner_id", "shared")
+            previous_document_ids = getattr(self.rag, "_active_document_ids", set())
             self.rag._active_owner_id = str(getattr(local, "user_id", "shared") or "shared")
+            self.rag._active_document_ids = set(getattr(local, "selected_document_ids", set()) or set())
             cancel_event = self._current_cancel_event()
             return self._call_with_cancellation(
                 self.rag.retrieve,
@@ -3114,6 +3192,7 @@ class UnifiedAgent:
             )
         finally:
             self.rag._active_owner_id = previous_owner
+            self.rag._active_document_ids = previous_document_ids
             if original_top_k is not None:
                 self.rag.cfg.top_k = original_top_k
             if original_context_top_k is not None:
@@ -3314,16 +3393,33 @@ class UnifiedAgent:
             ),
         ]
 
+    def _active_document_owner(self) -> str:
+        local = getattr(self, "_request_local", None)
+        return str(getattr(local, "user_id", "default_user") or "default_user")
+
+    @staticmethod
+    def _owner_scoped_call(func, *, owner_id: str, **kwargs):
+        try:
+            return func(owner_id=owner_id, **kwargs)
+        except TypeError as exc:
+            # Lightweight test doubles and disconnected compatibility adapters
+            # may still expose the legacy signature.
+            if "owner_id" not in str(exc):
+                raise
+            return func(**kwargs)
+
     def _tool_list_documents(self, args: Dict[str, Any]) -> str:
         limit = self._bounded_int(args.get("limit"), 10, 1, 50)
+        owner = self._active_document_owner()
         docs = []
         if hasattr(self.inf, "list_documents"):
-            docs = self.inf.list_documents(limit=limit)
+            docs = self._owner_scoped_call(self.inf.list_documents, owner_id=owner, limit=limit)
         if not docs and hasattr(self.inf, "list_uploaded_documents"):
-            docs = self.inf.list_uploaded_documents(limit=limit)
+            docs = self._owner_scoped_call(self.inf.list_uploaded_documents, owner_id=owner, limit=limit)
         if len(docs) < limit and hasattr(self.inf, "list_rag_documents"):
             seen = {str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "") for item in docs}
-            for item in self.inf.list_rag_documents(limit=limit):
+            rag_docs = self._owner_scoped_call(self.inf.list_rag_documents, owner_id=owner, limit=limit)
+            for item in rag_docs:
                 key = str(item.get("id") or item.get("doc_id") or item.get("doc_hash") or "")
                 if key and key in seen:
                     continue
@@ -3334,11 +3430,12 @@ class UnifiedAgent:
 
     def _tool_read_document(self, args: Dict[str, Any]) -> str:
         doc_id = str(args.get("document_id") or args.get("doc_id") or "").strip()
+        owner = self._active_document_owner()
         if not doc_id:
             return self._json_tool_payload({"success": False, "error": "document_id 不能为空"})
         if hasattr(self.inf, "get_document"):
             try:
-                data = self.inf.get_document(doc_id)
+                data = self._owner_scoped_call(self.inf.get_document, owner_id=owner, document_id=doc_id)
                 document = data.get("document") or {}
                 version = data.get("version") or {}
                 return self._json_tool_payload({
@@ -3352,7 +3449,15 @@ class UnifiedAgent:
             except Exception:
                 pass
         max_chunks = self._bounded_int(args.get("max_chunks"), 20, 1, 100)
-        rows = self.inf.load_rag_chunks_by_doc_ids([doc_id], limit=max_chunks) if hasattr(self.inf, "load_rag_chunks_by_doc_ids") else []
+        rows = (
+            self._owner_scoped_call(
+                self.inf.load_rag_chunks_by_doc_ids,
+                owner_id=owner,
+                doc_ids=[doc_id],
+                limit=max_chunks,
+            )
+            if hasattr(self.inf, "load_rag_chunks_by_doc_ids") else []
+        )
         if not rows:
             return self._json_tool_payload({"success": False, "document_id": doc_id, "error": "未找到文档"})
         chunks = [
@@ -3376,6 +3481,7 @@ class UnifiedAgent:
     def _tool_write_document(self, args: Dict[str, Any]) -> str:
         title = str(args.get("title") or "Agent Document").strip() or "Agent Document"
         content = str(args.get("content_md") or args.get("content") or "").strip()
+        owner = self._active_document_owner()
         if hasattr(self.inf, "write_document"):
             try:
                 data = self.inf.write_document(
@@ -3383,7 +3489,7 @@ class UnifiedAgent:
                     title=title,
                     doc_type=str(args.get("doc_type") or "note").strip() or "note",
                     source=str(args.get("source") or "agent_generated").strip() or "agent_generated",
-                    created_by=str(args.get("created_by") or "agent").strip() or "agent",
+                    created_by=owner,
                     content_md=content,
                     summary=str(args.get("summary") or ""),
                     metadata=args.get("metadata") if isinstance(args.get("metadata"), dict) else {},
@@ -3398,6 +3504,7 @@ class UnifiedAgent:
     def _tool_ingest_document(self, args: Dict[str, Any]) -> str:
         content = str(args.get("content_md") or args.get("content") or "").strip()
         title = str(args.get("title") or "").strip()
+        owner = self._active_document_owner()
         if content:
             return self._ingest_document_content(title or "Agent Document", content, str(args.get("source") or "agent_document"))
         doc_id = str(args.get("document_id") or args.get("doc_id") or "").strip()
@@ -3406,11 +3513,18 @@ class UnifiedAgent:
         if hasattr(self.inf, "get_document") or hasattr(self.inf, "get_document_version"):
             try:
                 version_id = str(args.get("version_id") or "").strip()
-                document_data = self.inf.get_document(doc_id) if hasattr(self.inf, "get_document") else {}
+                document_data = (
+                    self._owner_scoped_call(self.inf.get_document, owner_id=owner, document_id=doc_id)
+                    if hasattr(self.inf, "get_document") else {}
+                )
                 document = document_data.get("document") or {}
                 title = title or str(document.get("title") or "")
                 if version_id and hasattr(self.inf, "get_document_version"):
-                    version = self.inf.get_document_version(version_id)
+                    version = self._owner_scoped_call(
+                        self.inf.get_document_version,
+                        owner_id=owner,
+                        version_id=version_id,
+                    )
                 else:
                     version = document_data.get("version") or {}
                 chunk_count = self.rag_ingest(
@@ -3460,6 +3574,9 @@ class UnifiedAgent:
     # ── Memory / Prompt 拼装 ────────────────────────────────────────────────
 
     def _build_memory_system_prefix(self, query: str = "") -> str:
+        local = getattr(self, "_request_local", None)
+        if local is not None and getattr(local, "memory_mode", "persistent") == "temporary":
+            return ""
         parts: List[str] = []
         prefs = self._profile_preferences()
         if prefs:
@@ -3470,10 +3587,12 @@ class UnifiedAgent:
         return "\n".join(parts)
 
     def _assemble_runtime_context_prefix(self, query: str, mode: str, task_id: str = "") -> str:
+        local = getattr(self, "_request_local", None)
+        if local is not None and getattr(local, "memory_mode", "persistent") == "temporary":
+            return ""
         assembler = getattr(self, "_context_assembler", None)
         if not assembler:
             return self._build_memory_system_prefix(query)
-        local = getattr(self, "_request_local", None)
         if local is not None and getattr(local, "active", False):
             preferences = dict(self._profile_preferences())
             request_ltm = self.ltm
@@ -3591,7 +3710,7 @@ class UnifiedAgent:
         if runtime is not None and callable(getattr(repository, "stop_heartbeat", None)):
             repository.stop_heartbeat(runtime.task_id)
         if local is not None:
-            for name in ("runtime", "task_mem", "tool_tracker", "cancel_event", "skill_traces", "skill_match_query", "skill_matches", "learning_plan_sources", "learning_plan_diagnostics"):
+            for name in ("runtime", "task_mem", "tool_tracker", "cancel_event", "skill_traces", "skill_match_query", "skill_matches", "learning_plan_sources", "learning_plan_diagnostics", "memory_mode", "selected_document_ids"):
                 if hasattr(local, name):
                     delattr(local, name)
 
@@ -3644,7 +3763,10 @@ class UnifiedAgent:
         session_id = getattr(local, "session_id", "default") if local is not None else "default"
         history_count = len(raw)
         counter = getattr(getattr(self, "inf", None), "count_chat_history", None)
-        if callable(counter) and not self._is_ephemeral_user_id(user_id):
+        temporary_memory = bool(
+            local is not None and getattr(local, "memory_mode", "persistent") == "temporary"
+        )
+        if callable(counter) and not temporary_memory and not self._is_ephemeral_user_id(user_id):
             try:
                 history_count = max(len(raw), int(counter(user_id, session_id) or 0))
             except TypeError:
@@ -3665,7 +3787,12 @@ class UnifiedAgent:
             profile = getattr(self, "_profiles", {}).get(user_id)
             if profile is not None and session_id == "default":
                 profile["conversation_summary"] = compressed.summary
-        if compressed.compressed and compressed.summary.text and not self._is_ephemeral_user_id(user_id):
+        if (
+            compressed.compressed
+            and compressed.summary.text
+            and not temporary_memory
+            and not self._is_ephemeral_user_id(user_id)
+        ):
             saver = getattr(getattr(self, "inf", None), "save_conversation_summary", None)
             if callable(saver):
                 try:
@@ -3682,6 +3809,7 @@ class UnifiedAgent:
                         compressed.summary.last_compressed_messages,
                         compressed.summary.last_tokens_before,
                         compressed.summary.last_tokens_after,
+                        compressed.summary.normalized_structured(),
                     )
                 except TypeError:
                     saver(
@@ -4649,8 +4777,13 @@ class UnifiedAgent:
         return any(marker in compact for marker in markers)
 
     def _is_direct_exec_request(self, query: str) -> bool:
-        compact = re.sub(r"\s+", "", (query or "").strip().lower())
-        return any(
+        text = str(query or "").strip()
+        compact = re.sub(r"\s+", "", text.lower())
+        if not text:
+            return False
+        if re.search(r"(?:解释|说明|介绍|为什么|为何|如何|怎么).{0,12}(?:执行|运行|终端|命令)", text, re.I):
+            return False
+        explicit_marker = any(
             marker in compact
             for marker in (
                 "执行命令",
@@ -4662,6 +4795,16 @@ class UnifiedAgent:
                 "跑一下",
             )
         )
+        plain_command = bool(re.match(
+            r"^(?:(?:请|麻烦)(?:你)?|帮我)?\s*(?:执行|运行|跑一下)\s+(?!这段代码\b|以下代码\b)(?=\S).+",
+            text,
+            re.I | re.S,
+        ))
+        return explicit_marker or plain_command
+
+    @staticmethod
+    def _temporary_memory_ack() -> str:
+        return "已在当前会话中记住，关闭会话后不会保留。"
 
     # ── Subagents ──────────────────────────────────────────────────────────
 
@@ -5321,6 +5464,7 @@ class UnifiedAgent:
             "steps": [{"type": s.type, "content": s.content, "tool": s.tool, "params": s.params} for s in steps],
             "timestamp": time.time(),
         }
+        snapshot = sanitize_persisted_value(snapshot)
         repository = getattr(self, "snapshot_repository", None)
         if repository is not None and callable(getattr(repository, "save", None)):
             repository.save(task_id, json.dumps(snapshot, ensure_ascii=False))
@@ -5332,7 +5476,7 @@ class UnifiedAgent:
             return
         if not hasattr(self.inf, "save_snapshot"):
             return
-        snapshot = runtime.snapshot()
+        snapshot = sanitize_persisted_value(runtime.snapshot())
         snapshot["type"] = "runtime"
         snapshot["user_id"] = self.user_id
         hybrid_request = None
@@ -5355,12 +5499,25 @@ class UnifiedAgent:
                 snapshot["steps"] = resp.task["steps"]
             snapshot["response"] = self._runtime_response_payload(resp)
         repository = getattr(self, "snapshot_repository", None)
+        snapshot_result = None
         if repository is not None and callable(getattr(repository, "save", None)):
-            repository.save(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
+            snapshot_result = repository.save(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
         else:
-            self.inf.save_snapshot(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
+            snapshot_result = self.inf.save_snapshot(runtime.task_id, json.dumps(snapshot, ensure_ascii=False))
+        if snapshot_result is False:
+            persistence = {
+                "snapshot": "failed",
+                "recoverable": False,
+                "message": "任务结果已返回，但恢复快照保存失败。",
+            }
+            snapshot["persistence"] = persistence
+            if resp is not None:
+                if not isinstance(resp.task, dict):
+                    resp.task = runtime.snapshot()
+                resp.task["persistence"] = persistence
+            logger.error("任务快照保存失败，任务不可完整恢复: task_id=%s", runtime.task_id)
         try:
-            self.run_repository.shadow_write(snapshot, self.user_id)
+            self.run_repository.shadow_write(sanitize_persisted_value(snapshot), self.user_id)
         except Exception as exc:
             logger.warning("运行记录影子写入被忽略: %s", exc)
         if hybrid_request:

@@ -18,6 +18,7 @@ class _FakeLLM:
 class _FakeInfra:
     def __init__(self):
         self.summary_loads = []
+        self.recent_history = {}
 
     def load_long_term_items(self, _user_id="default_user"):
         return []
@@ -28,6 +29,9 @@ class _FakeInfra:
     def load_latest_conversation_summary(self, user_id, session_id="default"):
         self.summary_loads.append((user_id, session_id))
         return None
+
+    def load_recent_chat_history(self, user_id, session_id="default", *, after_offset=0, limit=10):
+        return list(self.recent_history.get((user_id, session_id), []))[-limit:]
 
 
 def _bare_agent() -> UnifiedAgent:
@@ -99,3 +103,18 @@ def test_frontend_sends_current_session_for_chat_multimodal_and_resume():
 
     assert "session_id: currentId || 'default'" in html
     assert "body.append('session_id', currentId || 'default')" in html
+
+
+def test_session_restores_recent_messages_after_persisted_summary():
+    agent = _bare_agent()
+    agent.inf.recent_history[("alice", "session-a")] = [
+        {"role": "user", "content": "重启前的最近问题"},
+        {"role": "assistant", "content": "重启前的最近回答"},
+    ]
+
+    agent._ensure_user_context("alice", "session-a")
+
+    assert agent.stm.get() == [
+        {"role": "user", "content": "重启前的最近问题"},
+        {"role": "assistant", "content": "重启前的最近回答"},
+    ]

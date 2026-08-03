@@ -17,6 +17,7 @@ function title(item) {
 
 function status(item) {
   const value = String(item?.state?.status || 'saved').toLowerCase()
+  if (value.includes('waiting_for_user') || value.includes('waiting')) return '等待输入'
   if (value.includes('complete') || value === 'done') return '已完成'
   if (value.includes('run') || value.includes('progress')) return '执行中'
   if (value.includes('fail') || value.includes('error')) return '失败'

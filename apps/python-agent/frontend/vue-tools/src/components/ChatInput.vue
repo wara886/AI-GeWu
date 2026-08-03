@@ -202,7 +202,7 @@ onBeforeUnmount(() => {
       </select>
       <small>加入个人知识库请使用左侧“上传学习资料”</small>
     </label>
-    <div v-if="attachmentError" class="attachment-error">{{ attachmentError }}</div>
+    <div v-if="attachmentError" class="attachment-error" role="alert" aria-live="polite">{{ attachmentError }}</div>
     <div class="input-row vue-input-row">
       <input
         ref="fileInput"
@@ -224,7 +224,7 @@ onBeforeUnmount(() => {
         ref="input"
         v-model="draft"
         class="input-box"
-        placeholder="输入消息，Enter 发送，Shift+Enter 换行…"
+        placeholder="输入消息…"
         rows="1"
         @keydown="handleKey"
         @paste="handlePaste"

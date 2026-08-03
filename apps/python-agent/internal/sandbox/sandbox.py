@@ -64,7 +64,7 @@ _EXEC_WARN_RULES = [
 
 @dataclass
 class SandboxConfig:
-    backend: str = "local"
+    backend: str = "disabled"
     image: str = "python:3.11-alpine"
     timeout_s: int = 10
     max_output: int = 4000
@@ -73,12 +73,13 @@ class SandboxConfig:
     max_pids: int = 64
     network_disabled: bool = True
     read_only_rootfs: bool = True
+    allow_unsafe_local: bool = False
     allowlist: set = field(default_factory=lambda: set(_EXEC_ALLOWLIST))
 
     @classmethod
     def from_obj(cls, cfg: Optional[Any] = None) -> "SandboxConfig":
         return cls(
-            backend=str(getattr(cfg, "sandbox_backend", os.environ.get("AGI_SANDBOX_BACKEND", "local")) or "local"),
+            backend=str(getattr(cfg, "sandbox_backend", os.environ.get("AGI_SANDBOX_BACKEND", "disabled")) or "disabled"),
             image=str(getattr(cfg, "sandbox_image", os.environ.get("AGI_SANDBOX_IMAGE", "python:3.11-alpine")) or "python:3.11-alpine"),
             timeout_s=int(getattr(cfg, "sandbox_timeout_s", os.environ.get("AGI_SANDBOX_TIMEOUT_S", 10)) or 10),
             max_output=int(getattr(cfg, "sandbox_max_output", os.environ.get("AGI_SANDBOX_MAX_OUTPUT", 4000)) or 4000),
@@ -87,6 +88,9 @@ class SandboxConfig:
             max_pids=int(getattr(cfg, "sandbox_max_pids", os.environ.get("AGI_SANDBOX_MAX_PIDS", 64)) or 64),
             network_disabled=_truthy(getattr(cfg, "sandbox_network_disabled", os.environ.get("AGI_SANDBOX_NETWORK_DISABLED", "true"))),
             read_only_rootfs=_truthy(getattr(cfg, "sandbox_read_only_rootfs", os.environ.get("AGI_SANDBOX_READ_ONLY_ROOTFS", "true"))),
+            allow_unsafe_local=_truthy(
+                getattr(cfg, "sandbox_allow_unsafe_local", os.environ.get("AGI_SANDBOX_ALLOW_UNSAFE_LOCAL", "false"))
+            ),
         )
 
 
@@ -148,7 +152,7 @@ def policy_snapshot() -> List[Dict[str, str]]:
 
 
 class LocalSandbox:
-    backend = "local-restricted"
+    backend = "local-unsafe"
 
     def __init__(self, cfg: SandboxConfig):
         self.cfg = cfg
@@ -266,6 +270,26 @@ class MockSandbox:
         )
 
 
+class DisabledSandbox:
+    backend = "disabled"
+
+    def __init__(self, cfg: SandboxConfig, reason: str = ""):
+        self.cfg = cfg
+        self.reason = reason or "沙箱执行已禁用；请配置可用的 Docker 隔离后端"
+
+    def exec(
+        self, command: str, validation: ValidationResult, timeout_s: int, max_output: int,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> ExecResult:
+        return ExecResult(
+            command=command,
+            validation=validation,
+            stderr=self.reason,
+            exit_code=-3,
+            backend=self.backend,
+        )
+
+
 def build_docker_args(command: str, cfg: SandboxConfig) -> List[str]:
     args = [
         "run",
@@ -316,8 +340,15 @@ def exec_command_sandbox(
         backend = DockerSandbox(sandbox_cfg)
     elif sandbox_cfg.backend == "mock":
         backend = MockSandbox(sandbox_cfg)
-    else:
+    elif sandbox_cfg.backend == "local" and sandbox_cfg.allow_unsafe_local:
         backend = LocalSandbox(sandbox_cfg)
+    elif sandbox_cfg.backend == "local":
+        backend = DisabledSandbox(
+            sandbox_cfg,
+            "Local Sandbox 无法落实断网、只读根目录和资源限制，已按 fail-closed 策略拒绝执行",
+        )
+    else:
+        backend = DisabledSandbox(sandbox_cfg)
     return backend.exec(command, validation, timeout_s, max_output, cancel_event=cancel_event)
 
 
@@ -370,9 +401,15 @@ def sandbox_status(cfg: Optional[Any] = None) -> Dict[str, Any]:
     elif configured_backend == "mock":
         available = True
         effective_backend = "mock"
-    else:
+    elif configured_backend == "local" and sandbox_cfg.allow_unsafe_local:
         available = True
-        effective_backend = "local-restricted"
+        effective_backend = "local-unsafe"
+    elif configured_backend == "local":
+        available = False
+        effective_backend = "disabled"
+    else:
+        available = False
+        effective_backend = "disabled"
     return {
         "configured_backend": configured_backend,
         "backend": effective_backend,
@@ -385,6 +422,7 @@ def sandbox_status(cfg: Optional[Any] = None) -> Dict[str, Any]:
         "max_pids": sandbox_cfg.max_pids,
         "network_disabled": sandbox_cfg.network_disabled,
         "read_only_rootfs": sandbox_cfg.read_only_rootfs,
+        "allow_unsafe_local": sandbox_cfg.allow_unsafe_local,
         "allowlist": sorted(sandbox_cfg.allowlist),
     }
 
@@ -394,7 +432,9 @@ def _backend_name(cfg: SandboxConfig) -> str:
         return "docker"
     if cfg.backend == "mock":
         return "mock"
-    return "local-restricted"
+    if cfg.backend == "local" and cfg.allow_unsafe_local:
+        return "local-unsafe"
+    return "disabled"
 
 
 def _truncate_outputs(stdout: str, stderr: str, max_output: int) -> tuple:

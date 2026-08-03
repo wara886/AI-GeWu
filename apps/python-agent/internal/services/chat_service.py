@@ -34,7 +34,10 @@ class ChatCommand:
     intent_override: str = ""
     intent_override_note: str = ""
     multimodal_context: List[Dict[str, Any]] = field(default_factory=list)
+    memory_mode: str = "persistent"
+    selected_document_ids: List[str] = field(default_factory=list)
     runtime_task_id: str = ""
+    parent_task_id: str = ""
 
     def to_options(self) -> ChatOptions:
         return ChatOptions(
@@ -47,7 +50,14 @@ class ChatCommand:
             intent_override=self.intent_override,
             intent_override_note=self.intent_override_note,
             multimodal_context=normalize_attachment_contexts(self.multimodal_context),
+            memory_mode="temporary" if self.memory_mode == "temporary" else "persistent",
+            selected_document_ids=[
+                str(item).strip()[:128]
+                for item in self.selected_document_ids[:100]
+                if str(item).strip()
+            ],
             runtime_task_id=self.runtime_task_id,
+            parent_task_id=self.parent_task_id,
         )
 
 

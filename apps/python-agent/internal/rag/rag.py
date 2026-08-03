@@ -459,6 +459,10 @@ class Engine:
                 "context_top_k": context_top_k,
             },
             "timings_ms": timings,
+            "document_scope": {
+                "selected_document_ids": sorted(getattr(self, "_active_document_ids", set()) or set()),
+                "restricted": bool(getattr(self, "_active_document_ids", set())),
+            },
         }
 
         if stop_if_cancelled("rewrite_before"):
@@ -477,6 +481,7 @@ class Engine:
             candidate_top_k,
             cancellation_callback=cancellation_callback,
         )
+        fused_candidates = self._filter_document_scope(fused_candidates)
         tick = mark("search_ms", tick)
         if stop_if_cancelled("search_after"):
             return [], ""
@@ -503,6 +508,7 @@ class Engine:
                 int(getattr(self.cfg, "rag_reranker_candidate_top_k", 20) or 20),
             )
         fused = self._expand_doc_window(fused_candidates, expanded_top_k)
+        fused = self._filter_document_scope(fused)
         tick = mark("expand_window_ms", tick)
         if stop_if_cancelled("rerank_before"):
             return [], ""
@@ -519,6 +525,7 @@ class Engine:
         # stage may reorder scored chunks from an explicitly named recent
         # upload, but it never inserts an unscored candidate here.
         fused = self._finalize_ranked_results(reranked, context_top_k)
+        fused = self._filter_document_scope(fused)
         tick = mark("final_rank_ms", tick)
         self._finalize_search_diagnostics(fused)
         if not fused:
@@ -531,6 +538,34 @@ class Engine:
         if not context:
             return [], ""
         return fused, context
+
+    def _filter_document_scope(self, rows: List[dict]) -> List[dict]:
+        selected = {
+            str(item).strip()
+            for item in (getattr(self, "_active_document_ids", set()) or set())
+            if str(item).strip()
+        }
+        if not selected:
+            return list(rows or [])
+        filtered = []
+        for row in rows or []:
+            metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            candidates = {
+                str(row.get("doc_id") or "").strip(),
+                str(row.get("doc_hash") or "").strip(),
+                str(metadata.get("doc_id") or "").strip(),
+                str(metadata.get("logical_source_id") or "").strip(),
+                str(metadata.get("document_id") or "").strip(),
+            }
+            if selected.intersection(candidates):
+                filtered.append(row)
+        diagnostics = getattr(self, "_last_diagnostics", None)
+        if isinstance(diagnostics, dict):
+            scope = diagnostics.setdefault("document_scope", {})
+            scope["selected_document_ids"] = sorted(selected)
+            scope["restricted"] = True
+            scope["matched_result_count"] = len(filtered)
+        return filtered
 
     def answer_from_retrieval(
         self,

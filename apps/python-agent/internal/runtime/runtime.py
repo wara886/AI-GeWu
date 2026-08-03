@@ -13,6 +13,7 @@ class RuntimeStatus(str, Enum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     INTERRUPTED = "interrupted"
+    WAITING_FOR_USER = "waiting_for_user"
 
 
 class RuntimePhase(str, Enum):
@@ -23,12 +24,14 @@ class RuntimePhase(str, Enum):
     INTERRUPTED = "interrupted"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    WAITING_FOR_USER = "waiting_for_user"
 
 
 @dataclass
 class RuntimeState:
     task_id: str
     query: str
+    parent_task_id: str = ""
     mode: str = "chat"
     status: RuntimeStatus = RuntimeStatus.CREATED
     phase: RuntimePhase = RuntimePhase.PLANNING
@@ -64,6 +67,12 @@ class RuntimeState:
         self.phase = RuntimePhase.DONE
         self.completed_at = time.time()
         self._touch("complete")
+
+    def wait_for_user(self, reason: str = "clarification"):
+        self.status = RuntimeStatus.WAITING_FOR_USER
+        self.phase = RuntimePhase.WAITING_FOR_USER
+        self.completed_at = None
+        self._touch("waiting_for_user", reason=reason)
 
     def fail(self, error: str):
         self.status = RuntimeStatus.FAILED
@@ -112,6 +121,7 @@ class RuntimeState:
         return {
             "task_id": self.task_id,
             "query": self.query,
+            "parent_task_id": self.parent_task_id,
             "mode": self.mode,
             "status": self.status.value,
             "phase": self.phase.value,

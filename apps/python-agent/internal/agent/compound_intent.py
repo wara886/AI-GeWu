@@ -306,7 +306,16 @@ def _infer_route(text: str) -> str:
         return "multimodal"
     if any(marker in compact for marker in ("知识库", "上传文档", "技术文档", "基于文档", "文档中", "已有资料")):
         return "rag"
-    if any(marker in compact for marker in ("天气", "几点", "执行命令", "运行命令", "python3-c", "终端", "沙箱")):
+    plain_exec = bool(re.match(
+        r"^(?:(?:请|麻烦)(?:你)?|帮我)?\s*(?:执行|运行|跑一下)\s+(?!这段代码\b|以下代码\b)(?=\S).+",
+        str(text or "").strip(),
+        re.I | re.S,
+    )) and not bool(re.search(
+        r"(?:解释|说明|介绍|为什么|为何|如何|怎么).{0,12}(?:执行|运行|终端|命令)",
+        str(text or ""),
+        re.I,
+    ))
+    if plain_exec or any(marker in compact for marker in ("天气", "几点", "执行命令", "运行命令", "python3-c", "终端", "沙箱")):
         return "tool"
     if any(marker in compact for marker in ("记住", "偏好", "帮我记", "请记")):
         return "memory"
