@@ -2557,6 +2557,7 @@ async function authRequest(path) {
     document.getElementById('userIdInput').value = currentUserId;
     document.getElementById('authPassword').value = '';
     renderAuthStatus();
+    await restoreActivePaperDigestTasks();
   } catch(e) {
     renderAuthStatus(e.message || '认证失败');
   }
@@ -2616,6 +2617,7 @@ function switchSession(id) {
   clearMessages();
   sess.messages.forEach(m => appendBubble(m.role, m.html, true));
   syncServerAttachmentContexts(id);
+  restoreActivePaperDigestTasks();
   window.dispatchEvent(new CustomEvent('agi:sessions-changed'));
 }
 
@@ -3784,12 +3786,25 @@ function paperDigestTaskCardHtml(task = {}) {
   return `<div class="paper-task-card" data-paper-task-id="${escAttr(task.task_id || '')}">${paperDigestTaskCardInnerHtml(task)}</div>`;
 }
 
+const paperDigestPollingTaskIds = new Set();
+
+function startPaperDigestTaskPolling(taskId) {
+  const normalizedTaskId = String(taskId || '');
+  if (!normalizedTaskId || paperDigestPollingTaskIds.has(normalizedTaskId)) return false;
+  paperDigestPollingTaskIds.add(normalizedTaskId);
+  pollPaperDigestTask(normalizedTaskId);
+  return true;
+}
+
 function updatePaperDigestTaskCards(task = {}) {
   const taskId = String(task.task_id || '');
   let updated = false;
   document.querySelectorAll('.paper-task-card').forEach(card => {
     if (card.dataset.paperTaskId !== taskId) return;
+    const diagnosticsOpen = Boolean(card.querySelector('.paper-task-diagnostics')?.open);
     card.innerHTML = paperDigestTaskCardInnerHtml(task);
+    const diagnostics = card.querySelector('.paper-task-diagnostics');
+    if (diagnostics) diagnostics.open = diagnosticsOpen;
     updated = true;
   });
   return updated;
@@ -3820,7 +3835,7 @@ async function runPaperDigest(mode, button) {
       return;
     }
     appendBubble('ai', `<div class="answer-text"><p>论文日报任务已启动，完成后可以直接下载 Word。</p></div>${paperDigestTaskCardHtml(data)}`, true);
-    pollPaperDigestTask(data.task_id);
+    startPaperDigestTaskPolling(data.task_id);
   } catch(e) {
     appendBubble('ai', `论文日报启动失败：${escHtml(clientOperationError(e, '未知错误'))}`, true);
   } finally {
@@ -3832,7 +3847,10 @@ async function runPaperDigest(mode, button) {
 }
 
 async function pollPaperDigestTask(taskId, attempts = 0) {
-  if (!taskId || attempts > 1800) return;
+  if (!taskId || attempts > 1800) {
+    paperDigestPollingTaskIds.delete(String(taskId || ''));
+    return;
+  }
   try {
     const response = await fetch(apiUrl(`/api/skills/paper-daily-digest/tasks/${encodeURIComponent(taskId)}?user_id=${encodeURIComponent(currentUserId)}`), { headers: authHeaders() });
     const data = await response.json().catch(() => ({}));
@@ -3840,16 +3858,19 @@ async function pollPaperDigestTask(taskId, attempts = 0) {
     const updated = updatePaperDigestTaskCards(data);
     if (data.status === 'completed') {
       if (!updated) appendBubble('ai', paperDigestTaskCardHtml(data), true);
+      paperDigestPollingTaskIds.delete(String(taskId));
       notifyArtifactsChanged();
       return;
     }
     if (data.status === 'failed') {
       if (!updated) appendBubble('ai', paperDigestTaskCardHtml(data), true);
+      paperDigestPollingTaskIds.delete(String(taskId));
       notifyArtifactsChanged();
       return;
     }
     if (data.status === 'cancelled') {
       if (!updated) appendBubble('ai', paperDigestTaskCardHtml(data), true);
+      paperDigestPollingTaskIds.delete(String(taskId));
       notifyArtifactsChanged();
       return;
     }
@@ -3862,6 +3883,52 @@ async function pollPaperDigestTask(taskId, attempts = 0) {
   setTimeout(() => pollPaperDigestTask(taskId, attempts + 1), 2000);
 }
 
+async function restoreActivePaperDigestTasks() {
+  if (isFileMode || !authToken) return [];
+  const targetSessionId = currentId;
+  try {
+    const response = await fetch(apiUrl(`/api/artifacts?limit=100&user_id=${encodeURIComponent(currentUserId)}`), {
+      headers: authHeaders(),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+    if (currentId !== targetSessionId) return [];
+    const activeStatuses = new Set(['queued', 'running', 'cancel_requested', 'cancelling']);
+    const paperItems = (Array.isArray(data) ? data : (data.items || []))
+      .filter(item => item?.source === 'paper-daily-digest' && item?.task_id);
+    const latestItem = paperItems.reduce((latest, item) => (
+      !latest || String(item.updated_at || '') > String(latest.updated_at || '') ? item : latest
+    ), null);
+    const latestUpdatedAt = Date.parse(String(latestItem?.updated_at || ''));
+    const recentLatestTaskId = Number.isFinite(latestUpdatedAt) && Date.now() - latestUpdatedAt <= 24 * 60 * 60 * 1000
+      ? String(latestItem.task_id)
+      : '';
+    const taskMap = new Map();
+    paperItems.forEach(item => {
+      const taskId = String(item?.task_id || '');
+      const status = String(item?.status || '').toLowerCase();
+      if (!activeStatuses.has(status) && taskId !== recentLatestTaskId) return;
+      taskMap.set(taskId, {
+        task_id: taskId,
+        status,
+        stage: item?.metadata?.stage || '',
+        progress: Number(item?.metadata?.progress || 0),
+        paper_count: Number(item?.metadata?.paper_count || 0),
+        message: item?.subtitle || '正在恢复论文日报任务进度。',
+      });
+    });
+    const restoredTasks = Array.from(taskMap.values());
+    restoredTasks.forEach(task => {
+      if (!updatePaperDigestTaskCards(task)) appendBubble('ai', paperDigestTaskCardHtml(task), true);
+      startPaperDigestTaskPolling(task.task_id);
+    });
+    return restoredTasks;
+  } catch (error) {
+    console.warn('恢复论文日报任务失败', error);
+    return [];
+  }
+}
+
 async function paperDigestTaskAction(taskId, action) {
   try {
     const response = await fetch(apiUrl(`/api/skills/paper-daily-digest/tasks/${encodeURIComponent(taskId)}/${action}?user_id=${encodeURIComponent(currentUserId)}`), {
@@ -3869,7 +3936,7 @@ async function paperDigestTaskAction(taskId, action) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${response.status}`);
-    if (action === 'retry' && data.task_id) pollPaperDigestTask(data.task_id);
+    if (action === 'retry' && data.task_id) startPaperDigestTaskPolling(data.task_id);
     appendBubble('ai', action === 'cancel' ? '已发送论文日报取消请求。' : `论文日报已重新入队：<code>${escHtml(data.task_id || '')}</code>`, true);
   } catch(e) {
     appendBubble('ai', `论文日报操作失败：${escHtml(clientOperationError(e, '未知错误'))}`, true);
@@ -5400,7 +5467,7 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
     pushMessage('ai', replyHtml);
     const paperTask = paperDigestTaskPayload(data);
     if (paperTask?.task_id && String(data?.tool_call?.params?.mode || '') !== 'dry-run') {
-      pollPaperDigestTask(paperTask.task_id);
+      startPaperDigestTaskPolling(paperTask.task_id);
     }
     loadSnapshots();
   } catch(e) {
@@ -5602,7 +5669,7 @@ updateThemeButton();
 initHiddenPanels();
 document.getElementById('userIdInput').value = currentUserId;
 document.getElementById('authUsername').value = authUsername;
-verifyAuthSession();
+verifyAuthSession().then(() => restoreActivePaperDigestTasks());
 renderSessions();
 loadDocuments();
 loadLibraryDocuments();

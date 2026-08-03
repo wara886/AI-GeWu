@@ -17,7 +17,12 @@ from internal.research import (
     parse_observed_metrics,
     render_reproduction_report,
 )
-from internal.sandbox import exec_command_sandbox
+from internal.sandbox import (
+    SANDBOX_MAX_COMMAND_CHARS,
+    SANDBOX_MAX_TIMEOUT_S,
+    SandboxPolicySnapshot,
+    exec_command_sandbox,
+)
 
 RESEARCH_REPORT_KIND = "research_report"
 PAPER_REPRODUCTION_KIND = "paper_reproduction"
@@ -176,8 +181,8 @@ class PaperReproductionService(BackgroundTaskService):
         ]
         if len(normalized_commands) > 3:
             raise ValueError("单次复现最多允许 3 条用户审查后的命令")
-        if any(len(item) > 1000 for item in normalized_commands):
-            raise ValueError("单条复现命令不能超过 1000 字符")
+        if any(len(item) > SANDBOX_MAX_COMMAND_CHARS for item in normalized_commands):
+            raise ValueError(f"单条复现命令不能超过 {SANDBOX_MAX_COMMAND_CHARS} 字符")
         source = self.workspace.get(source_id, owner_id=owner)
         if not source or str(source.get("kind") or "") != "upload":
             raise ValueError("论文原文件不存在或不属于当前用户")
@@ -218,12 +223,18 @@ class PaperReproductionService(BackgroundTaskService):
                 str(source.get("content_type") or ""),
             )
             analysis = analyze_paper(artifact)
+            sandbox_cfg = self._sandbox_config()
+            policy = SandboxPolicySnapshot.from_obj(
+                sandbox_cfg,
+                max_timeout_s=SANDBOX_MAX_TIMEOUT_S,
+            )
             plan = build_reproduction_plan(
                 analysis,
                 commands=payload.get("commands") or [],
                 expected_metrics=payload.get("expected_metrics") or None,
                 confirm_execution=bool(payload.get("confirm_execution")),
                 tolerance=float(payload.get("tolerance") or 0.05),
+                execution_policy=policy.to_dict(),
             )
             plan_payload = {
                 "schema_version": 1,
@@ -256,18 +267,16 @@ class PaperReproductionService(BackgroundTaskService):
                         "progress": 20 + index * 18,
                         "message": f"正在执行受限复现步骤 {index}/{len(plan.commands)}",
                     }, lease_owner)
+                    timeout_s = int(plan.execution_policy["max_timeout_seconds_per_command"])
                     result = exec_command_sandbox(
                         {
                             "command": command,
                             "confirm": True,
-                            "timeout_s": min(
-                                300,
-                                max(1, int(getattr(self.cfg, "sandbox_timeout_s", 30) or 30)),
-                            ),
+                            "timeout_s": timeout_s,
                         },
-                        self._sandbox_config(),
+                        sandbox_cfg,
                         cancel_event=cancel_event,
-                        max_timeout_s=300,
+                        max_timeout_s=policy.max_timeout_s,
                     )
                     row = {
                         "command": redact_persisted_content(result.command),

@@ -13,24 +13,37 @@ import uuid
 from collections import defaultdict, deque
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import requests
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from config.config import APIConfig
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
-from internal.domain import normalize_attachment_contexts
+from internal.domain import ApplicationError, normalize_attachment_contexts
+from internal.handler.auth_router import AuthRequest, create_auth_router
+from internal.handler.health_router import (
+    create_health_router,
+    dependency_health as _dependency_health,
+    postgres_is_live as _postgres_is_live,
+    readiness_health as _readiness_health,
+    required_dependencies as _required_dependencies,
+)
+from internal.handler.tool_router import (
+    MCPRegisterRequest,
+    MCPTestRequest,
+    create_tool_router,
+)
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
 from internal.memory.conversation import redact_persisted_content
-from internal.observability import observe_http_request
+from internal.observability import current_request_id, observe_http_request
 from internal.quality import FeedbackValidationError, QualityFeedbackService
 from internal.middleware import ContextDelegationMiddleware
 from internal.repositories import (
@@ -39,8 +52,9 @@ from internal.repositories import (
 )
 from internal.runtime import PostgresRunQueue
 from internal.runtime import GraphCheckpointError
-from internal.sandbox import sandbox_status
+from internal.sandbox import SANDBOX_MAX_COMMAND_CHARS, SANDBOX_MAX_TIMEOUT_S, sandbox_status
 from internal.services import (
+    AccountLifecycleService,
     ChatCommand,
     ChatService,
     DOCUMENT_INGEST_KIND,
@@ -55,13 +69,13 @@ from internal.services import (
     SANDBOX_TASK_KIND,
     ResearchReportService,
     SandboxTaskService,
+    ToolCatalogService,
 )
 from internal.skills import PaperDailyDigestRunner
 from internal.tools.tools import ToolError, ToolResult
 
 logger = logging.getLogger(__name__)
 
-_DEPENDENCY_NAMES = ("postgresql", "milvus", "elasticsearch", "kafka", "neo4j")
 _ANONYMOUS_SESSION_HEADER = "x-anonymous-session"
 _ANONYMOUS_SESSION_COOKIE = "agi_anon_session"
 _ANONYMOUS_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
@@ -81,52 +95,6 @@ def _anonymous_owner_id() -> str:
         # owner. They can never fall back to the shared legacy default_user.
         session_id = uuid.uuid4().hex
     return "anon_" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
-
-
-def _dependency_health(inf: Infrastructure, cfg: APIConfig) -> Dict[str, Any]:
-    states = {name: str(getattr(inf.ready, name, "unknown") or "unknown") for name in _DEPENDENCY_NAMES}
-    configured = {
-        "postgresql": bool(getattr(cfg, "pg_host", "")),
-        "milvus": bool(getattr(cfg, "milvus_host", "")),
-        "elasticsearch": bool(getattr(cfg, "es_addresses", [])),
-        "kafka": bool(getattr(cfg, "kafka_brokers", [])),
-        "neo4j": bool(getattr(cfg, "neo4j_enabled", False)),
-    }
-    degraded = [name for name in _DEPENDENCY_NAMES if configured[name] and states[name] != "connected"]
-    return {"states": states, "configured": configured, "degraded": degraded}
-
-
-def _required_dependencies(cfg: APIConfig) -> List[str]:
-    configured = os.environ.get("AGI_READY_REQUIRED")
-    if configured is None:
-        return ["postgresql"] if getattr(cfg, "pg_host", "") else []
-    requested = [item.strip().lower() for item in configured.split(",") if item.strip()]
-    return list(dict.fromkeys(item for item in requested if item in _DEPENDENCY_NAMES))
-
-
-def _postgres_is_live(inf: Infrastructure) -> bool:
-    if str(getattr(inf.ready, "postgresql", "")) != "connected":
-        return False
-    connection = getattr(inf, "_pg", None)
-    if connection is None:
-        return False
-    try:
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT 1")
-            return cursor.fetchone()[0] == 1
-    except Exception:
-        return False
-
-
-def _readiness_health(inf: Infrastructure, cfg: APIConfig) -> Dict[str, Any]:
-    health = _dependency_health(inf, cfg)
-    required = _required_dependencies(cfg)
-    unavailable = []
-    for name in required:
-        available = _postgres_is_live(inf) if name == "postgresql" else health["states"][name] == "connected"
-        if not available:
-            unavailable.append(name)
-    return {**health, "required": required, "unavailable": unavailable, "ready": not unavailable}
 
 
 def _private_mcp_endpoints_allowed() -> bool:
@@ -230,11 +198,6 @@ class ResumeRequest(BaseModel):
     session_id: str = Field(default="default", min_length=1, max_length=128)
 
 
-class AuthRequest(BaseModel):
-    username: str = Field(..., min_length=3, max_length=32)
-    password: str = Field(..., min_length=8, max_length=64)
-
-
 class RAGQueryRequest(BaseModel):
     question: str = Field(..., min_length=1)
     retrieve_only: bool = False
@@ -274,16 +237,18 @@ class ResearchTaskRequest(BaseModel):
 
 class PaperReproductionTaskRequest(BaseModel):
     source_file_id: str = Field(..., min_length=1, max_length=160)
-    commands: List[str] = Field(default_factory=list, max_length=3)
+    commands: List[
+        Annotated[str, Field(min_length=1, max_length=SANDBOX_MAX_COMMAND_CHARS)]
+    ] = Field(default_factory=list, max_length=3)
     expected_metrics: Dict[str, float] = Field(default_factory=dict)
     confirm_execution: bool = False
     tolerance: float = Field(default=0.05, ge=0.0, le=1.0)
 
 
 class SandboxTaskRequest(BaseModel):
-    command: str = Field(..., min_length=1, max_length=500)
+    command: str = Field(..., min_length=1, max_length=SANDBOX_MAX_COMMAND_CHARS)
     confirm: bool = False
-    timeout_s: int = Field(default=60, ge=1, le=300)
+    timeout_s: int = Field(default=10, ge=1, le=SANDBOX_MAX_TIMEOUT_S)
 
 
 class DocumentMetadataUpdateRequest(BaseModel):
@@ -304,17 +269,6 @@ class MCPParam(BaseModel):
     name: str
     description: str = ""
     required: bool = False
-
-
-class MCPRegisterRequest(BaseModel):
-    name: str = Field(..., min_length=1)
-    description: str = ""
-    endpoint: str = Field(..., min_length=1)
-    params: List[Dict[str, Any]] = Field(default_factory=list)
-
-
-class MCPTestRequest(BaseModel):
-    endpoint: str = Field(..., min_length=1)
 
 
 class SkillInstallRequest(BaseModel):
@@ -845,6 +799,14 @@ def _stream_runtime_events(data: Dict[str, Any]) -> List[tuple[str, Dict[str, An
 
 def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> FastAPI:
     app = FastAPI(title="AGI Assistant", version="1.0")
+
+    @app.exception_handler(ApplicationError)
+    async def application_error_handler(_request: Request, exc: ApplicationError):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=exc.envelope(current_request_id()).to_dict(),
+        )
+
     production = str(getattr(cfg, "deployment_env", "development") or "development").lower() == "production"
     auth_secret = str(os.environ.get("AGI_AUTH_SECRET") or "")
     if production:
@@ -861,6 +823,11 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if security_errors:
             raise RuntimeError("生产安全门禁未通过：" + "；".join(security_errors))
     auth = AuthService(inf, secret=auth_secret or None)
+    tool_catalog = ToolCatalogService(
+        agent,
+        endpoint_validator=_validate_mcp_endpoint,
+        endpoint_caller=_call_mcp_endpoint,
+    )
     quality_feedback = QualityFeedbackService(inf)
     snapshot_repository = InfrastructureSnapshotRepository(inf)
     interrupted_hybrid_shadows = snapshot_repository.mark_interrupted_hybrid_shadows()
@@ -976,6 +943,20 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     if paper_run_queue is not None:
         paper_run_queue.start(paper_daily_runner.run_queued)
 
+    def clear_agent_profile(owner_id: str) -> None:
+        with getattr(agent, "_profile_lock", threading.RLock()):
+            getattr(agent, "_profiles", {}).pop(owner_id, None)
+            getattr(agent, "_user_locks", {}).pop(owner_id, None)
+
+    account_lifecycle = AccountLifecycleService(
+        inf,
+        workspace_repository,
+        paper_daily_runner,
+        skillhub,
+        clear_profile=clear_agent_profile,
+    )
+    app.include_router(create_auth_router(auth, account_lifecycle))
+
     @app.on_event("shutdown")
     def shutdown_run_queues():
         if paper_run_queue is not None:
@@ -1055,31 +1036,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def request_observability(request: Request, call_next):
         return await observe_http_request(request, call_next, logger)
 
-    @app.get("/health")
-    async def health():
-        dependency_health = _dependency_health(inf, cfg)
-        return {
-            "status": "degraded" if dependency_health["degraded"] else "ok",
-            **dependency_health["states"],
-            "configured": dependency_health["configured"],
-            "degraded_dependencies": dependency_health["degraded"],
-        }
-
-    @app.get("/healthz", response_class=PlainTextResponse)
-    async def healthz():
-        return "ok"
-
-    @app.get("/readyz", response_class=PlainTextResponse)
-    async def readyz():
-        readiness = _readiness_health(inf, cfg)
-        if readiness["ready"]:
-            return PlainTextResponse("ready", status_code=200)
-        missing = ",".join(readiness["unavailable"])
-        return PlainTextResponse(f"not ready: {missing}", status_code=503)
-
-    @app.get("/api/sandbox/status")
-    async def api_sandbox_status():
-        return {"success": True, "sandbox": sandbox_status(cfg)}
+    app.include_router(create_health_router(inf, cfg))
 
     def _user_id_from_auth(
         authorization: Optional[str],
@@ -1093,6 +1050,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             fallback,
             auth_required=require_auth or bool(getattr(cfg, "auth_required", False)),
         )
+
+    app.include_router(create_tool_router(tool_catalog, _user_id_from_auth))
 
     def _check_token_quota(user_id: str) -> Dict[str, Any]:
         usage = inf.daily_usage(user_id) if hasattr(inf, "daily_usage") else {"input_tokens": 0, "output_tokens": 0}
@@ -1350,70 +1309,6 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 "task": {"task_id": task["task_id"], "status": "queued", "mode": "sandbox_exec"},
             }
         return None
-
-    def _payload_from_auth(authorization: Optional[str]) -> Dict[str, Any]:
-        if not authorization:
-            raise HTTPException(status_code=401, detail={"code": "missing_token", "error": "缺少 Authorization 头"})
-        if not authorization.lower().startswith("bearer "):
-            raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": "无效的 Authorization 头"})
-        token = authorization.split(" ", 1)[1].strip()
-        try:
-            return auth.verify_token(token)
-        except TokenError as e:
-            raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": str(e)})
-
-    @app.post("/api/auth/register")
-    async def auth_register(req: AuthRequest):
-        try:
-            return auth.register(req.username, req.password)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except Exception as e:
-            logger.error("注册失败: %s", e)
-            raise HTTPException(status_code=500, detail=str(e))
-
-    @app.post("/api/auth/login")
-    async def auth_login(req: AuthRequest):
-        try:
-            return auth.login(req.username, req.password)
-        except ValueError as e:
-            raise HTTPException(status_code=401, detail=str(e))
-        except Exception as e:
-            logger.error("登录失败: %s", e)
-            raise HTTPException(status_code=500, detail=str(e))
-
-    @app.get("/api/auth/me")
-    async def auth_me(authorization: Optional[str] = Header(default=None)):
-        payload = _payload_from_auth(authorization)
-        return {
-            "user_id": str(payload.get("sub") or ""),
-            "username": str(payload.get("username") or ""),
-            "expires_at": int(payload.get("exp") or 0),
-            "success": True,
-        }
-
-    @app.delete("/api/auth/me")
-    async def auth_delete_me(authorization: Optional[str] = Header(default=None)):
-        payload = _payload_from_auth(authorization)
-        owner = str(payload.get("sub") or "")
-        if hasattr(inf, "list_background_runs"):
-            rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
-            active = [row for row in rows if str(row.get("status") or "") in {"queued", "running", "cancel_requested"}]
-            if active:
-                raise HTTPException(status_code=409, detail="仍有后台任务正在运行，请先取消或等待完成")
-        if workspace_repository.enabled:
-            rows = await asyncio.to_thread(workspace_repository.list, owner_id=owner, limit=200)
-            for row in rows:
-                await asyncio.to_thread(workspace_repository.delete, str(row.get("file_id") or ""), owner_id=owner)
-        await asyncio.to_thread(paper_daily_runner.purge_user, owner)
-        await asyncio.to_thread(skillhub.purge_user, owner)
-        deleted = await asyncio.to_thread(inf.delete_user_account, owner)
-        if not deleted:
-            raise HTTPException(status_code=500, detail="账号删除失败，数据未确认清理完成")
-        with getattr(agent, "_profile_lock", threading.RLock()):
-            getattr(agent, "_profiles", {}).pop(owner, None)
-            getattr(agent, "_user_locks", {}).pop(owner, None)
-        return {"success": True, "deleted": True}
 
     @app.post("/api/chat")
     async def chat(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
@@ -2523,44 +2418,6 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             logger.error("RAG 查询接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
-    @app.post("/api/tools/mcp")
-    async def register_mcp_tool(req: MCPRegisterRequest, authorization: Optional[str] = Header(default=None)):
-        try:
-            _user_id_from_auth(authorization, "default_user", require_auth=True)
-            name = req.name.strip()
-            description = req.description.strip()
-            endpoint = req.endpoint.strip()
-            if not name or not endpoint:
-                raise HTTPException(status_code=400, detail="缺少 name 或 endpoint 参数")
-            try:
-                endpoint = _validate_mcp_endpoint(endpoint)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-            def _mcp_func(args: Dict[str, str]) -> ToolResult:
-                return _call_mcp_endpoint(endpoint, args)
-
-            agent.register_mcp_tool(name, description, req.params, _mcp_func)
-            return {"success": True, "ok": True}
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.error("注册 MCP 工具失败: %s", e)
-            raise HTTPException(status_code=500, detail=str(e))
-
-    @app.post("/api/tools/mcp/test")
-    async def test_mcp_tool(req: MCPTestRequest, authorization: Optional[str] = Header(default=None)):
-        _user_id_from_auth(authorization, "default_user", require_auth=True)
-        result = await asyncio.to_thread(_call_mcp_endpoint, req.endpoint.strip(), {})
-        return {
-            "success": result.success,
-            "message": "连接成功" if result.success else (result.error.message if result.error else "连接失败"),
-            "error_code": result.error.code if result.error else "",
-            "retryable": result.error.retryable if result.error else False,
-            "duration_ms": result.duration_ms,
-            "metadata": result.metadata or {},
-        }
-
     @app.get("/api/status")
     async def status():
         return {
@@ -2619,10 +2476,6 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "neo4j_enabled": cfg.neo4j_enabled,
             "llm_usage": agent.llm.usage_totals() if hasattr(agent.llm, "usage_totals") else {},
         }
-
-    @app.get("/api/tools")
-    async def tools():
-        return {"tools": agent.get_tools()}
 
     @app.get("/api/skills/installed")
     async def skills_installed(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):

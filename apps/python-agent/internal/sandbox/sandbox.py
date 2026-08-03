@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
 
@@ -20,6 +20,10 @@ _EXEC_ALLOWLIST = {
     "tail",
     "wc",
 }
+
+SANDBOX_MAX_COMMAND_CHARS = 500
+SANDBOX_MAX_TIMEOUT_S = 300
+SANDBOX_MAX_OUTPUT_CHARS = 12000
 
 _EXEC_BLOCK_RULES = [
     (re.compile(r"rm\s+(-[rfRF]+\s+)?/"), "禁止删除根路径"),
@@ -78,6 +82,8 @@ class SandboxConfig:
 
     @classmethod
     def from_obj(cls, cfg: Optional[Any] = None) -> "SandboxConfig":
+        if isinstance(cfg, cls):
+            return cfg
         return cls(
             backend=str(getattr(cfg, "sandbox_backend", os.environ.get("AGI_SANDBOX_BACKEND", "disabled")) or "disabled"),
             image=str(getattr(cfg, "sandbox_image", os.environ.get("AGI_SANDBOX_IMAGE", "python:3.11-alpine")) or "python:3.11-alpine"),
@@ -92,6 +98,53 @@ class SandboxConfig:
                 getattr(cfg, "sandbox_allow_unsafe_local", os.environ.get("AGI_SANDBOX_ALLOW_UNSAFE_LOCAL", "false"))
             ),
         )
+
+
+@dataclass(frozen=True)
+class SandboxPolicySnapshot:
+    """Immutable effective policy shared by planning, validation and execution."""
+
+    backend: str
+    image: str
+    timeout_s: int
+    max_timeout_s: int
+    max_command_chars: int
+    max_output: int
+    memory_mb: int
+    cpu_percent: int
+    max_pids: int
+    network_disabled: bool
+    read_only_rootfs: bool
+    allow_unsafe_local: bool
+    allowlist: tuple[str, ...]
+
+    @classmethod
+    def from_obj(
+        cls,
+        cfg: Optional[Any] = None,
+        *,
+        max_timeout_s: int = SANDBOX_MAX_TIMEOUT_S,
+    ) -> "SandboxPolicySnapshot":
+        sandbox_cfg = SandboxConfig.from_obj(cfg)
+        timeout_limit = max(1, min(int(max_timeout_s or SANDBOX_MAX_TIMEOUT_S), SANDBOX_MAX_TIMEOUT_S))
+        return cls(
+            backend=sandbox_cfg.backend,
+            image=sandbox_cfg.image,
+            timeout_s=min(max(1, int(sandbox_cfg.timeout_s or 10)), timeout_limit),
+            max_timeout_s=timeout_limit,
+            max_command_chars=SANDBOX_MAX_COMMAND_CHARS,
+            max_output=min(max(200, int(sandbox_cfg.max_output or 4000)), SANDBOX_MAX_OUTPUT_CHARS),
+            memory_mb=max(0, int(sandbox_cfg.memory_mb or 0)),
+            cpu_percent=max(0, int(sandbox_cfg.cpu_percent or 0)),
+            max_pids=max(0, int(sandbox_cfg.max_pids or 0)),
+            network_disabled=bool(sandbox_cfg.network_disabled),
+            read_only_rootfs=bool(sandbox_cfg.read_only_rootfs),
+            allow_unsafe_local=bool(sandbox_cfg.allow_unsafe_local),
+            allowlist=tuple(sorted(sandbox_cfg.allowlist)),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass
@@ -122,8 +175,11 @@ def validate_command(command: str, cfg: Optional[SandboxConfig] = None) -> Valid
     command = str(command or "").strip()
     if not command:
         return ValidationResult(level="block", reason="命令不能为空")
-    if len(command) > 500:
-        return ValidationResult(level="block", reason="命令超过最大长度限制")
+    if len(command) > SANDBOX_MAX_COMMAND_CHARS:
+        return ValidationResult(
+            level="block",
+            reason=f"命令超过最大长度限制（{SANDBOX_MAX_COMMAND_CHARS} 字符）",
+        )
     try:
         argv = shlex.split(command)
     except ValueError as e:
@@ -322,13 +378,17 @@ def exec_command_sandbox(
     max_timeout_s: int = 30,
 ) -> ExecResult:
     sandbox_cfg = SandboxConfig.from_obj(cfg)
+    policy = SandboxPolicySnapshot.from_obj(sandbox_cfg, max_timeout_s=max_timeout_s)
     command = str(args.get("command", "")).strip()
     confirm = _truthy(args.get("confirm"))
     timeout_s = min(
         max(int(args.get("timeout_s", sandbox_cfg.timeout_s) or sandbox_cfg.timeout_s), 1),
-        max(1, int(max_timeout_s or 30)),
+        policy.max_timeout_s,
     )
-    max_output = min(max(int(args.get("max_output", sandbox_cfg.max_output) or sandbox_cfg.max_output), 200), 12000)
+    max_output = min(
+        max(int(args.get("max_output", policy.max_output) or policy.max_output), 200),
+        SANDBOX_MAX_OUTPUT_CHARS,
+    )
     validation = validate_command(command, sandbox_cfg)
 
     if validation.level == "block":
@@ -393,6 +453,7 @@ def _run_cancellable_process(
 
 def sandbox_status(cfg: Optional[Any] = None) -> Dict[str, Any]:
     sandbox_cfg = SandboxConfig.from_obj(cfg)
+    policy = SandboxPolicySnapshot.from_obj(sandbox_cfg)
     configured_backend = sandbox_cfg.backend
     if configured_backend == "docker":
         docker = DockerSandbox(sandbox_cfg)
@@ -424,6 +485,8 @@ def sandbox_status(cfg: Optional[Any] = None) -> Dict[str, Any]:
         "read_only_rootfs": sandbox_cfg.read_only_rootfs,
         "allow_unsafe_local": sandbox_cfg.allow_unsafe_local,
         "allowlist": sorted(sandbox_cfg.allowlist),
+        "max_command_chars": policy.max_command_chars,
+        "max_timeout_s": policy.max_timeout_s,
     }
 
 

@@ -93,6 +93,39 @@ def test_user_commands_require_approval_and_are_bounded():
             commands=["echo 1", "echo 2", "echo 3", "echo 4"],
             confirm_execution=True,
         )
+    with pytest.raises(ValueError, match="500"):
+        build_reproduction_plan(
+            analysis,
+            commands=["x" * 501],
+            confirm_execution=True,
+        )
+
+
+def test_reproduction_plan_uses_supplied_effective_policy_not_theoretical_limit():
+    analysis = analyze_paper(_paper(
+        "Code https://github.com/example/repo Accuracy 0.9 " + ("method " * 40)
+    ))
+
+    plan = build_reproduction_plan(
+        analysis,
+        commands=['python -c "print(1)"'],
+        confirm_execution=True,
+        execution_policy={
+            "backend": "mock",
+            "timeout_s": 11,
+            "max_command_chars": 500,
+            "max_output": 2048,
+            "memory_mb": 160,
+            "cpu_percent": 35,
+            "max_pids": 16,
+            "network_disabled": True,
+            "read_only_rootfs": True,
+        },
+    )
+
+    assert plan.execution_policy["max_timeout_seconds_per_command"] == 11
+    assert plan.execution_policy["max_command_chars"] == 500
+    assert plan.execution_policy["memory_mb"] == 160
 
 
 def test_metric_parser_and_comparator_require_all_expected_metrics():

@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
 from internal.attachments import ParsedArtifact
+from internal.sandbox import SANDBOX_MAX_COMMAND_CHARS, SandboxPolicySnapshot
 
 
 _CODE_URL = re.compile(
@@ -98,7 +99,7 @@ def analyze_paper(artifact: ParsedArtifact) -> PaperAnalysis:
         lowered = candidate.casefold()
         positions = [lowered.find(prefix) for prefix in _COMMAND_PREFIXES if lowered.find(prefix) >= 0]
         if positions:
-            command = candidate[min(positions):][:1000]
+            command = candidate[min(positions):][:SANDBOX_MAX_COMMAND_CHARS]
             if not re.match(r"(?i)^python\s+\d+(?:\.\d+)*\b", command):
                 commands.append(command)
 
@@ -164,6 +165,7 @@ def build_reproduction_plan(
     expected_metrics: Mapping[str, Any] | None = None,
     confirm_execution: bool = False,
     tolerance: float = 0.05,
+    execution_policy: Mapping[str, Any] | None = None,
 ) -> ReproductionPlan:
     cleaned_commands = _clean_commands(commands)
     expected = _normalize_metrics(expected_metrics or analysis.expected_metrics)
@@ -183,21 +185,30 @@ def build_reproduction_plan(
         status = "approval_required"
     else:
         status = "ready"
+    sandbox_policy = SandboxPolicySnapshot.from_obj().to_dict()
+    sandbox_policy.update(dict(execution_policy or {}))
+    policy = {
+        "command_source": "user_supplied_only",
+        "paper_extracted_commands_auto_execute": False,
+        "network": "disabled" if sandbox_policy["network_disabled"] else "enabled",
+        "filesystem": "read_only_root" if sandbox_policy["read_only_rootfs"] else "writable_root",
+        "max_commands": 3,
+        "max_command_chars": int(sandbox_policy["max_command_chars"]),
+        "max_timeout_seconds_per_command": int(sandbox_policy["timeout_s"]),
+        "max_output_chars": int(sandbox_policy["max_output"]),
+        "memory_mb": int(sandbox_policy["memory_mb"]),
+        "cpu_percent": int(sandbox_policy["cpu_percent"]),
+        "max_pids": int(sandbox_policy["max_pids"]),
+        "backend": str(sandbox_policy["backend"]),
+        "requires_explicit_approval": True,
+    }
     return ReproductionPlan(
         status=status,
         checks=checks,
         commands=cleaned_commands,
         expected_metrics=expected,
         tolerance=max(0.0, min(float(tolerance or 0.05), 1.0)),
-        execution_policy={
-            "command_source": "user_supplied_only",
-            "paper_extracted_commands_auto_execute": False,
-            "network": "disabled",
-            "filesystem": "read_only_root",
-            "max_commands": 3,
-            "max_timeout_seconds_per_command": 300,
-            "requires_explicit_approval": True,
-        },
+        execution_policy=policy,
         limitations=[
             "当前工作流不会自动克隆或执行论文中出现的仓库与命令。",
             "需要用户提供已审查的最小执行命令；GPU、私有数据和许可证依赖需单独配置。",
@@ -328,8 +339,8 @@ def _clean_commands(commands: Sequence[str]) -> List[str]:
         command = re.sub(r"\s+", " ", str(raw or "")).strip()
         if not command:
             continue
-        if len(command) > 1000:
-            raise ValueError("单条复现命令不能超过 1000 字符")
+        if len(command) > SANDBOX_MAX_COMMAND_CHARS:
+            raise ValueError(f"单条复现命令不能超过 {SANDBOX_MAX_COMMAND_CHARS} 字符")
         values.append(command)
     values = _dedupe(values)
     if len(values) > 3:

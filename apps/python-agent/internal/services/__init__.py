@@ -1,5 +1,10 @@
 """Application service boundaries for the Python agent."""
 
+from .account_lifecycle_service import (
+    AccountDeletionError,
+    AccountLifecycleService,
+    ActiveAccountRunsError,
+)
 from .chat_service import ChatCommand, ChatService
 from .document_ingest_service import DOCUMENT_INGEST_KIND, DocumentIngestService
 from .document_deletion_service import DocumentDeletionService
@@ -17,8 +22,12 @@ from .recovery_service import (
     RecoveryCheckpointNotFound,
     RecoveryLeaseActive,
 )
+from .tool_catalog_service import ToolCatalogService
 
 __all__ = [
+    "AccountDeletionError",
+    "AccountLifecycleService",
+    "ActiveAccountRunsError",
     "ChatCommand",
     "ChatService",
     "DOCUMENT_INGEST_KIND",
@@ -34,4 +43,5 @@ __all__ = [
     "ReadOnlyRecoveryService",
     "RecoveryCheckpointNotFound",
     "RecoveryLeaseActive",
+    "ToolCatalogService",
 ]

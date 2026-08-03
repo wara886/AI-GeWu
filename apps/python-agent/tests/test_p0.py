@@ -4085,8 +4085,10 @@ class P0BaselineTests(unittest.TestCase):
     def test_status_route_exposes_agent_counts_like_go_version(self):
         import inspect
         from internal.handler.handler import setup_routes
+        from internal.handler.health_router import create_health_router
 
         source = inspect.getsource(setup_routes)
+        health_source = inspect.getsource(create_health_router)
 
         self.assertIn('"rag_loaded": agent.rag.loaded', source)
         self.assertIn('"tools_count": len(agent.get_tools())', source)
@@ -4097,7 +4099,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('"sandbox": sandbox_status(cfg)', source)
         self.assertIn('"llm_timeout_s": cfg.llm_timeout_s', source)
         self.assertIn('"rag_generation_timeout_ms": cfg.rag_generation_timeout_ms', source)
-        self.assertIn('@app.get("/api/sandbox/status")', source)
+        self.assertIn('@router.get("/api/sandbox/status")', health_source)
+        self.assertIn("app.include_router(create_health_router(inf, cfg))", source)
 
     def test_frontend_has_mobile_layout_guardrails(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -4817,20 +4820,26 @@ class P0BaselineTests(unittest.TestCase):
     def test_handler_auth_routes_and_chat_user_context(self):
         import inspect
         from internal.handler.handler import setup_routes
+        from internal.handler.auth_router import authorization_payload, create_auth_router
+        from internal.handler.health_router import create_health_router
 
         source = inspect.getsource(setup_routes)
+        auth_source = inspect.getsource(create_auth_router)
+        authorization_source = inspect.getsource(authorization_payload)
+        health_source = inspect.getsource(create_health_router)
 
-        self.assertIn('@app.get("/healthz", response_class=PlainTextResponse)', source)
-        self.assertIn('@app.get("/readyz", response_class=PlainTextResponse)', source)
-        self.assertIn('@app.post("/api/auth/register")', source)
-        self.assertIn('@app.post("/api/auth/login")', source)
-        self.assertIn('@app.get("/api/auth/me")', source)
+        self.assertIn('@router.get("/healthz", response_class=PlainTextResponse)', health_source)
+        self.assertIn('@router.get("/readyz", response_class=PlainTextResponse)', health_source)
+        self.assertIn('@router.post("/api/auth/register")', auth_source)
+        self.assertIn('@router.post("/api/auth/login")', auth_source)
+        self.assertIn('@router.get("/api/auth/me")', auth_source)
+        self.assertIn("app.include_router(create_auth_router", source)
         self.assertIn('@app.post("/api/docs/delete")', source)
         self.assertIn("DocumentHashDeleteRequest", source)
         self.assertIn('"doc_hash": req.doc_hash', source)
-        self.assertIn("Authorization", source)
-        self.assertIn("auth.verify_token(token)", source)
-        self.assertIn("_payload_from_auth(authorization)", source)
+        self.assertIn("Authorization", authorization_source)
+        self.assertIn("auth.verify_token(token)", authorization_source)
+        self.assertIn("authorization_payload(auth, authorization)", auth_source)
         self.assertIn("user_id = _user_id_from_auth(authorization, req.user_id)", source)
         self.assertIn("user_id = _user_id_from_auth(authorization, user_id)", source)
         self.assertIn('@app.get("/api/memory/superseded")', source)
@@ -8127,12 +8136,12 @@ class P0BaselineTests(unittest.TestCase):
         self.assertFalse(second.compressed)
         self.assertEqual(third.summary.version, 2)
         self.assertTrue(third.compressed)
-        with open(os.path.join(FINAL_ROOT, "internal", "agent", "agent.py"), encoding="utf-8") as handle:
-            agent_source = handle.read()
-        self.assertIn('"compression_count_total": summary.compression_count', agent_source)
-        self.assertIn('"compression_trigger_reason"', agent_source)
-        self.assertIn('"compressed_message_count"', agent_source)
-        self.assertIn('"compressed_this_request"', agent_source)
+        with open(os.path.join(FINAL_ROOT, "internal", "agent", "response_finalizer.py"), encoding="utf-8") as handle:
+            finalizer_source = handle.read()
+        self.assertIn('"compression_count_total": int(getattr(summary, "compression_count"', finalizer_source)
+        self.assertIn('"compression_trigger_reason"', finalizer_source)
+        self.assertIn('"compressed_message_count"', finalizer_source)
+        self.assertIn('"compressed_this_request"', finalizer_source)
 
     def test_cost_display_distinguishes_unconfigured_rates_from_zero_cost(self):
         from internal.llm.llm import Client

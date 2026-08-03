@@ -14,7 +14,8 @@ def test_release_gate_covers_python_agent_eval_and_vue():
     assert '"vue-build"' in source
     assert '"release-baseline"' in source
     assert '"working-tree-whitespace"' in source
-    assert '"committed-whitespace"' in source
+    assert '"branch-whitespace"' in source
+    assert 'quality_base, "HEAD"' in source
 
 
 def test_ci_uses_the_same_offline_release_gate():

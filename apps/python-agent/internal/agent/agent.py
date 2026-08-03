@@ -23,7 +23,14 @@ from internal.agent.hybrid_intent_shadow import (
 )
 from internal.agent.intent_shadow import build_intent_shadow, finalize_intent_shadow
 from internal.agent.intent_router import classify_intent
+from internal.agent.outcome_verifier import ResponseOutcomeVerifier
+from internal.agent.response_finalizer import (
+    ResponseFinalizationContext,
+    ResponseMetadataFinalizer,
+)
 from internal.agent.subagents import SubAgentTask, default_subagents
+from internal.agent.tool_execution import ToolExecutionCoordinator
+from internal.agent.tool_resolver import AvailableToolResolver
 from internal.infra.infra import Infrastructure
 from internal.domain import AttachmentContext, normalize_attachment_contexts
 from internal.llm.llm import Client as LLMClient, Message
@@ -68,8 +75,8 @@ from internal.tools.tools import (
     _canonical_web_url,
     _classify_web_authority,
     default_tools,
-    new_mcp_tool,
 )
+from internal.tools.registry import OwnerScopedToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -330,7 +337,22 @@ class UnifiedAgent:
             embed_fn=lambda text: self.llm.embed(text, purpose="query"),
             state_store=inf,
         )
+        self.owner_tool_registry = OwnerScopedToolRegistry()
         self.tool_executor = ToolExecutor(default_tools(cfg))
+        self.available_tool_resolver = AvailableToolResolver(
+            self.tool_executor,
+            self.owner_tool_registry,
+            owner_provider=lambda: self.user_id,
+        )
+        self.tool_executor.set_overlay_provider(self.available_tool_resolver.current_owner_tools)
+        self.tool_execution_coordinator = ToolExecutionCoordinator(
+            self.tool_executor,
+            usage_callback=self._record_tool_component_usage,
+            trace_callback=self._record_tool_trace,
+            cancelled=self._is_cancelled,
+        )
+        self.response_metadata_finalizer = ResponseMetadataFinalizer(estimate_message_tokens)
+        self.response_outcome_verifier = ResponseOutcomeVerifier()
         self._register_document_tools()
         self.max_iterations = cfg.max_iterations
         self.max_retries = cfg.max_retries
@@ -354,7 +376,7 @@ class UnifiedAgent:
             preference_provider=lambda _user_id: self._profile_preferences(),
             recall_fn=lambda text, top_k: self.ltm.recall_lexical(text, top_k),
             recall_filter_fn=lambda text, **kwargs: self._recall_long_term_filtered(self.ltm, text, **kwargs),
-            tool_provider=lambda: self.tool_executor._tool_map,
+            tool_provider=self._available_tool_map,
             planner_provider=self._planner_snapshot,
             task_mem=self._task_mem,
             tool_tracker=self._tool_tracker,
@@ -796,7 +818,7 @@ class UnifiedAgent:
             user_id=user_id,
             skill_route=skill_route,
             intent_override=str(getattr(opts, "intent_override", "") or ""),
-        ) or self._maybe_clarify_intent(query, opts)
+        ) or ({} if skill_route else self._maybe_clarify_intent(query, opts))
         if intent_result:
             resp.mode = "clarify"
             resp.answer = str(intent_result.pop("message", "") or "我不确定你希望我怎么处理这个问题。请选择一个方向，或输入你的具体想法。")
@@ -997,16 +1019,16 @@ class UnifiedAgent:
                 elif self._need_document_tool(query):
                     resp.mode = "tool"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.tool_call = self._run_fast_tool(query, self.tool_executor._tool_map)
+                    resp.answer, resp.tool_call = self._run_fast_tool(query, self._available_tool_map())
                 elif self._need_react(query):
                     resp.mode = "react"
                     self._activate_runtime(runtime, resp.mode)
                     mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
-                    resp.answer, resp.steps, resp.task = self._run_react_with_tools(query, self.tool_executor._tool_map, mem_prefix, hist_msgs)
+                    resp.answer, resp.steps, resp.task = self._run_react_with_tools(query, self._available_tool_map(), mem_prefix, hist_msgs)
                 elif self._need_tool(query):
                     resp.mode = "tool"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.tool_call = self._run_fast_tool(query, self.tool_executor._tool_map)
+                    resp.answer, resp.tool_call = self._run_fast_tool(query, self._available_tool_map())
                 elif self._is_identity_question(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
@@ -1022,16 +1044,11 @@ class UnifiedAgent:
             self._save_runtime_snapshot(runtime, resp)
             raise
 
-        if self._is_cancelled():
-            resp.interrupted = True
-            resp.success = False
-            resp.answer = "[已取消]" if not resp.answer.startswith("[已取消]") else resp.answer
-            runtime.cancel()
-        elif resp.tool_call and not bool(resp.tool_call.get("success", False)):
-            resp.success = False
-            runtime.fail(str(resp.tool_call.get("error") or "工具调用失败"))
-        elif runtime.status.value not in {"failed", "interrupted", "cancelled"}:
-            runtime.complete()
+        verifier = getattr(self, "response_outcome_verifier", None)
+        if verifier is None:
+            verifier = ResponseOutcomeVerifier()
+            self.response_outcome_verifier = verifier
+        verifier.finalize(resp, runtime, cancelled=self._is_cancelled())
 
         self.stm.add("assistant", resp.answer)
         if not temporary_memory:
@@ -1046,61 +1063,37 @@ class UnifiedAgent:
         else:
             resp.task = runtime.snapshot()
         self._save_runtime_snapshot(runtime, resp)
-        resp.short_term_count = self.stm.count()
-        resp.long_term_count = 0 if temporary_memory else len(self.ltm.items)
-        resp.preferences = {} if temporary_memory else self._profile_preferences()
         local = getattr(self, "_request_local", None)
-        if local is not None and hasattr(local, "conversation_summary"):
-            summary = getattr(local, "conversation_summary", ConversationSummary())
-            resp.conversation_summary = summary.text
-            resp.conversation_compressed = bool(getattr(local, "conversation_compressed", False))
-        if resp.mode == "learning_plan" and local is not None:
-            learning_sources = list(getattr(local, "learning_plan_sources", []) or [])
-            if learning_sources:
-                resp.search_results = learning_sources
-                diagnostics = dict(getattr(local, "learning_plan_diagnostics", {}) or {})
-                diagnostics.setdefault("status", "ok")
-                diagnostics["result_count"] = len(learning_sources)
-                diagnostics["answer_source"] = "knowledge_base"
-                diagnostics["answer_source_label"] = "知识库辅助生成"
-                diagnostics["fallback_to_chat"] = False
-                resp.rag_diagnostics = diagnostics
-        resp.skill_traces = list(getattr(local, "skill_traces", []) or []) if local is not None else []
         llm = getattr(self, "llm", None)
         usage_reader = getattr(llm, "current_usage", None)
+        current_usage: Dict[str, Any] = {}
         if callable(usage_reader):
-            current_usage = usage_reader()
-            if isinstance(current_usage, dict):
-                resp.usage = dict(current_usage)
-        diagnostic_components = (
-            resp.rag_diagnostics.get("usage_components", {})
-            if isinstance(resp.rag_diagnostics, dict)
-            else {}
-        )
-        if isinstance(diagnostic_components, dict) and diagnostic_components:
-            response_components = resp.usage.setdefault("components", {})
-            for name, diagnostic_row in diagnostic_components.items():
-                if not isinstance(diagnostic_row, dict) or name in response_components:
-                    continue
-                response_components[name] = dict(diagnostic_row)
-                resp.usage["estimated_cost"] = round(
-                    float(resp.usage.get("estimated_cost") or 0.0)
-                    + float(diagnostic_row.get("estimated_cost") or 0.0),
-                    8,
-                )
+            usage_value = usage_reader()
+            if isinstance(usage_value, dict):
+                current_usage = dict(usage_value)
         summary = getattr(local, "conversation_summary", ConversationSummary()) if local is not None else ConversationSummary()
         compressed_this_request = bool(getattr(local, "conversation_compressed", False))
-        resp.usage.update({
-            "summary_tokens": estimate_message_tokens([{"role": "system", "content": summary.text}]) if summary.text else 0,
-            "summary_version": summary.version,
-            "compression_count": summary.compression_count,
-            "compression_count_total": summary.compression_count,
-            "compressed_this_request": compressed_this_request,
-            "compression_trigger_reason": summary.last_trigger_reason if compressed_this_request else "",
-            "compressed_message_count": summary.last_compressed_messages if compressed_this_request else 0,
-            "compression_tokens_before": summary.last_tokens_before if compressed_this_request else 0,
-            "compression_tokens_after": summary.last_tokens_after if compressed_this_request else 0,
-        })
+        finalizer = getattr(self, "response_metadata_finalizer", None)
+        if finalizer is None:
+            finalizer = ResponseMetadataFinalizer(estimate_message_tokens)
+            self.response_metadata_finalizer = finalizer
+        finalizer.finalize(resp, ResponseFinalizationContext(
+            short_term_count=self.stm.count(),
+            long_term_count=0 if temporary_memory else len(self.ltm.items),
+            preferences={} if temporary_memory else self._profile_preferences(),
+            conversation_summary=summary,
+            conversation_compressed=compressed_this_request,
+            learning_plan_sources=(
+                list(getattr(local, "learning_plan_sources", []) or []) if local is not None else []
+            ),
+            learning_plan_diagnostics=(
+                dict(getattr(local, "learning_plan_diagnostics", {}) or {}) if local is not None else {}
+            ),
+            skill_traces=(
+                list(getattr(local, "skill_traces", []) or []) if local is not None else []
+            ),
+            current_usage=current_usage,
+        ))
         return resp
 
     def _maybe_clarify_intent(self, query: str, opts: ChatOptions) -> Dict[str, Any]:
@@ -1302,14 +1295,64 @@ class UnifiedAgent:
     def route(self, user_input: str, use_rag: bool = False) -> str:
         return self.process_with_options(user_input, ChatOptions(use_rag=use_rag, explicit=False)).answer
 
-    def get_tools(self) -> List[Dict[str, Any]]:
-        return self.tool_executor.get_tool_descriptions()
+    def _current_owner_tools(self) -> Dict[str, Tool]:
+        resolver = getattr(self, "available_tool_resolver", None)
+        if resolver is not None:
+            return resolver.current_owner_tools()
+        registry = getattr(self, "owner_tool_registry", None)
+        if registry is None:
+            return {}
+        return registry.snapshot(self.user_id)
+
+    def _available_tool_map(self) -> Dict[str, Tool]:
+        available_resolver = getattr(self, "available_tool_resolver", None)
+        if available_resolver is not None:
+            return available_resolver.available()
+        executor = getattr(self, "tool_executor", None)
+        if executor is None:
+            return {}
+        resolver = getattr(executor, "tool_map", None)
+        if callable(resolver):
+            return resolver()
+        # Preserve the small ToolExecutor-compatible fakes used by existing
+        # characterization tests and external integrations.
+        return dict(getattr(executor, "_tool_map", {}) or {})
+
+    def get_tools(self, owner_id: str = "") -> List[Dict[str, Any]]:
+        resolver = getattr(self, "available_tool_resolver", None)
+        if resolver is not None and owner_id:
+            return resolver.descriptions(owner_id)
+        registry = getattr(self, "owner_tool_registry", None)
+        overlay = registry.snapshot(owner_id) if owner_id and registry is not None else None
+        return self.tool_executor.get_tool_descriptions(overlay)
 
     def add_tool(self, tool: Tool):
         self.tool_executor.add_tool(tool)
 
-    def register_mcp_tool(self, name: str, description: str, params: List[Dict[str, str]], func):
-        self.add_tool(new_mcp_tool(name, description, params, func))
+    def register_mcp_tool(
+        self,
+        name: str,
+        description: str,
+        params: List[Dict[str, str]],
+        func,
+        *,
+        owner_id: str = "",
+    ):
+        owner = owner_id or self.user_id
+        registry = getattr(self, "owner_tool_registry", None)
+        if registry is None:
+            registry = OwnerScopedToolRegistry()
+            self.owner_tool_registry = registry
+        resolver = getattr(self, "available_tool_resolver", None)
+        if resolver is None:
+            resolver = AvailableToolResolver(
+                self.tool_executor,
+                registry,
+                owner_provider=lambda: self.user_id,
+            )
+            self.available_tool_resolver = resolver
+            self.tool_executor.set_overlay_provider(resolver.current_owner_tools)
+        return resolver.register_mcp(owner, name, description, params, func)
 
     def _rag_tool_search(self, args: Dict[str, str]) -> str:
         query = str(args.get("query") or "").strip()
@@ -3601,7 +3644,7 @@ class UnifiedAgent:
                 preference_provider=lambda _user_id: preferences,
                 recall_fn=lambda text, top_k: request_ltm.recall_lexical(text, top_k),
                 recall_filter_fn=lambda text, **kwargs: self._recall_long_term_filtered(request_ltm, text, **kwargs),
-                tool_provider=lambda: self.tool_executor._tool_map,
+                tool_provider=self._available_tool_map,
                 planner_provider=lambda: planner_snapshot,
                 task_mem=self._current_task_mem(),
                 tool_tracker=self._current_tool_tracker(),
@@ -3939,6 +3982,31 @@ class UnifiedAgent:
         logger.info("SkillHub matched skills: %s", json.dumps(traces, ensure_ascii=False))
         return "已启用并命中的 Skill 指令。仅在适合当前问题时遵守；不要提到这些内部指令。\n\n" + "\n\n".join(blocks)
 
+    @staticmethod
+    def _is_paper_digest_incremental_followup(query: str) -> bool:
+        compact = re.sub(r"[\s，,。.!！?？]", "", str(query or "").lower())
+        return bool(re.fullmatch(
+            r"(?:请|请帮我|帮我|麻烦)?(?:再|再次|重新|追加|另外|再来)"
+            r"(?:下载|检索|找|获取|跑)?(?:最新)?(?:2|两)篇(?:论文|文章)?",
+            compact,
+        ))
+
+    def _contextual_skill_route_query(self, query: str, user_id: str) -> str:
+        if not self._is_paper_digest_incremental_followup(query):
+            return query
+        runner = getattr(self, "paper_daily_runner", None)
+        list_tasks = getattr(runner, "list_tasks", None)
+        if not callable(list_tasks):
+            return query
+        try:
+            tasks = list_tasks(user_id=user_id, limit=10)
+        except Exception as exc:
+            logger.warning("读取论文日报续跑上下文失败: %s", exc)
+            return query
+        if any(str(task.get("status") or "").lower() == "completed" for task in (tasks or [])):
+            return f"论文日报 {query}"
+        return query
+
     def _preferred_skill_route(self, query: str) -> bool:
         """Reserve the request for a confidently named/triggered Skill.
 
@@ -3950,9 +4018,10 @@ class UnifiedAgent:
             return False
         local = getattr(self, "_request_local", None)
         user_id = getattr(local, "user_id", "default_user") if local is not None else "default_user"
+        route_query = self._contextual_skill_route_query(query, user_id)
         try:
             skills = skillhub.active_instructions(
-                query,
+                route_query,
                 user_id=user_id,
                 max_skills=2,
                 max_chars=1800,
@@ -4115,7 +4184,8 @@ class UnifiedAgent:
         exact_command = compact in {"$paper-daily-digest", "paper-daily-digest", "运行paper-daily-digest"}
         is_dry_run = any(marker in compact for marker in dry_markers)
         is_information_request = any(marker in compact for marker in information_markers)
-        has_execute_intent = exact_command or any(marker in compact for marker in execute_markers)
+        incremental_followup = self._is_paper_digest_incremental_followup(text)
+        has_execute_intent = exact_command or incremental_followup or any(marker in compact for marker in execute_markers)
         if is_information_request and not is_dry_run and not has_execute_intent:
             return None
         if not is_dry_run and not has_execute_intent:
@@ -4125,7 +4195,7 @@ class UnifiedAgent:
         # A repeated download request must bypass the same-day reuse guard.
         # “再下载两篇” means one paper per track; “各自一篇” is the explicit
         # equivalent used in natural-language requests.
-        is_new_batch = bool(re.search(r"(?:再|再次|重新|新增|追加|另一批|新的一批|最新).{0,12}(?:下载|运行|执行|论文|各自|各个|每个)", compact))
+        is_new_batch = incremental_followup or bool(re.search(r"(?:再|再次|重新|新增|追加|另一批|新的一批|最新).{0,12}(?:下载|运行|执行|论文|各自|各个|每个)", compact))
         one_each = bool(re.search(r"(?:各自|各个|每个领域|分别|各).{0,6}(?:一|1)篇", compact))
         two_total = bool(re.search(r"(?:再|再次|重新|新增|追加|另外).{0,8}(?:2|两)篇", compact))
         incremental = is_new_batch or one_each or two_total
@@ -4394,12 +4464,10 @@ class UnifiedAgent:
     # ── 路由判断 ────────────────────────────────────────────────────────────
 
     def _need_tool(self, query: str) -> bool:
-        tool_executor = getattr(self, "tool_executor", None)
-        tools_map = getattr(tool_executor, "_tool_map", {}) if tool_executor else {}
-        return bool(self._detect_tool(query, tools_map))
+        return bool(self._detect_tool(query, self._available_tool_map()))
 
     def _need_direct_tool(self, query: str) -> bool:
-        tool_name = self._detect_tool(query, self.tool_executor._tool_map)
+        tool_name = self._detect_tool(query, self._available_tool_map())
         return tool_name in _DIRECT_TOOL_NAMES
 
     def _priority_direct_tools(self, query: str) -> Dict[str, Tool]:
@@ -4407,14 +4475,14 @@ class UnifiedAgent:
         compact = re.sub(r"\s+", "", str(query or "").lower())
         if any(marker in compact for marker in ("另外", "顺便", "同时", "以及", "还有")):
             return {}
-        tools_map = getattr(getattr(self, "tool_executor", None), "_tool_map", {})
+        tools_map = self._available_tool_map()
         for name in ("get_time", "get_weather", "search_web", "exec_command"):
             if name in tools_map and self._is_direct_tool_intent(name, query):
                 return {name: tools_map[name]}
         return {}
 
     def _need_document_tool(self, query: str) -> bool:
-        tool_name = self._detect_tool(query, self.tool_executor._tool_map)
+        tool_name = self._detect_tool(query, self._available_tool_map())
         return tool_name in _DOCUMENT_TOOL_NAMES
 
     def _need_rag(self, query: str) -> bool:
@@ -4450,7 +4518,7 @@ class UnifiedAgent:
         if self._should_write_memory(query):
             return False
         seen = set()
-        tool_map = getattr(getattr(self, "tool_executor", None), "_tool_map", {})
+        tool_map = self._available_tool_map()
         for tool_name in ("get_time", "get_weather", "search_web", "rag_search", "exec_command"):
             if tool_name in tool_map and self._is_direct_tool_intent(tool_name, query):
                 seen.add(tool_name)
@@ -4480,12 +4548,13 @@ class UnifiedAgent:
         )
 
     def _filter_tools(self, names: List[str]) -> Dict[str, Tool]:
-        return {n: self.tool_executor._tool_map[n] for n in names if n in self.tool_executor._tool_map}
+        tools = self._available_tool_map()
+        return {name: tools[name] for name in names if name in tools}
 
     def _direct_tools_map(self) -> Dict[str, Tool]:
         return {
             name: tool
-            for name, tool in self.tool_executor._tool_map.items()
+            for name, tool in self._available_tool_map().items()
             if name in _DIRECT_TOOL_NAMES
         }
 
@@ -4567,10 +4636,9 @@ class UnifiedAgent:
 
     def _execute_tool(self, tool_name: str, query: str):
         params = self._parse_tool_params(tool_name, query)
-        structured = self.tool_executor.call_structured(tool_name, params)
-        result = structured.to_call_result()
-        self._record_tool_component_usage(tool_name, result)
-        self._record_tool_trace(tool_name, result)
+        execution = self._tool_execution_coordinator().call(tool_name, params)
+        structured = execution.structured
+        result = execution.result
         runtime = self._current_runtime()
         if runtime:
             runtime.step(name=f"调用工具 {tool_name}", tool=tool_name)
@@ -4995,10 +5063,8 @@ class UnifiedAgent:
             self._request_local.task_mem = request_task_mem
             self._request_local.tool_tracker = request_tool_tracker
             params = self._resolve_graph_params(node.params, upstream)
-            structured = self.tool_executor.call_structured(node.executor, params)
-            result = structured.to_call_result()
-            self._record_tool_component_usage(node.executor, result)
-            self._record_tool_trace(node.executor, result)
+            execution = self._tool_execution_coordinator().call(node.executor, params)
+            result = execution.result
             request_task_mem.push(
                 StepObservation(
                     step_id=len(request_task_mem.snapshot()) + 1,
@@ -5347,21 +5413,25 @@ class UnifiedAgent:
         ]
 
     def _call_tool_with_retry(self, tool_name: str, params: Dict[str, str]):
-        last = None
-        for attempt in range(max(1, self.max_retries)):
-            if self._is_cancelled() and last is not None:
-                return last
-            structured = self.tool_executor.call_structured(tool_name, params)
-            last = structured.to_call_result()
-            self._record_tool_trace(tool_name, last)
-            if last.success:
-                return last
-            if self._is_cancelled():
-                return last
-            if not last.retryable:
-                return last
-            time.sleep(self.cfg.retry_delay_ms / 1000.0)
-        return last
+        return self._tool_execution_coordinator().call_with_retry(
+            tool_name,
+            params,
+            max_retries=self.max_retries,
+            retry_delay_s=self.cfg.retry_delay_ms / 1000.0,
+            record_usage=False,
+        )
+
+    def _tool_execution_coordinator(self) -> ToolExecutionCoordinator:
+        coordinator = getattr(self, "tool_execution_coordinator", None)
+        if coordinator is None or coordinator.executor is not self.tool_executor:
+            coordinator = ToolExecutionCoordinator(
+                self.tool_executor,
+                usage_callback=self._record_tool_component_usage,
+                trace_callback=self._record_tool_trace,
+                cancelled=self._is_cancelled,
+            )
+            self.tool_execution_coordinator = coordinator
+        return coordinator
 
     def _record_tool_trace(self, tool_name: str, result):
         if not hasattr(self, "_tool_tracker"):

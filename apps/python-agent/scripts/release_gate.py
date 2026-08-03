@@ -57,10 +57,32 @@ def _probe_llm_provider(base_url: str) -> None:
         raise RuntimeError("LLM provider returned an empty preflight answer")
 
 
+def _changed_python_files(base_ref: str) -> List[str]:
+    completed = subprocess.run(
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", base_ref, "--", "*.py"],
+        cwd=REPO_ROOT,
+        text=True,
+        capture_output=True,
+    )
+    if completed.returncode:
+        raise RuntimeError(f"cannot resolve changed Python files from {base_ref}")
+    prefix = APP_ROOT.relative_to(REPO_ROOT).as_posix() + "/"
+    return [
+        path[len(prefix):]
+        for path in completed.stdout.splitlines()
+        if path.startswith(prefix) and (APP_ROOT / path[len(prefix):]).is_file()
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run AI-GeWu local release gates.")
     parser.add_argument("--base-url", default="", help="Also run live client checks against this URL.")
     parser.add_argument("--rag-quality", action="store_true", help="Run the 49-case direct RAG gate suite.")
+    parser.add_argument(
+        "--quality-base",
+        default="",
+        help="Git base ref used to select changed Python files for incremental quality checks.",
+    )
     args = parser.parse_args()
 
     baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
@@ -73,6 +95,10 @@ def main() -> int:
             [python, "-m", "compileall", "-q", "config", "internal", "main.py", "scripts"],
             APP_ROOT,
         )
+        quality_base = args.quality_base or "HEAD^"
+        changed_python = _changed_python_files(quality_base)
+        if changed_python:
+            _run("ruff-changed", [python, "-m", "ruff", "check", *changed_python], APP_ROOT)
         unit_output = _run("unit-tests", [python, "-m", "pytest", "tests", "-q"], APP_ROOT)
         matched = re.search(r"(\d+) passed", unit_output)
         if not matched or int(matched.group(1)) < minimum_tests:
@@ -86,7 +112,11 @@ def main() -> int:
         _run("vue-build", ["npm", "run", "build"], VUE_ROOT)
         _run("release-baseline", [python, "scripts/verify_release_baseline.py"], APP_ROOT)
         _run("working-tree-whitespace", ["git", "diff", "--check"], REPO_ROOT)
-        _run("committed-whitespace", ["git", "diff", "--check", "HEAD^", "HEAD"], REPO_ROOT)
+        _run(
+            "branch-whitespace",
+            ["git", "diff", "--check", quality_base, "HEAD"],
+            REPO_ROOT,
+        )
         if args.base_url:
             print("[release-gate] provider-preflight")
             _probe_llm_provider(args.base_url)

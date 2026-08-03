@@ -300,6 +300,14 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn("失败类型", html)
         self.assertIn("可在产物工作区下载", html)
         self.assertIn("检索诊断", html)
+        self.assertIn("const diagnosticsOpen = Boolean(card.querySelector('.paper-task-diagnostics')?.open)", html)
+        self.assertIn("if (diagnostics) diagnostics.open = diagnosticsOpen", html)
+        self.assertIn("restoreActivePaperDigestTasks", html)
+        self.assertIn("paperDigestPollingTaskIds", html)
+        self.assertIn("/api/artifacts?limit=100", html)
+        self.assertIn("Date.now() - latestUpdatedAt <= 24 * 60 * 60 * 1000", html)
+        self.assertIn("await restoreActivePaperDigestTasks()", html)
+        self.assertIn("verifyAuthSession().then(() => restoreActivePaperDigestTasks())", html)
 
     def test_image_attachment_forwards_web_toggle_and_renders_structured_sources(self):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -586,6 +594,46 @@ Always reproduce the issue and gather evidence before changing code.
         agent.paper_daily_runner.start.assert_called_once_with(
             user_id="alice", run_date="", per_track=1, force_new=True,
         )
+
+    def test_paper_skill_elliptical_followup_uses_completed_task_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+            service.install("paper-daily-digest", user_id="alice")
+            agent = UnifiedAgent.__new__(UnifiedAgent)
+            agent.skillhub = service
+            agent._request_local = threading.local()
+            agent._request_local.user_id = "alice"
+            agent._active_skill_prompt = MagicMock(return_value="skill prompt")
+            agent.paper_daily_runner = MagicMock()
+            agent.paper_daily_runner.list_tasks.return_value = [
+                {"task_id": "completed-task", "status": "completed"},
+            ]
+            agent.paper_daily_runner.start.return_value = {
+                "task_id": "incremental-task", "status": "queued", "paper_count": 2,
+            }
+
+            self.assertTrue(agent._preferred_skill_route("再次下载两篇"))
+            answer, tool_call = agent._maybe_execute_skill_request("再次下载两篇")
+
+            self.assertIn("1 篇非成像光学和 1 篇 Agent", answer)
+            self.assertEqual(tool_call["params"]["per_track"], 1)
+            self.assertTrue(tool_call["params"]["force_new"])
+            agent.paper_daily_runner.start.assert_called_once_with(
+                user_id="alice", run_date="", per_track=1, force_new=True,
+            )
+
+    def test_paper_skill_elliptical_followup_without_task_context_does_not_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+            service.install("paper-daily-digest", user_id="alice")
+            agent = UnifiedAgent.__new__(UnifiedAgent)
+            agent.skillhub = service
+            agent._request_local = threading.local()
+            agent._request_local.user_id = "alice"
+            agent.paper_daily_runner = MagicMock()
+            agent.paper_daily_runner.list_tasks.return_value = []
+
+            self.assertFalse(agent._preferred_skill_route("再次下载两篇"))
 
     def test_paper_skill_each_track_request_starts_a_new_batch(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
@@ -1396,7 +1444,7 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertIn("function paperDigestTaskCardHtml", html)
         self.assertIn("function updatePaperDigestTaskCards", html)
         self.assertIn("if (tc.tool_name === 'run_skill')", html)
-        self.assertIn("pollPaperDigestTask(paperTask.task_id)", html)
+        self.assertIn("startPaperDigestTaskPolling(paperTask.task_id)", html)
         self.assertIn("后台任务已创建，进度和产物会在任务卡片中持续更新。", html)
         self.assertIn("适配层", html)
 
@@ -1463,7 +1511,7 @@ Always reproduce the issue and gather evidence before changing code.
             self.assertIn("if (!hasAuthToken())", source, filename)
 
     def test_compression_count_is_observed_independently_from_summary_version(self):
-        with open(os.path.join(APP_ROOT, "internal", "agent", "agent.py"), encoding="utf-8") as handle:
+        with open(os.path.join(APP_ROOT, "internal", "agent", "response_finalizer.py"), encoding="utf-8") as handle:
             source = handle.read()
 
         self.assertNotIn('"compression_count_total": summary.version', source)
