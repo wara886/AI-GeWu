@@ -13,7 +13,7 @@ import uuid
 from collections import defaultdict, deque
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import requests
@@ -39,7 +39,7 @@ from internal.repositories import (
 )
 from internal.runtime import PostgresRunQueue
 from internal.runtime import GraphCheckpointError
-from internal.sandbox import sandbox_status
+from internal.sandbox import SANDBOX_MAX_COMMAND_CHARS, SANDBOX_MAX_TIMEOUT_S, sandbox_status
 from internal.services import (
     ChatCommand,
     ChatService,
@@ -275,16 +275,18 @@ class ResearchTaskRequest(BaseModel):
 
 class PaperReproductionTaskRequest(BaseModel):
     source_file_id: str = Field(..., min_length=1, max_length=160)
-    commands: List[str] = Field(default_factory=list, max_length=3)
+    commands: List[
+        Annotated[str, Field(min_length=1, max_length=SANDBOX_MAX_COMMAND_CHARS)]
+    ] = Field(default_factory=list, max_length=3)
     expected_metrics: Dict[str, float] = Field(default_factory=dict)
     confirm_execution: bool = False
     tolerance: float = Field(default=0.05, ge=0.0, le=1.0)
 
 
 class SandboxTaskRequest(BaseModel):
-    command: str = Field(..., min_length=1, max_length=500)
+    command: str = Field(..., min_length=1, max_length=SANDBOX_MAX_COMMAND_CHARS)
     confirm: bool = False
-    timeout_s: int = Field(default=60, ge=1, le=300)
+    timeout_s: int = Field(default=10, ge=1, le=SANDBOX_MAX_TIMEOUT_S)
 
 
 class DocumentMetadataUpdateRequest(BaseModel):

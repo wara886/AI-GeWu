@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 from contextlib import nullcontext
@@ -355,13 +356,77 @@ def test_reproduction_submit_rejects_oversized_commands_before_queueing(tmp_path
         queue,
     )
 
+    service.submit("paper-source", "alice", commands=["x" * 500])
+    assert len(queue.items) == 1
+
     try:
-        service.submit("paper-source", "alice", commands=["x" * 1001])
+        service.submit("paper-source", "alice", commands=["x" * 501])
     except ValueError as exc:
-        assert "1000" in str(exc)
+        assert "500" in str(exc)
     else:
         raise AssertionError("oversized command must be rejected before enqueue")
-    assert queue.items == []
+    assert len(queue.items) == 1
+
+
+def test_reproduction_plan_records_the_effective_sandbox_policy(tmp_path, monkeypatch):
+    paper = tmp_path / "paper.md"
+    paper.write_text(
+        "Paper code https://github.com/example/repo reports Accuracy 0.9. "
+        + ("method details " * 30),
+        encoding="utf-8",
+    )
+    infrastructure = FakeInfrastructure("paper_reproduction")
+    workspace = ReproductionWorkspace(infrastructure, paper)
+    service = PaperReproductionService(
+        SimpleNamespace(
+            sandbox_backend="mock",
+            sandbox_timeout_s=17,
+            sandbox_max_output=2345,
+            sandbox_memory_mb=192,
+            sandbox_cpu_percent=25,
+            sandbox_max_pids=12,
+        ),
+        infrastructure,
+        workspace,
+        FakeQueue(),
+    )
+    calls = []
+
+    def fake_exec(payload, _sandbox_cfg, **kwargs):
+        calls.append((dict(payload), dict(kwargs)))
+        return SimpleNamespace(
+            command=payload["command"], stdout='{"accuracy": 0.9}', stderr="",
+            exit_code=0, duration_ms=1, killed=False, backend="mock",
+            validation=SimpleNamespace(level="safe", reason=""),
+        )
+
+    monkeypatch.setattr("internal.services.background_task_service.exec_command_sandbox", fake_exec)
+    status = service.run_queued({
+        "run_id": "reproduction-policy",
+        "user_id": "alice",
+        "lease_owner": "lease-1",
+        "payload": {
+            "source_file_id": "paper-source",
+            "commands": ['python -c "print(1)"'],
+            "expected_metrics": {"accuracy": 0.9},
+            "confirm_execution": True,
+        },
+        "lease_lost_event": threading.Event(),
+    })
+
+    plan_payload = json.loads(workspace.published[0][0].decode("utf-8"))
+    policy = plan_payload["plan"]["execution_policy"]
+    assert status == "completed"
+    assert policy["max_command_chars"] == 500
+    assert policy["max_timeout_seconds_per_command"] == 17
+    assert policy["max_output_chars"] == 2345
+    assert policy["memory_mb"] == 192
+    assert policy["cpu_percent"] == 25
+    assert policy["max_pids"] == 12
+    assert policy["network"] == "disabled"
+    assert policy["filesystem"] == "read_only_root"
+    assert calls[0][0]["timeout_s"] == policy["max_timeout_seconds_per_command"]
+    assert calls[0][1]["max_timeout_s"] == 300
 
 
 def test_reproduction_service_does_not_execute_unapproved_commands(tmp_path, monkeypatch):
