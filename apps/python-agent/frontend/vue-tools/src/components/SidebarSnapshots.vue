@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, ref } from 'vue'
-import { LoaderCircle, RotateCcw } from '@lucide/vue'
+import { ChevronDown, LoaderCircle, RotateCcw } from '@lucide/vue'
 import { bridge } from '../api'
 import { useSnapshotStore } from '../stores/snapshots'
 
@@ -55,6 +55,7 @@ onMounted(() => store.load())
       @click="open = !open"
     >
       <span>最近任务</span>
+      <ChevronDown :size="17" class="vue-section-chevron" aria-hidden="true" />
     </button>
     <div v-show="open" id="vue-snapshot-list" class="snapshot-list vue-snapshot-list">
       <div v-if="store.loading" class="snapshot-empty vue-inline-state">

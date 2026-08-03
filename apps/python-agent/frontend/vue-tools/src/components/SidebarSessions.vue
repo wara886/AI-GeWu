@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from 'vue'
-import { Pencil, Plus, Trash2 } from '@lucide/vue'
+import { ChevronDown, Pencil, Plus, Trash2 } from '@lucide/vue'
 import { bridge } from '../api'
 import { useSessionStore } from '../stores/sessions'
 
@@ -55,6 +55,7 @@ refresh()
       @click="open = !open"
     >
       <span>近期对话</span>
+      <ChevronDown :size="17" class="vue-section-chevron" aria-hidden="true" />
     </button>
 
     <div v-show="open" id="vue-session-list" class="recent vue-session-list">
@@ -83,7 +84,7 @@ refresh()
     </div>
 
     <Teleport to="#sidebar-new-chat-root">
-      <button class="new-chat-btn vue-new-chat" type="button" @click="createSession">
+      <button class="new-chat-btn vue-new-chat" type="button" aria-label="新建对话" title="新建对话" @click="createSession">
         <Plus :size="16" aria-hidden="true" />
         <span>新建对话</span>
       </button>
