@@ -34,6 +34,11 @@ from internal.handler.health_router import (
     readiness_health as _readiness_health,
     required_dependencies as _required_dependencies,
 )
+from internal.handler.tool_router import (
+    MCPRegisterRequest,
+    MCPTestRequest,
+    create_tool_router,
+)
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
 from internal.memory.conversation import redact_persisted_content
@@ -267,17 +272,6 @@ class MCPParam(BaseModel):
     name: str
     description: str = ""
     required: bool = False
-
-
-class MCPRegisterRequest(BaseModel):
-    name: str = Field(..., min_length=1)
-    description: str = ""
-    endpoint: str = Field(..., min_length=1)
-    params: List[Dict[str, Any]] = Field(default_factory=list)
-
-
-class MCPTestRequest(BaseModel):
-    endpoint: str = Field(..., min_length=1)
 
 
 class SkillInstallRequest(BaseModel):
@@ -1045,6 +1039,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             fallback,
             auth_required=require_auth or bool(getattr(cfg, "auth_required", False)),
         )
+
+    app.include_router(create_tool_router(tool_catalog, _user_id_from_auth))
 
     def _check_token_quota(user_id: str) -> Dict[str, Any]:
         usage = inf.daily_usage(user_id) if hasattr(inf, "daily_usage") else {"input_tokens": 0, "output_tokens": 0}
@@ -2475,23 +2471,6 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             logger.error("RAG 查询接口错误: %s", e)
             raise HTTPException(status_code=500, detail=str(e))
 
-    @app.post("/api/tools/mcp")
-    async def register_mcp_tool(req: MCPRegisterRequest, authorization: Optional[str] = Header(default=None)):
-        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
-        return await asyncio.to_thread(
-            tool_catalog.register_mcp,
-            owner,
-            name=req.name,
-            description=req.description,
-            endpoint=req.endpoint,
-            params=req.params,
-        )
-
-    @app.post("/api/tools/mcp/test")
-    async def test_mcp_tool(req: MCPTestRequest, authorization: Optional[str] = Header(default=None)):
-        _user_id_from_auth(authorization, "default_user", require_auth=True)
-        return await asyncio.to_thread(tool_catalog.test_mcp, req.endpoint)
-
     @app.get("/api/status")
     async def status():
         return {
@@ -2550,14 +2529,6 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "neo4j_enabled": cfg.neo4j_enabled,
             "llm_usage": agent.llm.usage_totals() if hasattr(agent.llm, "usage_totals") else {},
         }
-
-    @app.get("/api/tools")
-    async def tools(
-        user_id: str = "default_user",
-        authorization: Optional[str] = Header(default=None),
-    ):
-        owner = _user_id_from_auth(authorization, user_id)
-        return await asyncio.to_thread(tool_catalog.list_tools, owner)
 
     @app.get("/api/skills/installed")
     async def skills_installed(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):

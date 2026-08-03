@@ -106,9 +106,11 @@ def test_tool_catalog_maps_validation_and_conflicts_without_leaking_internal_err
 
 def test_handler_tool_routes_delegate_to_application_service():
     from internal.handler.handler import setup_routes
+    from internal.handler.tool_router import create_tool_router
 
-    source = inspect.getsource(setup_routes)
+    source = inspect.getsource(create_tool_router)
+    setup_source = inspect.getsource(setup_routes)
     assert "tool_catalog.register_mcp" in source
     assert "tool_catalog.test_mcp" in source
     assert "tool_catalog.list_tools" in source
-    assert "@app.exception_handler(ApplicationError)" in source
+    assert "@app.exception_handler(ApplicationError)" in setup_source
