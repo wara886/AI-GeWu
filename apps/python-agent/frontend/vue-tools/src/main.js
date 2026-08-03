@@ -1,5 +1,5 @@
 import { createApp, defineCustomElement } from 'vue'
-import { Contrast, Sparkles, Wrench } from '@lucide/vue'
+import { Contrast, Sparkles } from '@lucide/vue'
 import { createPinia } from 'pinia'
 import ArtifactWorkspace from './components/ArtifactWorkspace.vue'
 import ChatInput from './components/ChatInput.vue'
@@ -11,6 +11,7 @@ import SidebarSnapshots from './components/SidebarSnapshots.vue'
 import SkillHub from './components/SkillHub.vue'
 import SourcePanelElement from './components/SourcePanel.ce.vue'
 import ThinkPanelElement from './components/ThinkPanel.ce.vue'
+import ToolCenter from './components/ToolCenter.vue'
 import ToolIconElement from './components/ToolIcon.ce.vue'
 import { bridge } from './api'
 import { useAuthStore } from './stores/auth'
@@ -97,9 +98,10 @@ if (mountPoint) {
     createApp(SkillHub).use(pinia).mount(skillHubMountPoint)
     document.body.classList.add('vue-skill-hub-ready')
   }
-  const toolsIconMountPoint = document.getElementById('toolsIconRoot')
-  if (toolsIconMountPoint) {
-    createApp(Wrench, { size: 14, strokeWidth: 1.9, 'aria-hidden': 'true' }).mount(toolsIconMountPoint)
+  const toolCenterMountPoint = document.getElementById('tool-center-root')
+  if (toolCenterMountPoint) {
+    createApp(ToolCenter).use(pinia).mount(toolCenterMountPoint)
+    document.body.classList.add('vue-tool-center-ready')
   }
   mountIcon('logoIconRoot', Sparkles, { size: 18, strokeWidth: 1.9 })
   mountIcon('welcomeIconRoot', Sparkles, { size: 30, strokeWidth: 1.7 })

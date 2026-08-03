@@ -4128,11 +4128,24 @@ class P0BaselineTests(unittest.TestCase):
             encoding="utf-8",
         ) as handle:
             skill_hub = handle.read()
+        with open(
+            os.path.join(
+                FINAL_ROOT,
+                "frontend",
+                "vue-tools",
+                "src",
+                "components",
+                "ToolCenter.vue",
+            ),
+            encoding="utf-8",
+        ) as handle:
+            tool_center = handle.read()
         self.assertIn('<button class="upload-zone" id="uploadZone" type="button"', html)
         self.assertIn('<button class="rag-toggle-wrap" id="ragToggle" type="button"', html)
         self.assertIn('aria-pressed="false"', html)
-        self.assertIn('<button class="tools-btn" id="toolsBtn" type="button"', html)
-        self.assertIn('aria-expanded="false"', html)
+        self.assertIn('id="toolsBtn"', tool_center)
+        self.assertIn('class="tool-center-trigger"', tool_center)
+        self.assertIn(':aria-expanded="open"', tool_center)
         self.assertIn(
             '<button class="skill-hub-btn vue-skill-trigger" type="button"',
             skill_hub,
@@ -4141,8 +4154,22 @@ class P0BaselineTests(unittest.TestCase):
     def test_frontend_hides_inactive_popovers_from_accessibility_tree(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
-        self.assertIn('id="toolPicker" aria-hidden="true" inert', html)
-        self.assertIn('id="mcpForm" aria-hidden="true" inert', html)
+        with open(
+            os.path.join(
+                FINAL_ROOT,
+                "frontend",
+                "vue-tools",
+                "src",
+                "components",
+                "ToolCenter.vue",
+            ),
+            encoding="utf-8",
+        ) as handle:
+            tool_center = handle.read()
+        self.assertIn('<Teleport to="body">', tool_center)
+        self.assertIn('v-if="open" class="tool-center-backdrop"', tool_center)
+        self.assertIn('v-if="mcpOpen" class="tool-center-mcp-form"', tool_center)
+        self.assertIn('role="dialog" aria-modal="true"', tool_center)
         self.assertIn('id="accountPanel" aria-hidden="true" inert', html)
         self.assertIn('id="skillHubBackdrop" aria-hidden="true" inert', html)
         self.assertIn('id="kbPanel" aria-hidden="false"', html)

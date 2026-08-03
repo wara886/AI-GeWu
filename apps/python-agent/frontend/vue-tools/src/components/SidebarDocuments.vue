@@ -1,6 +1,6 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { Check, Eye, FileText, LoaderCircle, RefreshCw, Trash2, Upload } from '@lucide/vue'
+import { Check, ChevronDown, Eye, FileText, LoaderCircle, RefreshCw, Trash2, Upload } from '@lucide/vue'
 import { bridge, hasAuthToken } from '../api'
 import { useDocumentStore } from '../stores/documents'
 import { DOCUMENT_ACCEPT, DOCUMENT_ATTACHMENT_SUFFIXES } from '../attachments'
@@ -91,6 +91,7 @@ onBeforeUnmount(() => window.removeEventListener('agi:user-changed', syncAuthent
   <section class="vue-documents" aria-label="资料与技术文档">
     <button class="sec-label kb-label foldable vue-section-toggle" :class="{ open: personalOpen }" type="button" :aria-expanded="personalOpen" :aria-label="personalOpen ? '收起个人资料' : '展开个人资料'" aria-controls="vue-personal-documents" @click="togglePersonal">
       <span>个人资料</span>
+      <ChevronDown :size="17" class="vue-section-chevron" aria-hidden="true" />
     </button>
     <div v-show="personalOpen" id="vue-personal-documents" class="blackhole vue-personal-documents">
       <button class="upload-zone vue-upload-zone" :class="{ drag: dragging, busy: store.uploading }" type="button" :disabled="store.uploading || !authenticated" @click="input?.click()" @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop">
@@ -124,6 +125,7 @@ onBeforeUnmount(() => window.removeEventListener('agi:user-changed', syncAuthent
 
     <button class="sec-label library-label foldable vue-section-toggle" :class="{ open: libraryOpen }" type="button" :aria-expanded="libraryOpen" :aria-label="libraryOpen ? '收起技术文档库' : '展开技术文档库'" aria-controls="vue-library-documents" @click="toggleLibrary">
       <span>技术文档库</span>
+      <ChevronDown :size="17" class="vue-section-chevron" aria-hidden="true" />
     </button>
     <div v-show="libraryOpen" id="vue-library-documents" class="blackhole vue-library-documents">
       <div class="section-helper in-panel">内置技术资料，已用于知识库检索</div>

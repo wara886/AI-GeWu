@@ -6,7 +6,7 @@
 <title>AI-GeWu 助手</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260731-p5">
+<link rel="stylesheet" href="/assets/vue-tools/app.css?v=20260803-p1">
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2083,7 +2083,7 @@ body {
   }
 }
 </style>
-<link rel="stylesheet" href="/assets/ui-polish.css?v=20260731-p5">
+<link rel="stylesheet" href="/assets/ui-polish.css?v=20260803-p1">
 </head>
 <body>
 
@@ -2154,37 +2154,7 @@ body {
     </div>
 
     <div class="controls-actions" aria-label="工作区工具">
-      <div class="tools-btn-wrap" id="toolsBtnWrap">
-        <button class="tools-btn" id="toolsBtn" type="button" onclick="toggleToolPicker()" aria-label="工具，未选择" aria-expanded="false">
-          <span id="toolsIconRoot" aria-hidden="true"></span>
-          <span>工具</span>
-          <span class="tool-count" id="toolCount" style="display:none">0</span>
-        </button>
-        <div class="tool-picker" id="toolPicker" aria-hidden="true" inert>
-          <div class="picker-title">选择工具（支持多选）</div>
-          <div id="pickerItems"></div>
-          <div class="picker-divider"></div>
-          <button class="mcp-add-btn" type="button" onclick="toggleMCPForm()">＋ 接入 MCP 工具</button>
-          <div class="mcp-form" id="mcpForm" aria-hidden="true" inert>
-            <div class="mcp-note">仅支持 HTTP(S) 公网端点。本机、内网和保留地址默认禁用。</div>
-            <label class="mcp-field-label" for="mcpName">工具名称</label>
-            <input class="mcp-input" id="mcpName" placeholder="英文，如 my_tool" autocomplete="off">
-            <label class="mcp-field-label" for="mcpDesc">工具描述</label>
-            <input class="mcp-input" id="mcpDesc" placeholder="简要说明工具用途" autocomplete="off">
-            <label class="mcp-field-label" for="mcpEndpoint">HTTP 端点</label>
-            <input class="mcp-input" id="mcpEndpoint" type="url" inputmode="url" placeholder="https://example.com/tool" autocomplete="url" oninput="clearMCPStatus()">
-            <label class="mcp-private-optin">
-              <input id="mcpAllowPrivate" type="checkbox" onchange="clearMCPStatus()">
-              <span>服务端已显式开启私网访问（AGI_MCP_ALLOW_PRIVATE_ENDPOINTS）</span>
-            </label>
-            <div class="mcp-status" id="mcpStatus" role="status" aria-live="polite"></div>
-            <div class="mcp-actions">
-              <button class="mcp-test" id="mcpTestBtn" type="button" onclick="testMCPConnection()">测试连接</button>
-              <button class="mcp-submit" id="mcpSubmitBtn" type="button" onclick="submitMCPTool()">注册</button>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div id="tool-center-root"></div>
 
       <button class="skill-hub-btn legacy-skill-hub-ui" id="skillHubBtn" type="button" onclick="openSkillHub()" aria-expanded="false" aria-controls="skillHubBackdrop">
         <span>Skill 广场</span>
@@ -3366,7 +3336,9 @@ function statusPillHtml(label, ok) {
 }
 
 function renderPicker() {
-  document.getElementById('pickerItems').innerHTML = availableTools.map(t => {
+  const pickerItems = document.getElementById('pickerItems');
+  if (!pickerItems) return;
+  pickerItems.innerHTML = availableTools.map(t => {
     const usable = isToolUsable(t);
     const reason = usable ? '' : toolUnavailableReason(t);
     const name = String(t.name || '');
@@ -3550,6 +3522,7 @@ function onToolCheck() {
 function syncToolButton() {
   const btn   = document.getElementById('toolsBtn');
   const count = document.getElementById('toolCount');
+  if (!btn || !count) return;
   btn.classList.toggle('active', selectedTools.length > 0);
   btn.title = selectedTools.length > 0 ? `已选择：${selectedTools.join(', ')}` : '选择工具';
   btn.setAttribute('aria-label', selectedTools.length > 0 ? `工具，已选择 ${selectedTools.length} 个` : '工具，未选择');
@@ -3563,6 +3536,7 @@ function syncToolButton() {
 
 function toggleToolPicker() {
   const picker = document.getElementById('toolPicker');
+  if (!picker) return;
   const open = !picker.classList.contains('open');
   setPanelOpen(picker, open);
   const btn = document.getElementById('toolsBtn');
@@ -3975,7 +3949,8 @@ async function copySkillLink(url, button) {
 // Close picker on outside click
 document.addEventListener('click', e => {
   const wrap = document.getElementById('toolsBtnWrap');
-  if (!wrap.contains(e.target)) {
+  const picker = document.getElementById('toolPicker');
+  if (wrap && picker && !wrap.contains(e.target)) {
     setPanelOpen(document.getElementById('toolPicker'), false);
     const btn = document.getElementById('toolsBtn');
     btn.classList.remove('expanded');
@@ -5560,6 +5535,23 @@ function notifyArtifactsChanged() {
 window.AGISaberBridge = {
   getCurrentUserId: () => currentUserId,
   getChatMode: () => ({ useRag: ragOn, useWeb: webOn, selectedTools: [...selectedTools] }),
+  setSelectedTools: ids => {
+    selectedTools = Array.from(new Set(
+      (Array.isArray(ids) ? ids : []).map(String).filter(Boolean)
+    ));
+    if (selectedTools.length > 0) {
+      ragOn = false;
+      webOn = false;
+      const ragToggle = document.getElementById('ragToggle');
+      const webToggle = document.getElementById('webToggle');
+      ragToggle?.classList.remove('on');
+      webToggle?.classList.remove('on');
+      ragToggle?.setAttribute('aria-pressed', 'false');
+      webToggle?.setAttribute('aria-pressed', 'false');
+    }
+    updateModeHint();
+    return [...selectedTools];
+  },
   getLoading: () => isLoading,
   getMemoryMode: () => ({ temporary: temporaryMemoryEnabled() }),
   setTemporaryMemory: enabled => setTemporaryMemory(enabled),
@@ -5615,12 +5607,11 @@ renderSessions();
 loadDocuments();
 loadLibraryDocuments();
 loadSnapshots();
-loadTools();
 loadStatus();
 if (sessions.length > 0) {
   // don't auto-switch, just show sessions in sidebar
 }
 </script>
-<script type="module" src="/assets/vue-tools/app.js?v=20260731-p5"></script>
+<script type="module" src="/assets/vue-tools/app.js?v=20260803-p1"></script>
 </body>
 </html>
