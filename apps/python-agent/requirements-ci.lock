@@ -83,6 +83,8 @@ pyyaml==6.0.1
     # via -r requirements-ci.txt
 requests==2.31.0
     # via -r requirements-ci.txt
+ruff==0.16.1
+    # via -r requirements-ci.txt
 starlette==0.36.3
     # via fastapi
 tomli==2.4.1
