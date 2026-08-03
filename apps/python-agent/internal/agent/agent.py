@@ -70,6 +70,7 @@ from internal.tools.tools import (
     default_tools,
     new_mcp_tool,
 )
+from internal.tools.registry import OwnerScopedToolRegistry, ToolRegistryError
 
 logger = logging.getLogger(__name__)
 
@@ -330,7 +331,11 @@ class UnifiedAgent:
             embed_fn=lambda text: self.llm.embed(text, purpose="query"),
             state_store=inf,
         )
-        self.tool_executor = ToolExecutor(default_tools(cfg))
+        self.owner_tool_registry = OwnerScopedToolRegistry()
+        self.tool_executor = ToolExecutor(
+            default_tools(cfg),
+            overlay_provider=self._current_owner_tools,
+        )
         self._register_document_tools()
         self.max_iterations = cfg.max_iterations
         self.max_retries = cfg.max_retries
@@ -354,7 +359,7 @@ class UnifiedAgent:
             preference_provider=lambda _user_id: self._profile_preferences(),
             recall_fn=lambda text, top_k: self.ltm.recall_lexical(text, top_k),
             recall_filter_fn=lambda text, **kwargs: self._recall_long_term_filtered(self.ltm, text, **kwargs),
-            tool_provider=lambda: self.tool_executor._tool_map,
+            tool_provider=self._available_tool_map,
             planner_provider=self._planner_snapshot,
             task_mem=self._task_mem,
             tool_tracker=self._tool_tracker,
@@ -997,16 +1002,16 @@ class UnifiedAgent:
                 elif self._need_document_tool(query):
                     resp.mode = "tool"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.tool_call = self._run_fast_tool(query, self.tool_executor._tool_map)
+                    resp.answer, resp.tool_call = self._run_fast_tool(query, self._available_tool_map())
                 elif self._need_react(query):
                     resp.mode = "react"
                     self._activate_runtime(runtime, resp.mode)
                     mem_prefix = self._assemble_runtime_context_prefix(query, resp.mode, runtime.task_id)
-                    resp.answer, resp.steps, resp.task = self._run_react_with_tools(query, self.tool_executor._tool_map, mem_prefix, hist_msgs)
+                    resp.answer, resp.steps, resp.task = self._run_react_with_tools(query, self._available_tool_map(), mem_prefix, hist_msgs)
                 elif self._need_tool(query):
                     resp.mode = "tool"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.tool_call = self._run_fast_tool(query, self.tool_executor._tool_map)
+                    resp.answer, resp.tool_call = self._run_fast_tool(query, self._available_tool_map())
                 elif self._is_identity_question(query):
                     resp.mode = "chat"
                     self._activate_runtime(runtime, resp.mode)
@@ -1302,14 +1307,49 @@ class UnifiedAgent:
     def route(self, user_input: str, use_rag: bool = False) -> str:
         return self.process_with_options(user_input, ChatOptions(use_rag=use_rag, explicit=False)).answer
 
-    def get_tools(self) -> List[Dict[str, Any]]:
-        return self.tool_executor.get_tool_descriptions()
+    def _current_owner_tools(self) -> Dict[str, Tool]:
+        registry = getattr(self, "owner_tool_registry", None)
+        if registry is None:
+            return {}
+        return registry.snapshot(self.user_id)
+
+    def _available_tool_map(self) -> Dict[str, Tool]:
+        executor = getattr(self, "tool_executor", None)
+        if executor is None:
+            return {}
+        resolver = getattr(executor, "tool_map", None)
+        if callable(resolver):
+            return resolver()
+        # Preserve the small ToolExecutor-compatible fakes used by existing
+        # characterization tests and external integrations.
+        return dict(getattr(executor, "_tool_map", {}) or {})
+
+    def get_tools(self, owner_id: str = "") -> List[Dict[str, Any]]:
+        registry = getattr(self, "owner_tool_registry", None)
+        overlay = registry.snapshot(owner_id) if owner_id and registry is not None else None
+        return self.tool_executor.get_tool_descriptions(overlay)
 
     def add_tool(self, tool: Tool):
         self.tool_executor.add_tool(tool)
 
-    def register_mcp_tool(self, name: str, description: str, params: List[Dict[str, str]], func):
-        self.add_tool(new_mcp_tool(name, description, params, func))
+    def register_mcp_tool(
+        self,
+        name: str,
+        description: str,
+        params: List[Dict[str, str]],
+        func,
+        *,
+        owner_id: str = "",
+    ):
+        owner = owner_id or self.user_id
+        if name in self.tool_executor._tool_map:
+            raise ToolRegistryError(f"工具名 {name} 与内置工具冲突")
+        registry = getattr(self, "owner_tool_registry", None)
+        if registry is None:
+            registry = OwnerScopedToolRegistry()
+            self.owner_tool_registry = registry
+            self.tool_executor.set_overlay_provider(self._current_owner_tools)
+        return registry.register(owner, new_mcp_tool(name, description, params, func))
 
     def _rag_tool_search(self, args: Dict[str, str]) -> str:
         query = str(args.get("query") or "").strip()
@@ -3601,7 +3641,7 @@ class UnifiedAgent:
                 preference_provider=lambda _user_id: preferences,
                 recall_fn=lambda text, top_k: request_ltm.recall_lexical(text, top_k),
                 recall_filter_fn=lambda text, **kwargs: self._recall_long_term_filtered(request_ltm, text, **kwargs),
-                tool_provider=lambda: self.tool_executor._tool_map,
+                tool_provider=self._available_tool_map,
                 planner_provider=lambda: planner_snapshot,
                 task_mem=self._current_task_mem(),
                 tool_tracker=self._current_tool_tracker(),
@@ -4394,12 +4434,10 @@ class UnifiedAgent:
     # ── 路由判断 ────────────────────────────────────────────────────────────
 
     def _need_tool(self, query: str) -> bool:
-        tool_executor = getattr(self, "tool_executor", None)
-        tools_map = getattr(tool_executor, "_tool_map", {}) if tool_executor else {}
-        return bool(self._detect_tool(query, tools_map))
+        return bool(self._detect_tool(query, self._available_tool_map()))
 
     def _need_direct_tool(self, query: str) -> bool:
-        tool_name = self._detect_tool(query, self.tool_executor._tool_map)
+        tool_name = self._detect_tool(query, self._available_tool_map())
         return tool_name in _DIRECT_TOOL_NAMES
 
     def _priority_direct_tools(self, query: str) -> Dict[str, Tool]:
@@ -4407,14 +4445,14 @@ class UnifiedAgent:
         compact = re.sub(r"\s+", "", str(query or "").lower())
         if any(marker in compact for marker in ("另外", "顺便", "同时", "以及", "还有")):
             return {}
-        tools_map = getattr(getattr(self, "tool_executor", None), "_tool_map", {})
+        tools_map = self._available_tool_map()
         for name in ("get_time", "get_weather", "search_web", "exec_command"):
             if name in tools_map and self._is_direct_tool_intent(name, query):
                 return {name: tools_map[name]}
         return {}
 
     def _need_document_tool(self, query: str) -> bool:
-        tool_name = self._detect_tool(query, self.tool_executor._tool_map)
+        tool_name = self._detect_tool(query, self._available_tool_map())
         return tool_name in _DOCUMENT_TOOL_NAMES
 
     def _need_rag(self, query: str) -> bool:
@@ -4450,7 +4488,7 @@ class UnifiedAgent:
         if self._should_write_memory(query):
             return False
         seen = set()
-        tool_map = getattr(getattr(self, "tool_executor", None), "_tool_map", {})
+        tool_map = self._available_tool_map()
         for tool_name in ("get_time", "get_weather", "search_web", "rag_search", "exec_command"):
             if tool_name in tool_map and self._is_direct_tool_intent(tool_name, query):
                 seen.add(tool_name)
@@ -4480,12 +4518,13 @@ class UnifiedAgent:
         )
 
     def _filter_tools(self, names: List[str]) -> Dict[str, Tool]:
-        return {n: self.tool_executor._tool_map[n] for n in names if n in self.tool_executor._tool_map}
+        tools = self._available_tool_map()
+        return {name: tools[name] for name in names if name in tools}
 
     def _direct_tools_map(self) -> Dict[str, Tool]:
         return {
             name: tool
-            for name, tool in self.tool_executor._tool_map.items()
+            for name, tool in self._available_tool_map().items()
             if name in _DIRECT_TOOL_NAMES
         }
 

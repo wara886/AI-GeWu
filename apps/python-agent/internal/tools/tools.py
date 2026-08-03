@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 import requests
@@ -1843,16 +1843,35 @@ def default_tools(cfg: Optional[Any] = None) -> List[Tool]:
 # ─────────────────────────────── 工具调用器 ──────────────────────────────
 
 class ToolExecutor:
-    def __init__(self, tools: Optional[List[Tool]] = None):
+    def __init__(
+        self,
+        tools: Optional[List[Tool]] = None,
+        overlay_provider: Optional[Callable[[], Mapping[str, Tool]]] = None,
+    ):
         self.tools = tools if tools else default_tools()
         self._tool_map = {t.name: t for t in self.tools}
+        self._overlay_provider = overlay_provider
+
+    def set_overlay_provider(self, provider: Optional[Callable[[], Mapping[str, Tool]]]) -> None:
+        self._overlay_provider = provider
+
+    def tool_map(self, overlay: Optional[Mapping[str, Tool]] = None) -> Dict[str, Tool]:
+        dynamic = overlay
+        if dynamic is None and self._overlay_provider is not None:
+            dynamic = self._overlay_provider()
+        # Built-in tools take precedence so a dynamic tool can never shadow a
+        # trusted process-wide capability such as exec_command.
+        effective = dict(dynamic or {})
+        effective.update(self._tool_map)
+        return effective
 
     def call(self, tool_name: str, args: Dict[str, str]) -> CallResult:
         return self.call_structured(tool_name, args).to_call_result()
 
     def call_structured(self, tool_name: str, args: Dict[str, str]) -> ToolResult:
         started = time.monotonic()
-        if tool_name not in self._tool_map:
+        tools = self.tool_map()
+        if tool_name not in tools:
             return ToolResult(
                 success=False,
                 error=ToolError(code="not_found", message=f"工具 {tool_name} 不存在", retryable=False),
@@ -1860,7 +1879,7 @@ class ToolExecutor:
                 metadata={"tool_name": tool_name},
             )
 
-        tool = self._tool_map[tool_name]
+        tool = tools[tool_name]
         try:
             result = tool.func(args)
             if isinstance(result, ToolResult):
@@ -1900,9 +1919,12 @@ class ToolExecutor:
                 metadata={"tool_name": tool_name, "is_mcp": str(tool.is_mcp).lower()},
             )
 
-    def get_tool_descriptions(self) -> List[Dict[str, Any]]:
+    def get_tool_descriptions(
+        self,
+        overlay: Optional[Mapping[str, Tool]] = None,
+    ) -> List[Dict[str, Any]]:
         descriptions = []
-        for tool in self.tools:
+        for tool in self.tool_map(overlay).values():
             descriptions.append(
                 {
                     "name": tool.name,

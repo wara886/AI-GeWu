@@ -57,6 +57,7 @@ from internal.services import (
     SandboxTaskService,
 )
 from internal.skills import PaperDailyDigestRunner
+from internal.tools import ToolRegistryError
 from internal.tools.tools import ToolError, ToolResult
 
 logger = logging.getLogger(__name__)
@@ -2526,7 +2527,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     @app.post("/api/tools/mcp")
     async def register_mcp_tool(req: MCPRegisterRequest, authorization: Optional[str] = Header(default=None)):
         try:
-            _user_id_from_auth(authorization, "default_user", require_auth=True)
+            owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
             name = req.name.strip()
             description = req.description.strip()
             endpoint = req.endpoint.strip()
@@ -2540,8 +2541,16 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             def _mcp_func(args: Dict[str, str]) -> ToolResult:
                 return _call_mcp_endpoint(endpoint, args)
 
-            agent.register_mcp_tool(name, description, req.params, _mcp_func)
+            agent.register_mcp_tool(
+                name,
+                description,
+                req.params,
+                _mcp_func,
+                owner_id=owner,
+            )
             return {"success": True, "ok": True}
+        except ToolRegistryError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except HTTPException:
             raise
         except Exception as e:
@@ -2621,8 +2630,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         }
 
     @app.get("/api/tools")
-    async def tools():
-        return {"tools": agent.get_tools()}
+    async def tools(
+        user_id: str = "default_user",
+        authorization: Optional[str] = Header(default=None),
+    ):
+        owner = _user_id_from_auth(authorization, user_id)
+        return {"tools": agent.get_tools(owner)}
 
     @app.get("/api/skills/installed")
     async def skills_installed(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):
