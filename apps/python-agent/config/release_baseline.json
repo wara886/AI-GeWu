@@ -4,7 +4,7 @@
   "product": "AI-GeWu Agent",
   "branch": "main",
   "quality_gates": {
-    "minimum_unit_tests": 847,
+    "minimum_unit_tests": 854,
     "require_client_smoke": true,
     "require_release_acceptance": true
   },
