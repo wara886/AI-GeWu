@@ -23,6 +23,7 @@ from internal.agent.hybrid_intent_shadow import (
 )
 from internal.agent.intent_shadow import build_intent_shadow, finalize_intent_shadow
 from internal.agent.intent_router import classify_intent
+from internal.agent.outcome_verifier import ResponseOutcomeVerifier
 from internal.agent.response_finalizer import (
     ResponseFinalizationContext,
     ResponseMetadataFinalizer,
@@ -351,6 +352,7 @@ class UnifiedAgent:
             cancelled=self._is_cancelled,
         )
         self.response_metadata_finalizer = ResponseMetadataFinalizer(estimate_message_tokens)
+        self.response_outcome_verifier = ResponseOutcomeVerifier()
         self._register_document_tools()
         self.max_iterations = cfg.max_iterations
         self.max_retries = cfg.max_retries
@@ -1042,16 +1044,11 @@ class UnifiedAgent:
             self._save_runtime_snapshot(runtime, resp)
             raise
 
-        if self._is_cancelled():
-            resp.interrupted = True
-            resp.success = False
-            resp.answer = "[已取消]" if not resp.answer.startswith("[已取消]") else resp.answer
-            runtime.cancel()
-        elif resp.tool_call and not bool(resp.tool_call.get("success", False)):
-            resp.success = False
-            runtime.fail(str(resp.tool_call.get("error") or "工具调用失败"))
-        elif runtime.status.value not in {"failed", "interrupted", "cancelled"}:
-            runtime.complete()
+        verifier = getattr(self, "response_outcome_verifier", None)
+        if verifier is None:
+            verifier = ResponseOutcomeVerifier()
+            self.response_outcome_verifier = verifier
+        verifier.finalize(resp, runtime, cancelled=self._is_cancelled())
 
         self.stm.add("assistant", resp.answer)
         if not temporary_memory:
