@@ -4820,22 +4820,26 @@ class P0BaselineTests(unittest.TestCase):
     def test_handler_auth_routes_and_chat_user_context(self):
         import inspect
         from internal.handler.handler import setup_routes
+        from internal.handler.auth_router import authorization_payload, create_auth_router
         from internal.handler.health_router import create_health_router
 
         source = inspect.getsource(setup_routes)
+        auth_source = inspect.getsource(create_auth_router)
+        authorization_source = inspect.getsource(authorization_payload)
         health_source = inspect.getsource(create_health_router)
 
         self.assertIn('@router.get("/healthz", response_class=PlainTextResponse)', health_source)
         self.assertIn('@router.get("/readyz", response_class=PlainTextResponse)', health_source)
-        self.assertIn('@app.post("/api/auth/register")', source)
-        self.assertIn('@app.post("/api/auth/login")', source)
-        self.assertIn('@app.get("/api/auth/me")', source)
+        self.assertIn('@router.post("/api/auth/register")', auth_source)
+        self.assertIn('@router.post("/api/auth/login")', auth_source)
+        self.assertIn('@router.get("/api/auth/me")', auth_source)
+        self.assertIn("app.include_router(create_auth_router", source)
         self.assertIn('@app.post("/api/docs/delete")', source)
         self.assertIn("DocumentHashDeleteRequest", source)
         self.assertIn('"doc_hash": req.doc_hash', source)
-        self.assertIn("Authorization", source)
-        self.assertIn("auth.verify_token(token)", source)
-        self.assertIn("_payload_from_auth(authorization)", source)
+        self.assertIn("Authorization", authorization_source)
+        self.assertIn("auth.verify_token(token)", authorization_source)
+        self.assertIn("authorization_payload(auth, authorization)", auth_source)
         self.assertIn("user_id = _user_id_from_auth(authorization, req.user_id)", source)
         self.assertIn("user_id = _user_id_from_auth(authorization, user_id)", source)
         self.assertIn('@app.get("/api/memory/superseded")', source)

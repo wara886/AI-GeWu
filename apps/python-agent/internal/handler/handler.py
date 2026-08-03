@@ -27,6 +27,7 @@ from config.config import APIConfig
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.domain import ApplicationError, normalize_attachment_contexts
+from internal.handler.auth_router import AuthRequest, create_auth_router
 from internal.handler.health_router import (
     create_health_router,
     dependency_health as _dependency_health,
@@ -53,6 +54,7 @@ from internal.runtime import PostgresRunQueue
 from internal.runtime import GraphCheckpointError
 from internal.sandbox import SANDBOX_MAX_COMMAND_CHARS, SANDBOX_MAX_TIMEOUT_S, sandbox_status
 from internal.services import (
+    AccountLifecycleService,
     ChatCommand,
     ChatService,
     DOCUMENT_INGEST_KIND,
@@ -194,11 +196,6 @@ class ResumeRequest(BaseModel):
     explicit: bool = True
     user_id: str = "default_user"
     session_id: str = Field(default="default", min_length=1, max_length=128)
-
-
-class AuthRequest(BaseModel):
-    username: str = Field(..., min_length=3, max_length=32)
-    password: str = Field(..., min_length=8, max_length=64)
 
 
 class RAGQueryRequest(BaseModel):
@@ -946,6 +943,20 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     if paper_run_queue is not None:
         paper_run_queue.start(paper_daily_runner.run_queued)
 
+    def clear_agent_profile(owner_id: str) -> None:
+        with getattr(agent, "_profile_lock", threading.RLock()):
+            getattr(agent, "_profiles", {}).pop(owner_id, None)
+            getattr(agent, "_user_locks", {}).pop(owner_id, None)
+
+    account_lifecycle = AccountLifecycleService(
+        inf,
+        workspace_repository,
+        paper_daily_runner,
+        skillhub,
+        clear_profile=clear_agent_profile,
+    )
+    app.include_router(create_auth_router(auth, account_lifecycle))
+
     @app.on_event("shutdown")
     def shutdown_run_queues():
         if paper_run_queue is not None:
@@ -1298,70 +1309,6 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
                 "task": {"task_id": task["task_id"], "status": "queued", "mode": "sandbox_exec"},
             }
         return None
-
-    def _payload_from_auth(authorization: Optional[str]) -> Dict[str, Any]:
-        if not authorization:
-            raise HTTPException(status_code=401, detail={"code": "missing_token", "error": "缺少 Authorization 头"})
-        if not authorization.lower().startswith("bearer "):
-            raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": "无效的 Authorization 头"})
-        token = authorization.split(" ", 1)[1].strip()
-        try:
-            return auth.verify_token(token)
-        except TokenError as e:
-            raise HTTPException(status_code=401, detail={"code": "invalid_token", "error": str(e)})
-
-    @app.post("/api/auth/register")
-    async def auth_register(req: AuthRequest):
-        try:
-            return auth.register(req.username, req.password)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except Exception as e:
-            logger.error("注册失败: %s", e)
-            raise HTTPException(status_code=500, detail=str(e))
-
-    @app.post("/api/auth/login")
-    async def auth_login(req: AuthRequest):
-        try:
-            return auth.login(req.username, req.password)
-        except ValueError as e:
-            raise HTTPException(status_code=401, detail=str(e))
-        except Exception as e:
-            logger.error("登录失败: %s", e)
-            raise HTTPException(status_code=500, detail=str(e))
-
-    @app.get("/api/auth/me")
-    async def auth_me(authorization: Optional[str] = Header(default=None)):
-        payload = _payload_from_auth(authorization)
-        return {
-            "user_id": str(payload.get("sub") or ""),
-            "username": str(payload.get("username") or ""),
-            "expires_at": int(payload.get("exp") or 0),
-            "success": True,
-        }
-
-    @app.delete("/api/auth/me")
-    async def auth_delete_me(authorization: Optional[str] = Header(default=None)):
-        payload = _payload_from_auth(authorization)
-        owner = str(payload.get("sub") or "")
-        if hasattr(inf, "list_background_runs"):
-            rows = await asyncio.to_thread(inf.list_background_runs, owner, limit=200)
-            active = [row for row in rows if str(row.get("status") or "") in {"queued", "running", "cancel_requested"}]
-            if active:
-                raise HTTPException(status_code=409, detail="仍有后台任务正在运行，请先取消或等待完成")
-        if workspace_repository.enabled:
-            rows = await asyncio.to_thread(workspace_repository.list, owner_id=owner, limit=200)
-            for row in rows:
-                await asyncio.to_thread(workspace_repository.delete, str(row.get("file_id") or ""), owner_id=owner)
-        await asyncio.to_thread(paper_daily_runner.purge_user, owner)
-        await asyncio.to_thread(skillhub.purge_user, owner)
-        deleted = await asyncio.to_thread(inf.delete_user_account, owner)
-        if not deleted:
-            raise HTTPException(status_code=500, detail="账号删除失败，数据未确认清理完成")
-        with getattr(agent, "_profile_lock", threading.RLock()):
-            getattr(agent, "_profiles", {}).pop(owner, None)
-            getattr(agent, "_user_locks", {}).pop(owner, None)
-        return {"success": True, "deleted": True}
 
     @app.post("/api/chat")
     async def chat(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
