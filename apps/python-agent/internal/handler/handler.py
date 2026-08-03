@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 import requests
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -27,6 +27,13 @@ from config.config import APIConfig
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
 from internal.domain import ApplicationError, normalize_attachment_contexts
+from internal.handler.health_router import (
+    create_health_router,
+    dependency_health as _dependency_health,
+    postgres_is_live as _postgres_is_live,
+    readiness_health as _readiness_health,
+    required_dependencies as _required_dependencies,
+)
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
 from internal.memory.conversation import redact_persisted_content
@@ -62,7 +69,6 @@ from internal.tools.tools import ToolError, ToolResult
 
 logger = logging.getLogger(__name__)
 
-_DEPENDENCY_NAMES = ("postgresql", "milvus", "elasticsearch", "kafka", "neo4j")
 _ANONYMOUS_SESSION_HEADER = "x-anonymous-session"
 _ANONYMOUS_SESSION_COOKIE = "agi_anon_session"
 _ANONYMOUS_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
@@ -82,52 +88,6 @@ def _anonymous_owner_id() -> str:
         # owner. They can never fall back to the shared legacy default_user.
         session_id = uuid.uuid4().hex
     return "anon_" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
-
-
-def _dependency_health(inf: Infrastructure, cfg: APIConfig) -> Dict[str, Any]:
-    states = {name: str(getattr(inf.ready, name, "unknown") or "unknown") for name in _DEPENDENCY_NAMES}
-    configured = {
-        "postgresql": bool(getattr(cfg, "pg_host", "")),
-        "milvus": bool(getattr(cfg, "milvus_host", "")),
-        "elasticsearch": bool(getattr(cfg, "es_addresses", [])),
-        "kafka": bool(getattr(cfg, "kafka_brokers", [])),
-        "neo4j": bool(getattr(cfg, "neo4j_enabled", False)),
-    }
-    degraded = [name for name in _DEPENDENCY_NAMES if configured[name] and states[name] != "connected"]
-    return {"states": states, "configured": configured, "degraded": degraded}
-
-
-def _required_dependencies(cfg: APIConfig) -> List[str]:
-    configured = os.environ.get("AGI_READY_REQUIRED")
-    if configured is None:
-        return ["postgresql"] if getattr(cfg, "pg_host", "") else []
-    requested = [item.strip().lower() for item in configured.split(",") if item.strip()]
-    return list(dict.fromkeys(item for item in requested if item in _DEPENDENCY_NAMES))
-
-
-def _postgres_is_live(inf: Infrastructure) -> bool:
-    if str(getattr(inf.ready, "postgresql", "")) != "connected":
-        return False
-    connection = getattr(inf, "_pg", None)
-    if connection is None:
-        return False
-    try:
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT 1")
-            return cursor.fetchone()[0] == 1
-    except Exception:
-        return False
-
-
-def _readiness_health(inf: Infrastructure, cfg: APIConfig) -> Dict[str, Any]:
-    health = _dependency_health(inf, cfg)
-    required = _required_dependencies(cfg)
-    unavailable = []
-    for name in required:
-        available = _postgres_is_live(inf) if name == "postgresql" else health["states"][name] == "connected"
-        if not available:
-            unavailable.append(name)
-    return {**health, "required": required, "unavailable": unavailable, "ready": not unavailable}
 
 
 def _private_mcp_endpoints_allowed() -> bool:
@@ -1071,31 +1031,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def request_observability(request: Request, call_next):
         return await observe_http_request(request, call_next, logger)
 
-    @app.get("/health")
-    async def health():
-        dependency_health = _dependency_health(inf, cfg)
-        return {
-            "status": "degraded" if dependency_health["degraded"] else "ok",
-            **dependency_health["states"],
-            "configured": dependency_health["configured"],
-            "degraded_dependencies": dependency_health["degraded"],
-        }
-
-    @app.get("/healthz", response_class=PlainTextResponse)
-    async def healthz():
-        return "ok"
-
-    @app.get("/readyz", response_class=PlainTextResponse)
-    async def readyz():
-        readiness = _readiness_health(inf, cfg)
-        if readiness["ready"]:
-            return PlainTextResponse("ready", status_code=200)
-        missing = ",".join(readiness["unavailable"])
-        return PlainTextResponse(f"not ready: {missing}", status_code=503)
-
-    @app.get("/api/sandbox/status")
-    async def api_sandbox_status():
-        return {"success": True, "sandbox": sandbox_status(cfg)}
+    app.include_router(create_health_router(inf, cfg))
 
     def _user_id_from_auth(
         authorization: Optional[str],

@@ -4085,8 +4085,10 @@ class P0BaselineTests(unittest.TestCase):
     def test_status_route_exposes_agent_counts_like_go_version(self):
         import inspect
         from internal.handler.handler import setup_routes
+        from internal.handler.health_router import create_health_router
 
         source = inspect.getsource(setup_routes)
+        health_source = inspect.getsource(create_health_router)
 
         self.assertIn('"rag_loaded": agent.rag.loaded', source)
         self.assertIn('"tools_count": len(agent.get_tools())', source)
@@ -4097,7 +4099,8 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn('"sandbox": sandbox_status(cfg)', source)
         self.assertIn('"llm_timeout_s": cfg.llm_timeout_s', source)
         self.assertIn('"rag_generation_timeout_ms": cfg.rag_generation_timeout_ms', source)
-        self.assertIn('@app.get("/api/sandbox/status")', source)
+        self.assertIn('@router.get("/api/sandbox/status")', health_source)
+        self.assertIn("app.include_router(create_health_router(inf, cfg))", source)
 
     def test_frontend_has_mobile_layout_guardrails(self):
         with open(os.path.join(FINAL_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
@@ -4817,11 +4820,13 @@ class P0BaselineTests(unittest.TestCase):
     def test_handler_auth_routes_and_chat_user_context(self):
         import inspect
         from internal.handler.handler import setup_routes
+        from internal.handler.health_router import create_health_router
 
         source = inspect.getsource(setup_routes)
+        health_source = inspect.getsource(create_health_router)
 
-        self.assertIn('@app.get("/healthz", response_class=PlainTextResponse)', source)
-        self.assertIn('@app.get("/readyz", response_class=PlainTextResponse)', source)
+        self.assertIn('@router.get("/healthz", response_class=PlainTextResponse)', health_source)
+        self.assertIn('@router.get("/readyz", response_class=PlainTextResponse)', health_source)
         self.assertIn('@app.post("/api/auth/register")', source)
         self.assertIn('@app.post("/api/auth/login")', source)
         self.assertIn('@app.get("/api/auth/me")', source)
