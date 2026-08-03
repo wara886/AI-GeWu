@@ -24,6 +24,7 @@ from internal.agent.hybrid_intent_shadow import (
 from internal.agent.intent_shadow import build_intent_shadow, finalize_intent_shadow
 from internal.agent.intent_router import classify_intent
 from internal.agent.subagents import SubAgentTask, default_subagents
+from internal.agent.tool_execution import ToolExecutionCoordinator
 from internal.agent.tool_resolver import AvailableToolResolver
 from internal.infra.infra import Infrastructure
 from internal.domain import AttachmentContext, normalize_attachment_contexts
@@ -339,6 +340,12 @@ class UnifiedAgent:
             owner_provider=lambda: self.user_id,
         )
         self.tool_executor.set_overlay_provider(self.available_tool_resolver.current_owner_tools)
+        self.tool_execution_coordinator = ToolExecutionCoordinator(
+            self.tool_executor,
+            usage_callback=self._record_tool_component_usage,
+            trace_callback=self._record_tool_trace,
+            cancelled=self._is_cancelled,
+        )
         self._register_document_tools()
         self.max_iterations = cfg.max_iterations
         self.max_retries = cfg.max_retries
@@ -4624,10 +4631,9 @@ class UnifiedAgent:
 
     def _execute_tool(self, tool_name: str, query: str):
         params = self._parse_tool_params(tool_name, query)
-        structured = self.tool_executor.call_structured(tool_name, params)
-        result = structured.to_call_result()
-        self._record_tool_component_usage(tool_name, result)
-        self._record_tool_trace(tool_name, result)
+        execution = self._tool_execution_coordinator().call(tool_name, params)
+        structured = execution.structured
+        result = execution.result
         runtime = self._current_runtime()
         if runtime:
             runtime.step(name=f"调用工具 {tool_name}", tool=tool_name)
@@ -5052,10 +5058,8 @@ class UnifiedAgent:
             self._request_local.task_mem = request_task_mem
             self._request_local.tool_tracker = request_tool_tracker
             params = self._resolve_graph_params(node.params, upstream)
-            structured = self.tool_executor.call_structured(node.executor, params)
-            result = structured.to_call_result()
-            self._record_tool_component_usage(node.executor, result)
-            self._record_tool_trace(node.executor, result)
+            execution = self._tool_execution_coordinator().call(node.executor, params)
+            result = execution.result
             request_task_mem.push(
                 StepObservation(
                     step_id=len(request_task_mem.snapshot()) + 1,
@@ -5404,21 +5408,25 @@ class UnifiedAgent:
         ]
 
     def _call_tool_with_retry(self, tool_name: str, params: Dict[str, str]):
-        last = None
-        for attempt in range(max(1, self.max_retries)):
-            if self._is_cancelled() and last is not None:
-                return last
-            structured = self.tool_executor.call_structured(tool_name, params)
-            last = structured.to_call_result()
-            self._record_tool_trace(tool_name, last)
-            if last.success:
-                return last
-            if self._is_cancelled():
-                return last
-            if not last.retryable:
-                return last
-            time.sleep(self.cfg.retry_delay_ms / 1000.0)
-        return last
+        return self._tool_execution_coordinator().call_with_retry(
+            tool_name,
+            params,
+            max_retries=self.max_retries,
+            retry_delay_s=self.cfg.retry_delay_ms / 1000.0,
+            record_usage=False,
+        )
+
+    def _tool_execution_coordinator(self) -> ToolExecutionCoordinator:
+        coordinator = getattr(self, "tool_execution_coordinator", None)
+        if coordinator is None or coordinator.executor is not self.tool_executor:
+            coordinator = ToolExecutionCoordinator(
+                self.tool_executor,
+                usage_callback=self._record_tool_component_usage,
+                trace_callback=self._record_tool_trace,
+                cancelled=self._is_cancelled,
+            )
+            self.tool_execution_coordinator = coordinator
+        return coordinator
 
     def _record_tool_trace(self, tool_name: str, result):
         if not hasattr(self, "_tool_tracker"):
