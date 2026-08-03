@@ -119,7 +119,11 @@ def test_agent_rejects_dynamic_tool_that_shadows_builtin():
 
 def test_handler_passes_authenticated_owner_to_tool_registration_and_listing():
     from internal.handler.handler import setup_routes
+    from internal.services import ToolCatalogService
 
     source = inspect.getsource(setup_routes)
-    assert "owner_id=owner" in source
-    assert "agent.get_tools(owner)" in source
+    service_source = inspect.getsource(ToolCatalogService)
+    assert "tool_catalog.register_mcp" in source
+    assert "tool_catalog.list_tools" in source
+    assert "owner_id=owner" in service_source
+    assert "self.agent.get_tools(str(owner_id" in service_source

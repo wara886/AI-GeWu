@@ -26,11 +26,11 @@ from pydantic import BaseModel, Field
 from config.config import APIConfig
 from internal.agent.agent import ChatOptions, Response, UnifiedAgent
 from internal.auth import AuthService, TokenError
-from internal.domain import normalize_attachment_contexts
+from internal.domain import ApplicationError, normalize_attachment_contexts
 from internal.infra.infra import Infrastructure
 from internal.multimodal import MultimodalService
 from internal.memory.conversation import redact_persisted_content
-from internal.observability import observe_http_request
+from internal.observability import current_request_id, observe_http_request
 from internal.quality import FeedbackValidationError, QualityFeedbackService
 from internal.middleware import ContextDelegationMiddleware
 from internal.repositories import (
@@ -55,9 +55,9 @@ from internal.services import (
     SANDBOX_TASK_KIND,
     ResearchReportService,
     SandboxTaskService,
+    ToolCatalogService,
 )
 from internal.skills import PaperDailyDigestRunner
-from internal.tools import ToolRegistryError
 from internal.tools.tools import ToolError, ToolResult
 
 logger = logging.getLogger(__name__)
@@ -848,6 +848,14 @@ def _stream_runtime_events(data: Dict[str, Any]) -> List[tuple[str, Dict[str, An
 
 def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> FastAPI:
     app = FastAPI(title="AGI Assistant", version="1.0")
+
+    @app.exception_handler(ApplicationError)
+    async def application_error_handler(_request: Request, exc: ApplicationError):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=exc.envelope(current_request_id()).to_dict(),
+        )
+
     production = str(getattr(cfg, "deployment_env", "development") or "development").lower() == "production"
     auth_secret = str(os.environ.get("AGI_AUTH_SECRET") or "")
     if production:
@@ -864,6 +872,11 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         if security_errors:
             raise RuntimeError("生产安全门禁未通过：" + "；".join(security_errors))
     auth = AuthService(inf, secret=auth_secret or None)
+    tool_catalog = ToolCatalogService(
+        agent,
+        endpoint_validator=_validate_mcp_endpoint,
+        endpoint_caller=_call_mcp_endpoint,
+    )
     quality_feedback = QualityFeedbackService(inf)
     snapshot_repository = InfrastructureSnapshotRepository(inf)
     interrupted_hybrid_shadows = snapshot_repository.mark_interrupted_hybrid_shadows()
@@ -2528,49 +2541,20 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/tools/mcp")
     async def register_mcp_tool(req: MCPRegisterRequest, authorization: Optional[str] = Header(default=None)):
-        try:
-            owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
-            name = req.name.strip()
-            description = req.description.strip()
-            endpoint = req.endpoint.strip()
-            if not name or not endpoint:
-                raise HTTPException(status_code=400, detail="缺少 name 或 endpoint 参数")
-            try:
-                endpoint = _validate_mcp_endpoint(endpoint)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-            def _mcp_func(args: Dict[str, str]) -> ToolResult:
-                return _call_mcp_endpoint(endpoint, args)
-
-            agent.register_mcp_tool(
-                name,
-                description,
-                req.params,
-                _mcp_func,
-                owner_id=owner,
-            )
-            return {"success": True, "ok": True}
-        except ToolRegistryError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.error("注册 MCP 工具失败: %s", e)
-            raise HTTPException(status_code=500, detail=str(e))
+        owner = _user_id_from_auth(authorization, "default_user", require_auth=True)
+        return await asyncio.to_thread(
+            tool_catalog.register_mcp,
+            owner,
+            name=req.name,
+            description=req.description,
+            endpoint=req.endpoint,
+            params=req.params,
+        )
 
     @app.post("/api/tools/mcp/test")
     async def test_mcp_tool(req: MCPTestRequest, authorization: Optional[str] = Header(default=None)):
         _user_id_from_auth(authorization, "default_user", require_auth=True)
-        result = await asyncio.to_thread(_call_mcp_endpoint, req.endpoint.strip(), {})
-        return {
-            "success": result.success,
-            "message": "连接成功" if result.success else (result.error.message if result.error else "连接失败"),
-            "error_code": result.error.code if result.error else "",
-            "retryable": result.error.retryable if result.error else False,
-            "duration_ms": result.duration_ms,
-            "metadata": result.metadata or {},
-        }
+        return await asyncio.to_thread(tool_catalog.test_mcp, req.endpoint)
 
     @app.get("/api/status")
     async def status():
@@ -2637,7 +2621,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         authorization: Optional[str] = Header(default=None),
     ):
         owner = _user_id_from_auth(authorization, user_id)
-        return {"tools": agent.get_tools(owner)}
+        return await asyncio.to_thread(tool_catalog.list_tools, owner)
 
     @app.get("/api/skills/installed")
     async def skills_installed(user_id: str = "default_user", authorization: Optional[str] = Header(default=None)):

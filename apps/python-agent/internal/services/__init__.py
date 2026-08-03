@@ -17,6 +17,7 @@ from .recovery_service import (
     RecoveryCheckpointNotFound,
     RecoveryLeaseActive,
 )
+from .tool_catalog_service import ToolCatalogService
 
 __all__ = [
     "ChatCommand",
@@ -34,4 +35,5 @@ __all__ = [
     "ReadOnlyRecoveryService",
     "RecoveryCheckpointNotFound",
     "RecoveryLeaseActive",
+    "ToolCatalogService",
 ]
