@@ -13,7 +13,7 @@
 
 </div>
 
-![GeWu Architecture](assets/gewu-architecture.svg)
+![GeWu Architecture v1.0](assets/gewu-architecture-v1.png)
 
 ## 简介
 
