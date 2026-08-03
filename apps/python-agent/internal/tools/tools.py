@@ -1855,6 +1855,9 @@ class ToolExecutor:
     def set_overlay_provider(self, provider: Optional[Callable[[], Mapping[str, Tool]]]) -> None:
         self._overlay_provider = provider
 
+    def base_tool_names(self) -> set[str]:
+        return set(self._tool_map)
+
     def tool_map(self, overlay: Optional[Mapping[str, Tool]] = None) -> Dict[str, Tool]:
         dynamic = overlay
         if dynamic is None and self._overlay_provider is not None:

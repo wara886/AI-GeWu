@@ -24,6 +24,7 @@ from internal.agent.hybrid_intent_shadow import (
 from internal.agent.intent_shadow import build_intent_shadow, finalize_intent_shadow
 from internal.agent.intent_router import classify_intent
 from internal.agent.subagents import SubAgentTask, default_subagents
+from internal.agent.tool_resolver import AvailableToolResolver
 from internal.infra.infra import Infrastructure
 from internal.domain import AttachmentContext, normalize_attachment_contexts
 from internal.llm.llm import Client as LLMClient, Message
@@ -68,9 +69,8 @@ from internal.tools.tools import (
     _canonical_web_url,
     _classify_web_authority,
     default_tools,
-    new_mcp_tool,
 )
-from internal.tools.registry import OwnerScopedToolRegistry, ToolRegistryError
+from internal.tools.registry import OwnerScopedToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -332,10 +332,13 @@ class UnifiedAgent:
             state_store=inf,
         )
         self.owner_tool_registry = OwnerScopedToolRegistry()
-        self.tool_executor = ToolExecutor(
-            default_tools(cfg),
-            overlay_provider=self._current_owner_tools,
+        self.tool_executor = ToolExecutor(default_tools(cfg))
+        self.available_tool_resolver = AvailableToolResolver(
+            self.tool_executor,
+            self.owner_tool_registry,
+            owner_provider=lambda: self.user_id,
         )
+        self.tool_executor.set_overlay_provider(self.available_tool_resolver.current_owner_tools)
         self._register_document_tools()
         self.max_iterations = cfg.max_iterations
         self.max_retries = cfg.max_retries
@@ -1308,12 +1311,18 @@ class UnifiedAgent:
         return self.process_with_options(user_input, ChatOptions(use_rag=use_rag, explicit=False)).answer
 
     def _current_owner_tools(self) -> Dict[str, Tool]:
+        resolver = getattr(self, "available_tool_resolver", None)
+        if resolver is not None:
+            return resolver.current_owner_tools()
         registry = getattr(self, "owner_tool_registry", None)
         if registry is None:
             return {}
         return registry.snapshot(self.user_id)
 
     def _available_tool_map(self) -> Dict[str, Tool]:
+        available_resolver = getattr(self, "available_tool_resolver", None)
+        if available_resolver is not None:
+            return available_resolver.available()
         executor = getattr(self, "tool_executor", None)
         if executor is None:
             return {}
@@ -1325,6 +1334,9 @@ class UnifiedAgent:
         return dict(getattr(executor, "_tool_map", {}) or {})
 
     def get_tools(self, owner_id: str = "") -> List[Dict[str, Any]]:
+        resolver = getattr(self, "available_tool_resolver", None)
+        if resolver is not None and owner_id:
+            return resolver.descriptions(owner_id)
         registry = getattr(self, "owner_tool_registry", None)
         overlay = registry.snapshot(owner_id) if owner_id and registry is not None else None
         return self.tool_executor.get_tool_descriptions(overlay)
@@ -1342,14 +1354,20 @@ class UnifiedAgent:
         owner_id: str = "",
     ):
         owner = owner_id or self.user_id
-        if name in self.tool_executor._tool_map:
-            raise ToolRegistryError(f"工具名 {name} 与内置工具冲突")
         registry = getattr(self, "owner_tool_registry", None)
         if registry is None:
             registry = OwnerScopedToolRegistry()
             self.owner_tool_registry = registry
-            self.tool_executor.set_overlay_provider(self._current_owner_tools)
-        return registry.register(owner, new_mcp_tool(name, description, params, func))
+        resolver = getattr(self, "available_tool_resolver", None)
+        if resolver is None:
+            resolver = AvailableToolResolver(
+                self.tool_executor,
+                registry,
+                owner_provider=lambda: self.user_id,
+            )
+            self.available_tool_resolver = resolver
+            self.tool_executor.set_overlay_provider(resolver.current_owner_tools)
+        return resolver.register_mcp(owner, name, description, params, func)
 
     def _rag_tool_search(self, args: Dict[str, str]) -> str:
         query = str(args.get("query") or "").strip()
