@@ -3789,7 +3789,10 @@ function updatePaperDigestTaskCards(task = {}) {
   let updated = false;
   document.querySelectorAll('.paper-task-card').forEach(card => {
     if (card.dataset.paperTaskId !== taskId) return;
+    const diagnosticsOpen = Boolean(card.querySelector('.paper-task-diagnostics')?.open);
     card.innerHTML = paperDigestTaskCardInnerHtml(task);
+    const diagnostics = card.querySelector('.paper-task-diagnostics');
+    if (diagnostics) diagnostics.open = diagnosticsOpen;
     updated = true;
   });
   return updated;

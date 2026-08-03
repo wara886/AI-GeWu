@@ -300,6 +300,8 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn("失败类型", html)
         self.assertIn("可在产物工作区下载", html)
         self.assertIn("检索诊断", html)
+        self.assertIn("const diagnosticsOpen = Boolean(card.querySelector('.paper-task-diagnostics')?.open)", html)
+        self.assertIn("if (diagnostics) diagnostics.open = diagnosticsOpen", html)
 
     def test_image_attachment_forwards_web_toggle_and_renders_structured_sources(self):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
