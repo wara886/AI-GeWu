@@ -818,7 +818,7 @@ class UnifiedAgent:
             user_id=user_id,
             skill_route=skill_route,
             intent_override=str(getattr(opts, "intent_override", "") or ""),
-        ) or self._maybe_clarify_intent(query, opts)
+        ) or ({} if skill_route else self._maybe_clarify_intent(query, opts))
         if intent_result:
             resp.mode = "clarify"
             resp.answer = str(intent_result.pop("message", "") or "我不确定你希望我怎么处理这个问题。请选择一个方向，或输入你的具体想法。")
@@ -3982,6 +3982,31 @@ class UnifiedAgent:
         logger.info("SkillHub matched skills: %s", json.dumps(traces, ensure_ascii=False))
         return "已启用并命中的 Skill 指令。仅在适合当前问题时遵守；不要提到这些内部指令。\n\n" + "\n\n".join(blocks)
 
+    @staticmethod
+    def _is_paper_digest_incremental_followup(query: str) -> bool:
+        compact = re.sub(r"[\s，,。.!！?？]", "", str(query or "").lower())
+        return bool(re.fullmatch(
+            r"(?:请|请帮我|帮我|麻烦)?(?:再|再次|重新|追加|另外|再来)"
+            r"(?:下载|检索|找|获取|跑)?(?:最新)?(?:2|两)篇(?:论文|文章)?",
+            compact,
+        ))
+
+    def _contextual_skill_route_query(self, query: str, user_id: str) -> str:
+        if not self._is_paper_digest_incremental_followup(query):
+            return query
+        runner = getattr(self, "paper_daily_runner", None)
+        list_tasks = getattr(runner, "list_tasks", None)
+        if not callable(list_tasks):
+            return query
+        try:
+            tasks = list_tasks(user_id=user_id, limit=10)
+        except Exception as exc:
+            logger.warning("读取论文日报续跑上下文失败: %s", exc)
+            return query
+        if any(str(task.get("status") or "").lower() == "completed" for task in (tasks or [])):
+            return f"论文日报 {query}"
+        return query
+
     def _preferred_skill_route(self, query: str) -> bool:
         """Reserve the request for a confidently named/triggered Skill.
 
@@ -3993,9 +4018,10 @@ class UnifiedAgent:
             return False
         local = getattr(self, "_request_local", None)
         user_id = getattr(local, "user_id", "default_user") if local is not None else "default_user"
+        route_query = self._contextual_skill_route_query(query, user_id)
         try:
             skills = skillhub.active_instructions(
-                query,
+                route_query,
                 user_id=user_id,
                 max_skills=2,
                 max_chars=1800,
@@ -4158,7 +4184,8 @@ class UnifiedAgent:
         exact_command = compact in {"$paper-daily-digest", "paper-daily-digest", "运行paper-daily-digest"}
         is_dry_run = any(marker in compact for marker in dry_markers)
         is_information_request = any(marker in compact for marker in information_markers)
-        has_execute_intent = exact_command or any(marker in compact for marker in execute_markers)
+        incremental_followup = self._is_paper_digest_incremental_followup(text)
+        has_execute_intent = exact_command or incremental_followup or any(marker in compact for marker in execute_markers)
         if is_information_request and not is_dry_run and not has_execute_intent:
             return None
         if not is_dry_run and not has_execute_intent:
@@ -4168,7 +4195,7 @@ class UnifiedAgent:
         # A repeated download request must bypass the same-day reuse guard.
         # “再下载两篇” means one paper per track; “各自一篇” is the explicit
         # equivalent used in natural-language requests.
-        is_new_batch = bool(re.search(r"(?:再|再次|重新|新增|追加|另一批|新的一批|最新).{0,12}(?:下载|运行|执行|论文|各自|各个|每个)", compact))
+        is_new_batch = incremental_followup or bool(re.search(r"(?:再|再次|重新|新增|追加|另一批|新的一批|最新).{0,12}(?:下载|运行|执行|论文|各自|各个|每个)", compact))
         one_each = bool(re.search(r"(?:各自|各个|每个领域|分别|各).{0,6}(?:一|1)篇", compact))
         two_total = bool(re.search(r"(?:再|再次|重新|新增|追加|另外).{0,8}(?:2|两)篇", compact))
         incremental = is_new_batch or one_each or two_total

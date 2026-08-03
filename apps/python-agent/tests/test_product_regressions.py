@@ -595,6 +595,46 @@ Always reproduce the issue and gather evidence before changing code.
             user_id="alice", run_date="", per_track=1, force_new=True,
         )
 
+    def test_paper_skill_elliptical_followup_uses_completed_task_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+            service.install("paper-daily-digest", user_id="alice")
+            agent = UnifiedAgent.__new__(UnifiedAgent)
+            agent.skillhub = service
+            agent._request_local = threading.local()
+            agent._request_local.user_id = "alice"
+            agent._active_skill_prompt = MagicMock(return_value="skill prompt")
+            agent.paper_daily_runner = MagicMock()
+            agent.paper_daily_runner.list_tasks.return_value = [
+                {"task_id": "completed-task", "status": "completed"},
+            ]
+            agent.paper_daily_runner.start.return_value = {
+                "task_id": "incremental-task", "status": "queued", "paper_count": 2,
+            }
+
+            self.assertTrue(agent._preferred_skill_route("再次下载两篇"))
+            answer, tool_call = agent._maybe_execute_skill_request("再次下载两篇")
+
+            self.assertIn("1 篇非成像光学和 1 篇 Agent", answer)
+            self.assertEqual(tool_call["params"]["per_track"], 1)
+            self.assertTrue(tool_call["params"]["force_new"])
+            agent.paper_daily_runner.start.assert_called_once_with(
+                user_id="alice", run_date="", per_track=1, force_new=True,
+            )
+
+    def test_paper_skill_elliptical_followup_without_task_context_does_not_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = SkillHubService(tmp, enabled=True)
+            service.install("paper-daily-digest", user_id="alice")
+            agent = UnifiedAgent.__new__(UnifiedAgent)
+            agent.skillhub = service
+            agent._request_local = threading.local()
+            agent._request_local.user_id = "alice"
+            agent.paper_daily_runner = MagicMock()
+            agent.paper_daily_runner.list_tasks.return_value = []
+
+            self.assertFalse(agent._preferred_skill_route("再次下载两篇"))
+
     def test_paper_skill_each_track_request_starts_a_new_batch(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)
         agent._request_local = threading.local()
