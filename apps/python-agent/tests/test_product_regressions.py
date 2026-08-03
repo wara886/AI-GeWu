@@ -1463,7 +1463,7 @@ Always reproduce the issue and gather evidence before changing code.
             self.assertIn("if (!hasAuthToken())", source, filename)
 
     def test_compression_count_is_observed_independently_from_summary_version(self):
-        with open(os.path.join(APP_ROOT, "internal", "agent", "agent.py"), encoding="utf-8") as handle:
+        with open(os.path.join(APP_ROOT, "internal", "agent", "response_finalizer.py"), encoding="utf-8") as handle:
             source = handle.read()
 
         self.assertNotIn('"compression_count_total": summary.version', source)

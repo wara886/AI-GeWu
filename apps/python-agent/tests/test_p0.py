@@ -8127,12 +8127,12 @@ class P0BaselineTests(unittest.TestCase):
         self.assertFalse(second.compressed)
         self.assertEqual(third.summary.version, 2)
         self.assertTrue(third.compressed)
-        with open(os.path.join(FINAL_ROOT, "internal", "agent", "agent.py"), encoding="utf-8") as handle:
-            agent_source = handle.read()
-        self.assertIn('"compression_count_total": summary.compression_count', agent_source)
-        self.assertIn('"compression_trigger_reason"', agent_source)
-        self.assertIn('"compressed_message_count"', agent_source)
-        self.assertIn('"compressed_this_request"', agent_source)
+        with open(os.path.join(FINAL_ROOT, "internal", "agent", "response_finalizer.py"), encoding="utf-8") as handle:
+            finalizer_source = handle.read()
+        self.assertIn('"compression_count_total": int(getattr(summary, "compression_count"', finalizer_source)
+        self.assertIn('"compression_trigger_reason"', finalizer_source)
+        self.assertIn('"compressed_message_count"', finalizer_source)
+        self.assertIn('"compressed_this_request"', finalizer_source)
 
     def test_cost_display_distinguishes_unconfigured_rates_from_zero_cost(self):
         from internal.llm.llm import Client

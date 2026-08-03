@@ -23,6 +23,10 @@ from internal.agent.hybrid_intent_shadow import (
 )
 from internal.agent.intent_shadow import build_intent_shadow, finalize_intent_shadow
 from internal.agent.intent_router import classify_intent
+from internal.agent.response_finalizer import (
+    ResponseFinalizationContext,
+    ResponseMetadataFinalizer,
+)
 from internal.agent.subagents import SubAgentTask, default_subagents
 from internal.agent.tool_execution import ToolExecutionCoordinator
 from internal.agent.tool_resolver import AvailableToolResolver
@@ -346,6 +350,7 @@ class UnifiedAgent:
             trace_callback=self._record_tool_trace,
             cancelled=self._is_cancelled,
         )
+        self.response_metadata_finalizer = ResponseMetadataFinalizer(estimate_message_tokens)
         self._register_document_tools()
         self.max_iterations = cfg.max_iterations
         self.max_retries = cfg.max_retries
@@ -1061,61 +1066,37 @@ class UnifiedAgent:
         else:
             resp.task = runtime.snapshot()
         self._save_runtime_snapshot(runtime, resp)
-        resp.short_term_count = self.stm.count()
-        resp.long_term_count = 0 if temporary_memory else len(self.ltm.items)
-        resp.preferences = {} if temporary_memory else self._profile_preferences()
         local = getattr(self, "_request_local", None)
-        if local is not None and hasattr(local, "conversation_summary"):
-            summary = getattr(local, "conversation_summary", ConversationSummary())
-            resp.conversation_summary = summary.text
-            resp.conversation_compressed = bool(getattr(local, "conversation_compressed", False))
-        if resp.mode == "learning_plan" and local is not None:
-            learning_sources = list(getattr(local, "learning_plan_sources", []) or [])
-            if learning_sources:
-                resp.search_results = learning_sources
-                diagnostics = dict(getattr(local, "learning_plan_diagnostics", {}) or {})
-                diagnostics.setdefault("status", "ok")
-                diagnostics["result_count"] = len(learning_sources)
-                diagnostics["answer_source"] = "knowledge_base"
-                diagnostics["answer_source_label"] = "知识库辅助生成"
-                diagnostics["fallback_to_chat"] = False
-                resp.rag_diagnostics = diagnostics
-        resp.skill_traces = list(getattr(local, "skill_traces", []) or []) if local is not None else []
         llm = getattr(self, "llm", None)
         usage_reader = getattr(llm, "current_usage", None)
+        current_usage: Dict[str, Any] = {}
         if callable(usage_reader):
-            current_usage = usage_reader()
-            if isinstance(current_usage, dict):
-                resp.usage = dict(current_usage)
-        diagnostic_components = (
-            resp.rag_diagnostics.get("usage_components", {})
-            if isinstance(resp.rag_diagnostics, dict)
-            else {}
-        )
-        if isinstance(diagnostic_components, dict) and diagnostic_components:
-            response_components = resp.usage.setdefault("components", {})
-            for name, diagnostic_row in diagnostic_components.items():
-                if not isinstance(diagnostic_row, dict) or name in response_components:
-                    continue
-                response_components[name] = dict(diagnostic_row)
-                resp.usage["estimated_cost"] = round(
-                    float(resp.usage.get("estimated_cost") or 0.0)
-                    + float(diagnostic_row.get("estimated_cost") or 0.0),
-                    8,
-                )
+            usage_value = usage_reader()
+            if isinstance(usage_value, dict):
+                current_usage = dict(usage_value)
         summary = getattr(local, "conversation_summary", ConversationSummary()) if local is not None else ConversationSummary()
         compressed_this_request = bool(getattr(local, "conversation_compressed", False))
-        resp.usage.update({
-            "summary_tokens": estimate_message_tokens([{"role": "system", "content": summary.text}]) if summary.text else 0,
-            "summary_version": summary.version,
-            "compression_count": summary.compression_count,
-            "compression_count_total": summary.compression_count,
-            "compressed_this_request": compressed_this_request,
-            "compression_trigger_reason": summary.last_trigger_reason if compressed_this_request else "",
-            "compressed_message_count": summary.last_compressed_messages if compressed_this_request else 0,
-            "compression_tokens_before": summary.last_tokens_before if compressed_this_request else 0,
-            "compression_tokens_after": summary.last_tokens_after if compressed_this_request else 0,
-        })
+        finalizer = getattr(self, "response_metadata_finalizer", None)
+        if finalizer is None:
+            finalizer = ResponseMetadataFinalizer(estimate_message_tokens)
+            self.response_metadata_finalizer = finalizer
+        finalizer.finalize(resp, ResponseFinalizationContext(
+            short_term_count=self.stm.count(),
+            long_term_count=0 if temporary_memory else len(self.ltm.items),
+            preferences={} if temporary_memory else self._profile_preferences(),
+            conversation_summary=summary,
+            conversation_compressed=compressed_this_request,
+            learning_plan_sources=(
+                list(getattr(local, "learning_plan_sources", []) or []) if local is not None else []
+            ),
+            learning_plan_diagnostics=(
+                dict(getattr(local, "learning_plan_diagnostics", {}) or {}) if local is not None else {}
+            ),
+            skill_traces=(
+                list(getattr(local, "skill_traces", []) or []) if local is not None else []
+            ),
+            current_usage=current_usage,
+        ))
         return resp
 
     def _maybe_clarify_intent(self, query: str, opts: ChatOptions) -> Dict[str, Any]:
