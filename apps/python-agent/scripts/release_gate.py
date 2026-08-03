@@ -112,7 +112,11 @@ def main() -> int:
         _run("vue-build", ["npm", "run", "build"], VUE_ROOT)
         _run("release-baseline", [python, "scripts/verify_release_baseline.py"], APP_ROOT)
         _run("working-tree-whitespace", ["git", "diff", "--check"], REPO_ROOT)
-        _run("committed-whitespace", ["git", "diff", "--check", "HEAD^", "HEAD"], REPO_ROOT)
+        _run(
+            "branch-whitespace",
+            ["git", "diff", "--check", quality_base, "HEAD"],
+            REPO_ROOT,
+        )
         if args.base_url:
             print("[release-gate] provider-preflight")
             _probe_llm_provider(args.base_url)
