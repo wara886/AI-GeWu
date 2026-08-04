@@ -43,7 +43,7 @@ def _request_json(
 
 
 def _multipart_markdown(filename: str, content: str) -> Tuple[bytes, str]:
-    boundary = "----agi-saber-" + uuid.uuid4().hex
+    boundary = "----ai-gewu-" + uuid.uuid4().hex
     body = (
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'

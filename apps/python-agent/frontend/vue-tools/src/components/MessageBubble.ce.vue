@@ -19,6 +19,7 @@ const props = defineProps({
   parserVersion: { type: String, default: '' },
   ragVersion: { type: String, default: '' },
   skillVersion: { type: String, default: '' },
+  feedbackSignals: { type: String, default: '{}' },
 })
 
 const content = ref(null)
@@ -83,6 +84,13 @@ async function submitFeedback(rating) {
   submitting.value = true
   feedbackError.value = ''
   try {
+    let signals = {}
+    try {
+      const parsed = JSON.parse(props.feedbackSignals || '{}')
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) signals = parsed
+    } catch {
+      signals = {}
+    }
     await postJson('/api/feedback', {
       rating,
       reason: rating === 'down' ? reason.value : '',
@@ -98,6 +106,7 @@ async function submitFeedback(rating) {
       parser_version: props.parserVersion,
       rag_version: props.ragVersion,
       skill_version: props.skillVersion,
+      signals,
     })
     feedbackState.value = rating
     feedbackOpen.value = false

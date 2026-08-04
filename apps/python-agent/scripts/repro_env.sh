@@ -6,10 +6,10 @@ COMPOSE_FILE="$APP_ROOT/docker-compose.yml"
 ACTION="${1:-status}"
 PROFILE="${2:-default}"
 
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-agi-saber-1x}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-ai-gewu-1x}"
 
 if [[ "$PROFILE" == "isolated" ]]; then
-  export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME_ISOLATED:-agi-saber-1x-s2}"
+  export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME_ISOLATED:-ai-gewu-1x-s2}"
   export AGI_PG_HOST_PORT="${AGI_PG_HOST_PORT:-55432}"
   export AGI_ES_HOST_PORT="${AGI_ES_HOST_PORT:-59200}"
   export AGI_MILVUS_HOST_PORT="${AGI_MILVUS_HOST_PORT:-59530}"

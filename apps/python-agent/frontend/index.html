@@ -2703,6 +2703,38 @@ function currentMultimodalContexts() {
   return (stored.length ? stored : deriveMultimodalContextsFromMessages(session)).slice(-8);
 }
 
+function normalizeMultimodalContext(context) {
+  if (!context?.answer) return null;
+  return {
+    attachment_id: String(context.attachment_id || context.artifact_id || '').slice(0, 80),
+    kind: attachmentKindFromName(context.filename, context.mime_type, context.document_kind),
+    document_kind: String(context.document_kind || '').slice(0, 40),
+    filename: String(context.filename || '附件').slice(0, 160),
+    mime_type: String(context.mime_type || '').slice(0, 120),
+    prompt: String(context.prompt || '').slice(0, 1200),
+    answer: String(context.answer || '').slice(0, 6000),
+    artifact_id: String(context.artifact_id || '').slice(0, 64),
+    parser: String(context.parser || '').slice(0, 120),
+    sha256: String(context.sha256 || '').slice(0, 64),
+    scope: context.scope === 'current_turn' ? 'current_turn' : 'session',
+  };
+}
+
+function mergeMultimodalContexts(...groups) {
+  const merged = [];
+  for (const context of groups.flat()) {
+    const normalized = normalizeMultimodalContext(context);
+    if (!normalized) continue;
+    const stableId = normalized.attachment_id || normalized.artifact_id || normalized.sha256 || normalized.filename;
+    const existing = merged.findIndex(item => (
+      item.attachment_id || item.artifact_id || item.sha256 || item.filename
+    ) === stableId);
+    if (existing >= 0) merged.splice(existing, 1);
+    merged.push(normalized);
+  }
+  return merged.slice(-8);
+}
+
 async function syncServerAttachmentContexts(sessionId = currentId) {
   if (!authToken || !sessionId || isFileMode) return [];
   try {
@@ -2734,27 +2766,17 @@ async function syncServerAttachmentContexts(sessionId = currentId) {
 
 function rememberMultimodalContext(context) {
   const session = curSession();
-  if (!session || !context?.answer) return;
+  if (!session) return null;
   const existing = Array.isArray(session.multimodalContexts) ? session.multimodalContexts : [];
-  const normalized = {
-    attachment_id: String(context.attachment_id || context.artifact_id || '').slice(0, 80),
-    kind: attachmentKindFromName(context.filename, context.mime_type, context.document_kind),
-    document_kind: String(context.document_kind || '').slice(0, 40),
-    filename: String(context.filename || '附件').slice(0, 160),
-    mime_type: String(context.mime_type || '').slice(0, 120),
-    prompt: String(context.prompt || '').slice(0, 1200),
-    answer: String(context.answer || '').slice(0, 6000),
-    artifact_id: String(context.artifact_id || '').slice(0, 64),
-    parser: String(context.parser || '').slice(0, 120),
-    sha256: String(context.sha256 || '').slice(0, 64),
-    scope: context.scope === 'current_turn' ? 'current_turn' : 'session',
-  };
+  const normalized = normalizeMultimodalContext(context);
+  if (!normalized) return null;
   const stableId = normalized.attachment_id || normalized.artifact_id || normalized.sha256 || normalized.filename;
   session.multimodalContexts = [...existing.filter(item => {
     const itemId = item?.attachment_id || item?.artifact_id || item?.sha256 || item?.filename;
     return String(itemId || '') !== stableId;
   }), normalized].slice(-8);
   saveSessions();
+  return normalized;
 }
 
 function deleteSession(e, id) {
@@ -4068,6 +4090,23 @@ function hideWelcome() {
   if (w) w.remove();
 }
 
+function feedbackSignalsFromData(data) {
+  const diagnostics = data?.capability_diagnostics || {};
+  const evidence = diagnostics.evidence_available || {};
+  return {
+    rag_requested: Boolean(diagnostics.rag_requested),
+    rag_executed: Boolean(diagnostics.rag_executed),
+    web_requested: Boolean(diagnostics.web_requested),
+    web_executed: Boolean(diagnostics.web_executed),
+    attachment_context_count: Number(diagnostics.attachment_context_count || 0),
+    context_fusion_expected: Boolean(diagnostics.context_fusion_expected),
+    context_fusion_executed: Boolean(diagnostics.context_fusion_executed),
+    evidence_in_context: Boolean(
+      evidence.attachments || evidence.knowledge_base || evidence.web
+    ),
+  };
+}
+
 function appendBubble(role, html, isHtml = false, feedbackMeta = {}) {
   hideWelcome();
   const wrap = document.createElement('agi-message-bubble');
@@ -4086,6 +4125,7 @@ function appendBubble(role, html, isHtml = false, feedbackMeta = {}) {
     'parser-version': feedbackMeta.parser_version,
     'rag-version': feedbackMeta.rag_version,
     'skill-version': feedbackMeta.skill_version,
+    'feedback-signals': JSON.stringify(feedbackMeta.signals || {}),
   };
   Object.entries(feedbackAttributes).forEach(([key, value]) => {
     if (value !== undefined && value !== null && String(value)) wrap.setAttribute(key, String(value));
@@ -5423,7 +5463,10 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
       session_id: currentId || 'default',
       intent_override: overrides.intent_override || '',
       intent_override_note: overrides.intent_override_note || '',
-      multimodal_context: currentMultimodalContexts(),
+      multimodal_context: mergeMultimodalContexts(
+        currentMultimodalContexts(),
+        Array.isArray(overrides.multimodal_context) ? overrides.multimodal_context : [],
+      ),
       memory_mode: temporaryMemoryEnabled() ? 'temporary' : 'persistent',
       selected_document_ids: [...selectedRagDocumentIds],
       parent_task_id: overrides.parent_task_id || ''
@@ -5456,6 +5499,7 @@ async function sendChatMessage(msg, overrides = {}, renderUser = true) {
       parser_version: data?.parser_version || '',
       rag_version: data?.rag_version || data?.diagnostics?.version || '',
       skill_version: data?.skill?.version || '',
+      signals: feedbackSignalsFromData(data),
     });
     // 多步推理默认展开；工具和 RAG 详情默认折叠，先让用户看到最终回答。
     if (data.mode === 'react') {
@@ -5494,22 +5538,34 @@ async function sendMultimodalAttachments(selectedFiles, prompt = '', scope = 'se
       (onlyAudio ? '请转写为 Markdown 文档。' : (onlyImage ? '请解析这张图片。' : '请概括附件内容，并引用对应位置。'))
   );
   const webRequested = Boolean(webOn);
+  const ragRequested = Boolean(ragOn);
+  const requiresContextFusion = Boolean(String(prompt || '').trim()) || ragRequested || webRequested;
+  const attachmentPrompt = requiresContextFusion
+    ? `只提取当前附件中与最终任务相关的事实和证据，不要进行跨来源比较，也不要判断其他资料是否存在。最终任务：${requestText}`
+    : requestText;
   const fileRows = files.map((file, index) => `<div class="multimodal-user-file">📎 ${index + 1}. ${escHtml(file.name)}</div>`).join('');
-  const userHtml = `${fileRows}${webRequested ? '<div class="multimodal-user-web">联网增强已开启</div>' : ''}<div>${escHtml(requestText)}</div>`;
+  const modeRows = [
+    ragRequested ? '<div class="multimodal-user-web">知识库增强已开启</div>' : '',
+    webRequested ? '<div class="multimodal-user-web">联网增强已开启</div>' : '',
+  ].join('');
+  const userHtml = `${fileRows}${modeRows}<div>${escHtml(requestText)}</div>`;
   appendBubble('user', userHtml, true);
   pushMessage('user', userHtml);
   setLoadingState(true);
   const stageText = files.length > 1
     ? `正在分别解析 ${files.length} 个附件并建立来源边界…`
-    : (webRequested ? '正在解析附件并检索公开资料…' : (onlyImage || onlyAudio ? '正在处理多模态附件…' : '正在只读解析附件并提取位置…'));
+    : (requiresContextFusion ? '正在解析附件并准备统一上下文…' : (onlyImage || onlyAudio ? '正在处理多模态附件…' : '正在只读解析附件并提取位置…'));
   const typingRow = appendBubble('ai', `<div class="typing-wrap"><div class="typing"><span></span><span></span><span></span></div><div class="typing-stage">${stageText}</div></div>`, true);
   try {
     const body = new FormData();
     if (files.length === 1) body.append('file', files[0]);
     else files.forEach(file => body.append('files', file));
-    body.append('prompt', requestText);
+    body.append('prompt', attachmentPrompt);
+    body.append('context_prompt', requestText);
     body.append('language', 'auto');
-    body.append('use_web', webRequested ? 'true' : 'false');
+    // Public retrieval belongs to the unified chat pass so it can see the
+    // attachment, knowledge-base evidence and conversation at the same time.
+    body.append('use_web', 'false');
     body.append('session_id', currentId || 'default');
     body.append('scope', scope === 'current_turn' ? 'current_turn' : 'session');
     const endpoint = files.length === 1 ? '/api/multimodal/analyze' : '/api/multimodal/analyze-batch';
@@ -5520,9 +5576,8 @@ async function sendMultimodalAttachments(selectedFiles, prompt = '', scope = 'se
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.detail || data.message || `HTTP ${response.status}`);
-    if (scope !== 'current_turn') {
-      const contextItems = Array.isArray(data.items) && data.items.length ? data.items : [data];
-      contextItems.forEach(item => rememberMultimodalContext({
+    const contextItems = Array.isArray(data.items) && data.items.length ? data.items : [data];
+    const freshContexts = contextItems.map(item => normalizeMultimodalContext({
         attachment_id: item.attachment_id || item.artifact?.artifact_id || '',
         kind: item.kind,
         document_kind: item.document_kind,
@@ -5534,19 +5589,33 @@ async function sendMultimodalAttachments(selectedFiles, prompt = '', scope = 'se
         parser: item.parser || item.parser_version || '',
         sha256: item.sha256 || '',
         scope,
-      }));
+      })).filter(Boolean);
+    if (scope !== 'current_turn') {
+      freshContexts.forEach(rememberMultimodalContext);
     }
     typingRow.remove();
+    if (requiresContextFusion) {
+      await sendChatMessage(requestText, {
+        use_rag: ragRequested,
+        use_web: webRequested,
+        selected_tools: [...selectedTools],
+        explicit: ragRequested || webRequested || selectedTools.length > 0,
+        multimodal_context: freshContexts,
+      }, false);
+      return true;
+    }
     const artifact = data.artifact || {};
     const artifactButton = artifact.artifact_id
       ? `<button class="multimodal-download" type="button" onclick="downloadMultimodalArtifact('${escJs(artifact.artifact_id)}')">下载 Markdown</button>`
       : '';
     const replyHtml = `${buildReply({ ...data, mode: data.mode || 'multimodal' })}${artifactButton}`;
     appendBubble('ai', replyHtml, true, {
+      trace_id: data?.trace_id || '',
       artifact_id: artifact.artifact_id || '',
       model: data?.model || '',
       provider: data?.provider || '',
       parser_version: data?.parser_version || data?.parser || '',
+      signals: feedbackSignalsFromData(data),
     });
     pushMessage('ai', replyHtml);
     return true;

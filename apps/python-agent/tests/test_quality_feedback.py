@@ -71,6 +71,20 @@ def test_ranking_diagnosis_uses_candidate_and_top10_signals():
     assert item["diagnosis"]["candidate"] == "fusion_ranking"
 
 
+def test_context_routing_diagnosis_detects_requested_but_unexecuted_rag():
+    item = service().create_feedback("alice", payload(
+        signals={
+            "rag_requested": True,
+            "rag_executed": False,
+            "attachment_context_count": 1,
+            "context_fusion_expected": True,
+            "context_fusion_executed": False,
+        },
+    ))
+
+    assert item["diagnosis"]["candidate"] == "context_routing"
+
+
 def test_feedback_api_contract_has_owner_scoped_create_list_delete_and_review():
     request = FeedbackRequest(rating="down", reason="missing_citation", message_id="msg-1")
     assert request.message_id == "msg-1"
@@ -80,3 +94,14 @@ def test_feedback_api_contract_has_owner_scoped_create_list_delete_and_review():
     assert '@app.delete("/api/feedback/{feedback_id}")' in source
     assert '@app.patch("/api/quality/cases/{case_id}")' in source
     assert "owner = _user_id_from_auth(authorization, user_id)" in source
+
+
+def test_feedback_component_submits_server_route_signals():
+    component = inspect.getsource(setup_routes)
+    assert "_finalize_chat_payload" in component
+
+    from pathlib import Path
+    frontend = Path(__file__).parents[1] / "frontend" / "vue-tools" / "src" / "components" / "MessageBubble.ce.vue"
+    source = frontend.read_text(encoding="utf-8")
+    assert "feedbackSignals" in source
+    assert "signals," in source

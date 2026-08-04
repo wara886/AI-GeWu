@@ -338,7 +338,7 @@ def test_source_cache_is_default_off_and_requires_explicit_opt_in():
 
     env = {
         "AGI_WEB_SOURCE_CACHE_ENABLED": "true",
-        "AGI_WEB_SOURCE_CACHE_DIR": "/tmp/agi-saber-source-cache-test",
+        "AGI_WEB_SOURCE_CACHE_DIR": "/tmp/ai-gewu-source-cache-test",
         "AGI_WEB_SOURCE_CACHE_DYNAMIC_TTL_S": "45",
         "AGI_WEB_SOURCE_CACHE_STATIC_TTL_S": "600",
     }

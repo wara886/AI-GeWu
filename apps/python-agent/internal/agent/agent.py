@@ -942,7 +942,9 @@ class UnifiedAgent:
                 elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query_for_response)
+                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(
+                        query_for_response, hist_msgs,
+                    )
                     self._apply_rag_fallback(resp, query_for_response, hist_msgs)
                 elif self._need_subagents(query):
                     resp.mode = "subagents"
@@ -1010,7 +1012,9 @@ class UnifiedAgent:
                 elif opts.use_rag and self.rag.loaded and not self._is_identity_question(query):
                     resp.mode = "rag"
                     self._activate_runtime(runtime, resp.mode)
-                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(query_for_response)
+                    resp.answer, resp.search_results, resp.rag_diagnostics = self.rag_query_with_diagnostics(
+                        query_for_response, hist_msgs,
+                    )
                     self._apply_rag_fallback(resp, query_for_response, hist_msgs)
                 elif self._need_subagents(query):
                     resp.mode = "subagents"
@@ -1412,7 +1416,11 @@ class UnifiedAgent:
             cancellation_callback=cancel_event.is_set,
         )
 
-    def rag_query_with_diagnostics(self, question: str) -> tuple:
+    def rag_query_with_diagnostics(
+        self,
+        question: str,
+        hist_msgs: Optional[List[Message]] = None,
+    ) -> tuple:
         if self._is_multi_topic_learning_query(question) and not self._standard_rag_should_handle_multi_topic(question):
             return self._rag_multi_topic_learning_with_diagnostics(question)
         lock = getattr(self.rag, "_request_lock", None)
@@ -1427,8 +1435,20 @@ class UnifiedAgent:
             previous_document_ids = getattr(self.rag, "_active_document_ids", set())
             self.rag._active_owner_id = str(getattr(local, "user_id", "shared") or "shared")
             self.rag._active_document_ids = set(getattr(local, "selected_document_ids", set()) or set())
-            if token_callback:
-                self.rag.set_generate_fn(
+            set_generate_fn = getattr(self.rag, "set_generate_fn", None)
+            generation_overridden = bool(callable(set_generate_fn) and (hist_msgs or token_callback))
+            if hist_msgs and callable(set_generate_fn):
+                set_generate_fn(
+                    lambda system_prompt, user_msg: self._rag_generate_with_history(
+                        system_prompt,
+                        user_msg,
+                        hist_msgs,
+                        callback=token_callback,
+                        cancel_event=cancel_event,
+                    )
+                )
+            elif token_callback and callable(set_generate_fn):
+                set_generate_fn(
                     lambda system_prompt, user_msg: self._stream_rag_generation(
                         system_prompt,
                         user_msg,
@@ -1447,8 +1467,8 @@ class UnifiedAgent:
             finally:
                 self.rag._active_owner_id = previous_owner
                 self.rag._active_document_ids = previous_document_ids
-                if token_callback:
-                    self.rag.set_generate_fn(original_generate)
+                if generation_overridden:
+                    set_generate_fn(original_generate)
 
         if lock is None:
             return run_query()
@@ -2576,7 +2596,9 @@ class UnifiedAgent:
         if not has_rag and not has_web:
             return self._chat_response("", hist_msgs), [], diagnostics, tool_call
         if has_rag and not has_web:
-            answer, generated_rows, generated_diagnostics = self.rag_query_with_diagnostics(subject_query)
+            answer, generated_rows, generated_diagnostics = self.rag_query_with_diagnostics(
+                subject_query, hist_msgs,
+            )
             diagnostics.update(dict(generated_diagnostics or {}))
             diagnostics.update({
                 "active_routes": ["knowledge_base"],
@@ -3208,6 +3230,31 @@ class UnifiedAgent:
             chunks.append(chunk)
             callback(chunk)
         return "".join(chunks)
+
+    def _rag_generate_with_history(
+        self,
+        system_prompt: str,
+        user_msg: str,
+        hist_msgs: List[Message],
+        *,
+        callback=None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> str:
+        messages = list(hist_msgs or [])
+        grounded_question = Message(role="user", content=user_msg)
+        if messages and messages[-1].role == "user":
+            messages[-1] = grounded_question
+        else:
+            messages.append(grounded_question)
+        if callback:
+            chunks = []
+            for chunk in self.llm.stream_chat(messages, system_prompt=system_prompt):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                chunks.append(chunk)
+                callback(chunk)
+            return "".join(chunks)
+        return self.llm.chat(messages, system_prompt=system_prompt)
 
     def rag_retrieve(self, question: str, top_k: int = 0, disable_rerank: bool = False, candidate_top_k: int = 0) -> tuple:
         original_top_k = getattr(self.rag.cfg, "top_k", None)

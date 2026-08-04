@@ -18,7 +18,7 @@ from urllib import error, request
 APP_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PATH = APP_ROOT / "data" / "demo" / "non_imaging_optics_cpc.md"
 REPORT_TITLE = "CPC Ideal Concentration Research Report"
-REPORT_SOURCE = "agi_saber_research_workflow"
+REPORT_SOURCE = "ai_gewu_research_workflow"
 AUTH_TOKEN = ""
 
 
@@ -53,7 +53,7 @@ def _request_json(
 
 
 def _multipart_markdown(filename: str, content: str) -> Tuple[bytes, str]:
-    boundary = "----agi-saber-research-" + uuid.uuid4().hex
+    boundary = "----ai-gewu-research-" + uuid.uuid4().hex
     body = (
         f"--{boundary}\r\n"
         f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'

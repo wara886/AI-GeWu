@@ -1,11 +1,11 @@
-name: ${COMPOSE_PROJECT_NAME:-agi-saber-1x}
+name: ${COMPOSE_PROJECT_NAME:-ai-gewu-1x}
 
 services:
   postgres:
     image: postgres:15
     environment:
       POSTGRES_USER: ${AGI_PG_USER:-aiagent}
-      POSTGRES_PASSWORD: ${AGI_PG_PASSWORD:-aiagent-local-dev}
+      POSTGRES_PASSWORD: ${AGI_PG_PASSWORD:?Set AGI_PG_PASSWORD in .env}
       POSTGRES_DB: ${AGI_PG_DATABASE:-aiagent}
     ports:
       - "${AGI_PG_HOST_PORT:-5432}:5432"
@@ -54,8 +54,8 @@ services:
   minio:
     image: minio/minio:RELEASE.2023-03-20T20-16-18Z
     environment:
-      MINIO_ROOT_USER: ${AGI_MINIO_ACCESS_KEY:-minio-local-dev}
-      MINIO_ROOT_PASSWORD: ${AGI_MINIO_SECRET_KEY:-minio-local-dev-secret}
+      MINIO_ROOT_USER: ${AGI_MINIO_ACCESS_KEY:?Set AGI_MINIO_ACCESS_KEY in .env}
+      MINIO_ROOT_PASSWORD: ${AGI_MINIO_SECRET_KEY:?Set AGI_MINIO_SECRET_KEY in .env}
     volumes:
       - minio_data:/minio_data
     command: minio server /minio_data
@@ -71,8 +71,8 @@ services:
     environment:
       ETCD_ENDPOINTS: etcd:2379
       MINIO_ADDRESS: minio:9000
-      MINIO_ACCESS_KEY_ID: ${AGI_MINIO_ACCESS_KEY:-minio-local-dev}
-      MINIO_SECRET_ACCESS_KEY: ${AGI_MINIO_SECRET_KEY:-minio-local-dev-secret}
+      MINIO_ACCESS_KEY_ID: ${AGI_MINIO_ACCESS_KEY:?Set AGI_MINIO_ACCESS_KEY in .env}
+      MINIO_SECRET_ACCESS_KEY: ${AGI_MINIO_SECRET_KEY:?Set AGI_MINIO_SECRET_KEY in .env}
     volumes:
       - milvus_data:/var/lib/milvus
     ports:
@@ -113,7 +113,7 @@ services:
   neo4j:
     image: neo4j:5.20-community
     environment:
-      NEO4J_AUTH: ${AGI_NEO4J_USER:-neo4j}/${AGI_NEO4J_PASSWORD:-neo4j-local-dev}
+      NEO4J_AUTH: ${AGI_NEO4J_USER:-neo4j}/${AGI_NEO4J_PASSWORD:?Set AGI_NEO4J_PASSWORD in .env}
       NEO4J_PLUGINS: '["apoc"]'
       NEO4J_dbms_security_procedures_unrestricted: apoc.*
       NEO4J_dbms_security_procedures_allowlist: apoc.*
@@ -150,10 +150,11 @@ services:
       AGI_CONFIG: /app/config/config.yaml
       FRONTEND_DIR: /app/frontend
       AGI_SERVER_PORT: "8080"
+      AGI_AUTH_SECRET: ${AGI_AUTH_SECRET:-}
       AGI_PG_HOST: postgres
       AGI_PG_PORT: "5432"
       AGI_PG_USER: ${AGI_PG_USER:-aiagent}
-      AGI_PG_PASSWORD: ${AGI_PG_PASSWORD:-aiagent-local-dev}
+      AGI_PG_PASSWORD: ${AGI_PG_PASSWORD:?Set AGI_PG_PASSWORD in .env}
       AGI_PG_DATABASE: ${AGI_PG_DATABASE:-aiagent}
       AGI_ES_ADDRESSES: http://elasticsearch:9200
       AGI_MILVUS_HOST: milvus
@@ -196,7 +197,7 @@ services:
       AGI_NEO4J_ENABLED: "true"
       AGI_NEO4J_URI: bolt://neo4j:7687
       AGI_NEO4J_USER: ${AGI_NEO4J_USER:-neo4j}
-      AGI_NEO4J_PASSWORD: ${AGI_NEO4J_PASSWORD:-neo4j-local-dev}
+      AGI_NEO4J_PASSWORD: ${AGI_NEO4J_PASSWORD:?Set AGI_NEO4J_PASSWORD in .env}
       AGI_RUN_SHADOW_WRITE: ${AGI_RUN_SHADOW_WRITE:-false}
       AGI_GRAPH_READONLY_RESUME_ENABLED: ${AGI_GRAPH_READONLY_RESUME_ENABLED:-false}
       AGI_BACKGROUND_RUNS_ENABLED: ${AGI_BACKGROUND_RUNS_ENABLED:-false}
@@ -208,7 +209,7 @@ services:
       AGI_PAPER_OUTPUT_ROOT: /app/data/papers
       AGI_MULTIMODAL_OUTPUT_ROOT: /app/data/multimodal
       AGI_FILE_WORKSPACE_ROOT: /app/data/workspace
-      AGI_LOG_PATH: /app/data/logs/agi-saber.log
+      AGI_LOG_PATH: /app/data/logs/ai-gewu.log
     ports:
       - "${AGI_APP_HOST_PORT:-8080}:8080"
     security_opt:

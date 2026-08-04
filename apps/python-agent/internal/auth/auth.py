@@ -8,6 +8,9 @@ import time
 from typing import Any, Dict, Optional
 
 
+_PROCESS_AUTH_SECRET = secrets.token_bytes(32)
+
+
 class TokenError(ValueError):
     pass
 
@@ -54,7 +57,8 @@ def verify_password(password_hash: str, password: str) -> bool:
 class AuthService:
     def __init__(self, inf, secret: Optional[str] = None, ttl_seconds: int = 7 * 24 * 3600):
         self.inf = inf
-        self.secret = (secret or os.environ.get("AGI_AUTH_SECRET") or "local-dev-auth-secret-change-me-32b").encode("utf-8")
+        configured_secret = secret or os.environ.get("AGI_AUTH_SECRET")
+        self.secret = configured_secret.encode("utf-8") if configured_secret else _PROCESS_AUTH_SECRET
         self.ttl_seconds = ttl_seconds
 
     def register(self, username: str, password: str) -> Dict[str, Any]:

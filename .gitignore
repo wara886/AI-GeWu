@@ -35,6 +35,8 @@ node_modules/
 # Local Python-agent evaluation output.
 apps/python-agent/results/
 apps/python-agent/data/skillhub/
+# Owner-scoped uploads and generated workspace artifacts are private runtime data.
+apps/python-agent/data/workspace/
 # User-uploaded image/audio analysis artifacts contain private runtime data.
 apps/python-agent/data/multimodal/
 # Downloaded papers, generated reports, task state and schedules are per-user
@@ -45,53 +47,15 @@ apps/python-agent/papers/
 # Local working notes are not part of the public repository.
 /docs/
 /*HANDOFF*.md
+/1.0实施计划.md
+/1.0阶段验证报告.md
+/后续.md
 
 最终简历杀器.md
 interview_prep*
 *面试*
 *简历*
 
-# Local benchmark experiment outputs. Keep only promoted artifacts tracked;
-# leave large exploratory result folders local by default.
-benchmarks/rag-benchmark/results/experiments/v2-4-p1-routes/
-benchmarks/rag-benchmark/results/experiments/v2-5-metadata-boost-no-rerank/
-benchmarks/rag-benchmark/results/experiments/v2-5-metadata-boost-rerank/
-benchmarks/rag-benchmark/results/experiments/v2-5-rerank-fusion/
-benchmarks/rag-benchmark/results/experiments/v2-5-rerank-fusion-scan/
-benchmarks/rag-benchmark/results/experiments/v2-6-fusion-grid/
-benchmarks/rag-benchmark/results/experiments/v2-6-fusion-grid-narrow/
-benchmarks/rag-benchmark/results/experiments/v2-7-metadata-doc-window-fusion/
-benchmarks/rag-benchmark/results/experiments/v2-8-gated-metadata-fusion/
-benchmarks/rag-benchmark/results/experiments/v2-9-metadata-noop-fix/
-benchmarks/rag-benchmark/results/experiments/v2-10-anchor-metadata-gating/
-benchmarks/rag-benchmark/results/experiments/v2-11-cache-fill/
-benchmarks/rag-benchmark/results/experiments/v2-12-group-fusion/
-benchmarks/rag-benchmark/results/experiments/v2-13-group-fusion-grid/
-benchmarks/rag-benchmark/results/experiments/v2-14-metadata-grid/
-benchmarks/rag-benchmark/results/experiments/v2-15-metadata-aware-fusion-scan/
-benchmarks/rag-benchmark/results/experiments/v2-16-metadata-symbol-boost/
-benchmarks/rag-benchmark/results/experiments/v2-17-exact-symbol-weight/
-benchmarks/rag-benchmark/results/experiments/v2-18-exact-symbol-strong/
-
-# v2.20 keeps frozen summaries in Git. Candidate dumps, listwise caches and
-# intermediate review directories are reproducible local artifacts.
-benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/*
-!benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-frozen-qrel.json
-!benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-frozen-qrel-listwise.json
-!benchmarks/rag-benchmark/results/experiments/v2-20-learned-ranking/validation-source-frozen-qrel-listwise.json
-benchmarks/rag-benchmark/results/review/
-benchmarks/rag-benchmark/data/golden_queries/v2_20/double_review.csv
-
-# Owner-scoped client routing traces can contain redacted private queries.
-# Keep review candidates local; only separately adjudicated aggregate reports
-# may be promoted into the tracked Agent Eval corpus.
-benchmarks/agent-eval/private/
-benchmarks/agent-eval/docs/
-benchmarks/agent-eval/inbox/
-benchmarks/agent-eval/requests/
-benchmarks/agent-eval/reviews/
-
-# Agent Eval runs generate raw traces, model caches and iterative experiment
-# outputs.  Keep the result workspace local by default; promote only the
-# protocol-linked reports needed for reproducibility with `git add -f`.
-benchmarks/agent-eval/results/*
+# Benchmarks, corpora, model outputs and review artifacts stay local. The public
+# repository keeps only the compact release manifest under apps/python-agent/config.
+/benchmarks/
