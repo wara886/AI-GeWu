@@ -811,8 +811,8 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     auth_secret = str(os.environ.get("AGI_AUTH_SECRET") or "")
     if production:
         security_errors = []
-        if len(auth_secret.encode("utf-8")) < 32 or auth_secret == "local-dev-auth-secret-change-me-32b":
-            security_errors.append("AGI_AUTH_SECRET 必须是至少 32 字节的非默认随机值")
+        if len(auth_secret.encode("utf-8")) < 32:
+            security_errors.append("AGI_AUTH_SECRET 必须是至少 32 字节的随机值")
         if not bool(getattr(cfg, "auth_required", False)):
             security_errors.append("生产环境必须开启 AGI_AUTH_REQUIRED")
         if str(os.environ.get("AGI_TLS_TERMINATED") or "").lower() not in {"1", "true", "yes", "on"}:

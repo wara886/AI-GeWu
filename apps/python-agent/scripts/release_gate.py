@@ -18,6 +18,8 @@ REPO_ROOT = APP_ROOT.parents[1]
 BASELINE_PATH = APP_ROOT / "config" / "release_baseline.json"
 AGENT_EVAL_ROOT = REPO_ROOT / "benchmarks" / "agent-eval"
 VUE_ROOT = APP_ROOT / "frontend" / "vue-tools"
+VUE_BUILD_ROOT = APP_ROOT / "frontend" / "assets" / "vue-tools"
+LICENSE_PATH = REPO_ROOT / "LICENSE"
 
 
 def _run(name: str, command: List[str], cwd: Path) -> str:
@@ -30,6 +32,45 @@ def _run(name: str, command: List[str], cwd: Path) -> str:
     if completed.returncode:
         raise RuntimeError(f"{name} failed with exit code {completed.returncode}")
     return completed.stdout
+
+
+def _assert_clean_path(name: str, path: Path) -> None:
+    relative_path = path.relative_to(REPO_ROOT).as_posix()
+    output = _run(
+        name,
+        ["git", "status", "--short", "--untracked-files=all", "--", relative_path],
+        REPO_ROOT,
+    )
+    if output.strip():
+        raise RuntimeError(
+            f"{name} failed: regenerate and commit {relative_path} from its Vue source"
+        )
+
+
+def _verify_repository_license() -> None:
+    print("[release-gate] repository-license")
+    license_text = LICENSE_PATH.read_text(encoding="utf-8")
+    required_markers = (
+        "Apache License",
+        "Version 2.0, January 2004",
+        "http://www.apache.org/licenses/",
+        "END OF TERMS AND CONDITIONS",
+    )
+    missing = [marker for marker in required_markers if marker not in license_text]
+    if missing:
+        raise RuntimeError(f"LICENSE is not a complete Apache-2.0 license: missing {missing}")
+
+    readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    if "Apache License 2.0" not in readme_text:
+        raise RuntimeError("README.md must declare Apache License 2.0")
+
+    package_metadata = json.loads((VUE_ROOT / "package.json").read_text(encoding="utf-8"))
+    if package_metadata.get("license") != "Apache-2.0":
+        raise RuntimeError("Vue package metadata must declare Apache-2.0")
+    lock_metadata = json.loads((VUE_ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    root_package = lock_metadata.get("packages", {}).get("", {})
+    if root_package.get("license") != "Apache-2.0":
+        raise RuntimeError("Vue lockfile metadata must declare Apache-2.0")
 
 
 def _probe_llm_provider(base_url: str) -> None:
@@ -90,6 +131,7 @@ def main() -> int:
     python = sys.executable
 
     try:
+        _verify_repository_license()
         _run(
             "compile",
             [python, "-m", "compileall", "-q", "config", "internal", "main.py", "scripts"],
@@ -103,13 +145,17 @@ def main() -> int:
         matched = re.search(r"(\d+) passed", unit_output)
         if not matched or int(matched.group(1)) < minimum_tests:
             raise RuntimeError(f"unit test count is below frozen minimum {minimum_tests}")
-        _run(
-            "agent-eval-tests",
-            [python, "-m", "pytest", "tests", "-q"],
-            AGENT_EVAL_ROOT,
-        )
+        if AGENT_EVAL_ROOT.is_dir():
+            _run(
+                "agent-eval-tests",
+                [python, "-m", "pytest", "tests", "-q"],
+                AGENT_EVAL_ROOT,
+            )
+        else:
+            print("[release-gate] agent-eval-tests (local benchmark workspace not present)")
         _run("vue-tests", ["npm", "test"], VUE_ROOT)
         _run("vue-build", ["npm", "run", "build"], VUE_ROOT)
+        _assert_clean_path("vue-build-freshness", VUE_BUILD_ROOT)
         _run("release-baseline", [python, "scripts/verify_release_baseline.py"], APP_ROOT)
         _run("working-tree-whitespace", ["git", "diff", "--check"], REPO_ROOT)
         _run(

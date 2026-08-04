@@ -38,7 +38,7 @@ from internal.infra.infra import Infrastructure  # noqa: E402
 from internal.security import SensitiveDataFilter  # noqa: E402
 
 LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-LOG_PATH = Path(os.environ.get("AGI_LOG_PATH") or APP_ROOT / "logs" / "agi-saber.log").expanduser()
+LOG_PATH = Path(os.environ.get("AGI_LOG_PATH") or APP_ROOT / "logs" / "ai-gewu.log").expanduser()
 LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 _log_handlers = [
     logging.StreamHandler(),

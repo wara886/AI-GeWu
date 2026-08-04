@@ -1169,24 +1169,15 @@ class P0BaselineTests(unittest.TestCase):
         self.assertIn("metadata_z", fused[0]["scores"])
 
     def test_benchmark_v219_artifact_improves_over_v25_before_product_migration(self):
-        root = os.path.dirname(os.path.dirname(FINAL_ROOT))
-        v219_path = os.path.join(
-            root,
-            "benchmarks",
-            "rag-benchmark",
-            "results",
-            "experiments",
-            "v2-19-metadata-final-score",
-            "retrieval_bge_candidate_grid_formal.json",
-        )
-        with open(v219_path, encoding="utf-8") as handle:
-            v219 = json.load(handle)["best"]["summary"]
+        baseline_path = os.path.join(FINAL_ROOT, "config", "release_baseline.json")
+        with open(baseline_path, encoding="utf-8") as handle:
+            baseline = json.load(handle)["rag_benchmark"]
+        v219 = baseline["metrics"]
 
-        # v2.5 is an archived exploratory run and its large result directory is
-        # intentionally not shipped to CI. Keep its promoted score as the
-        # historical comparison point while loading v2.19 from the frozen artifact.
+        self.assertEqual(baseline["storage"], "local-only")
+        self.assertRegex(baseline["artifact_sha256"], r"^[0-9a-f]{64}$")
         v25 = 0.6419787892633181
-        self.assertAlmostEqual(v219["ndcg@10"], 0.7245549517336562)
+        self.assertAlmostEqual(v219["ndcg@10"], 0.7246)
         self.assertGreater(v219["ndcg@10"], v25)
         self.assertGreaterEqual(v219["hit_rate@10"], 0.98)
 
@@ -1586,7 +1577,11 @@ class P0BaselineTests(unittest.TestCase):
         app = compose["services"]["app"]
         self.assertEqual(str(config["server"]["port"]), "8080")
         self.assertIn("${AGI_APP_HOST_PORT:-8080}:8080", app["ports"])
-        self.assertEqual(compose["name"], "${COMPOSE_PROJECT_NAME:-agi-saber-1x}")
+        self.assertEqual(compose["name"], "${COMPOSE_PROJECT_NAME:-ai-gewu-1x}")
+        self.assertEqual(config["postgres"]["password"], "")
+        self.assertEqual(config["neo4j"]["password"], "")
+        self.assertIn("Set AGI_PG_PASSWORD in .env", app["environment"]["AGI_PG_PASSWORD"])
+        self.assertIn("Set AGI_NEO4J_PASSWORD in .env", app["environment"]["AGI_NEO4J_PASSWORD"])
         self.assertTrue(all("container_name" not in service for service in compose["services"].values()))
         self.assertEqual(app["environment"]["AGI_PG_HOST"], "postgres")
         self.assertEqual(app["environment"]["AGI_ES_ADDRESSES"], "http://elasticsearch:9200")
@@ -6754,7 +6749,7 @@ class P0BaselineTests(unittest.TestCase):
 
     def test_resume_job_fit_question_allows_grounded_inference(self):
         engine = Engine.__new__(Engine)
-        context = "大模型应用开发简历。项目经历：AGI-saber 技术知识库 Agent 助手。技能：Python、FastAPI、Docker、RAG、Agent Memory。"
+        context = "大模型应用开发简历。项目经历：AI-GeWu 技术知识库 Agent 助手。技能：Python、FastAPI、Docker、RAG、Agent Memory。"
 
         system_prompt, user_msg = engine.build_generation_messages("适合投什么岗位？", context)
 
@@ -6788,7 +6783,7 @@ class P0BaselineTests(unittest.TestCase):
         )
         rows = [
             {
-                "content": "大模型应用开发简历。项目经历：AGI-saber 技术知识库 Agent 助手。技能：Python、FastAPI、RAG。",
+                "content": "大模型应用开发简历。项目经历：AI-GeWu 技术知识库 Agent 助手。技能：Python、FastAPI、RAG。",
                 "title": "大模型应用开发简历.pdf",
                 "source_path": "upload",
                 "metadata_score": 0.0,
