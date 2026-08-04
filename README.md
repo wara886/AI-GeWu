@@ -8,8 +8,9 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-SSE-009688?style=flat-square&logo=fastapi&logoColor=white)](apps/python-agent/main.py)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)](apps/python-agent/docker-compose.yml)
 [![GraphRAG](https://img.shields.io/badge/Hybrid_GraphRAG-Milvus_·_ES_·_Neo4j-6253E1?style=flat-square)](#项目亮点)
+[![License](https://img.shields.io/badge/License-Apache--2.0-D22128?style=flat-square)](LICENSE)
 
-[项目亮点](#项目亮点) · [快速开始](#快速开始) · [Skill 机制](#skill-机制) · [API 摘要](#api-摘要)
+[项目亮点](#项目亮点) · [快速开始](#快速开始) · [Skill 机制](#skill-机制) · [API 摘要](#api-摘要) · [许可证](#许可证)
 
 </div>
 
@@ -430,4 +431,4 @@ Skill 必须处于启用状态，且 query 命中其触发词。最终响应中�
 
 ## 许可证
 
-仓库当前未声明开源许可证。对外发布或商用前请先补充 `LICENSE`。
+本项目采用 [Apache License 2.0](LICENSE) 开源许可证。
