@@ -309,18 +309,27 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
         self.assertIn("await restoreActivePaperDigestTasks()", html)
         self.assertIn("verifyAuthSession().then(() => restoreActivePaperDigestTasks())", html)
 
-    def test_image_attachment_forwards_web_toggle_and_renders_structured_sources(self):
+    def test_image_attachment_routes_context_modes_through_unified_chat(self):
         with open(os.path.join(APP_ROOT, "frontend", "index.html"), encoding="utf-8") as handle:
             html = handle.read()
 
         self.assertIn("const webRequested = Boolean(webOn)", html)
-        self.assertIn("body.append('use_web', webRequested ? 'true' : 'false')", html)
+        self.assertIn("const ragRequested = Boolean(ragOn)", html)
+        self.assertIn("const requiresContextFusion", html)
+        self.assertIn("const attachmentPrompt = requiresContextFusion", html)
+        self.assertIn("body.append('context_prompt', requestText)", html)
+        self.assertIn("body.append('use_web', 'false')", html)
+        self.assertIn("await sendChatMessage(requestText", html)
+        self.assertIn("multimodal_context: freshContexts", html)
+        self.assertIn("multimodal_context: mergeMultimodalContexts(", html)
+        self.assertIn("signals: feedbackSignalsFromData(data)", html)
+        self.assertIn("'feedback-signals': JSON.stringify", html)
         self.assertIn("/api/multimodal/analyze-batch", html)
         self.assertIn("submitAttachments:", html)
         self.assertIn("buildReply({ ...data, mode: data.mode || 'multimodal' })", html)
         self.assertIn("multimodal: '多模态解析'", html)
         self.assertIn("/^#{1,6}\\s+/", html)
-        self.assertIn("multimodal_context: currentMultimodalContexts()", html)
+        self.assertIn("currentMultimodalContexts(),", html)
         self.assertIn("deriveMultimodalContextsFromMessages", html)
         self.assertIn(".slice(-8)", html)
 

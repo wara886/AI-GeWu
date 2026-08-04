@@ -1,8 +1,10 @@
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from config.config import APIConfig
@@ -564,6 +566,67 @@ class MultimodalTests(unittest.TestCase):
         self.assertIn("PPTX 文档", updated[2].content)
         self.assertIn("doc-2", updated[3].content)
         self.assertEqual(updated[-1].content, "比较 PDF 和 PPT 的结论")
+
+    def test_rag_generation_keeps_attachment_history_in_model_context(self):
+        class FakeRag:
+            def __init__(self):
+                self._request_lock = None
+                self._generate_fn = lambda _system, _user: "old-generator"
+                self._active_owner_id = "shared"
+                self._active_document_ids = set()
+
+            def set_generate_fn(self, fn):
+                self._generate_fn = fn
+
+            def query(self, question, cancellation_callback=None):
+                return self._generate_fn("知识库系统提示", f"知识库证据与问题：{question}"), [{"title": "我的简历"}]
+
+            def diagnostics(self):
+                return {"status": "ok", "result_count": 1}
+
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.rag = FakeRag()
+        agent.llm = MagicMock()
+        agent.llm.chat.return_value = "已比较图片候选人与知识库简历"
+        agent._request_local = SimpleNamespace(
+            user_id="alice", selected_document_ids=set(), cancel_event=threading.Event(),
+        )
+        history = [
+            Message(role="user", content="[此前上传的图片：candidate.jpg]"),
+            Message(role="assistant", content="图片候选人的项目经历"),
+            Message(role="user", content="和我的简历相比，谁更适合秋招？"),
+        ]
+        original_generator = agent.rag._generate_fn
+
+        answer, rows, diagnostics = agent.rag_query_with_diagnostics(
+            "和我的简历相比，谁更适合秋招？", history,
+        )
+
+        self.assertIn("已比较", answer)
+        self.assertEqual(rows[0]["title"], "我的简历")
+        self.assertEqual(diagnostics["status"], "ok")
+        messages = agent.llm.chat.call_args.args[0]
+        self.assertIn("candidate.jpg", messages[0].content)
+        self.assertIn("图片候选人的项目经历", messages[1].content)
+        self.assertIn("知识库证据", messages[-1].content)
+        self.assertIs(agent.rag._generate_fn, original_generator)
+
+    def test_hybrid_web_degradation_keeps_attachment_history_for_rag_generation(self):
+        agent = UnifiedAgent.__new__(UnifiedAgent)
+        agent.rag_retrieve_with_diagnostics = MagicMock(return_value=(
+            [{"title": "我的简历"}], "知识库简历证据", {"status": "ok"},
+        ))
+        agent._contextual_web_search_query = MagicMock(return_value="2026 秋招 Agent JD")
+        agent._collect_web_evidence = MagicMock(return_value=("", {"success": False}))
+        agent._filter_web_evidence_for_query = lambda evidence, _query: evidence
+        agent.rag_query_with_diagnostics = MagicMock(return_value=(
+            "融合后的知识库回答", [{"title": "我的简历"}], {"status": "ok"},
+        ))
+        history = [Message(role="assistant", content="图片候选人的项目经历")]
+
+        agent._chat_with_hybrid_search("比较两份简历", history)
+
+        agent.rag_query_with_diagnostics.assert_called_once_with("比较两份简历", history)
 
 
 if __name__ == "__main__":

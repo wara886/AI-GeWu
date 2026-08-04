@@ -21,7 +21,7 @@ FEEDBACK_REASONS = frozenset({
 ROOT_CAUSES = frozenset({
     "attachment_parse", "data_quality", "retrieval_recall", "fusion_ranking",
     "model_generation", "tool_failure", "workflow", "artifact_delivery",
-    "frontend", "unknown",
+    "frontend", "context_routing", "unknown",
 })
 REVIEW_STATUSES = frozenset({"pending", "reviewed", "rejected"})
 
@@ -46,6 +46,8 @@ def _safe_metadata(value: Any) -> Dict[str, Any]:
         "parser_status", "retrieval_hit", "correct_in_candidates", "correct_in_top10",
         "evidence_in_context", "tool_status", "task_status", "artifact_status",
         "frontend_error", "candidate_rank", "http_status", "error_code",
+        "rag_requested", "rag_executed", "web_requested", "web_executed",
+        "attachment_context_count", "context_fusion_expected", "context_fusion_executed",
     }
     cleaned = {}
     for key, item in value.items():
@@ -69,6 +71,12 @@ def diagnose(reason: str, signals: Dict[str, Any]) -> Dict[str, Any]:
          "任务已完成但产物缺失或不可读取"),
         ("frontend", lambda: reason == "format_issue" or bool(signals.get("frontend_error")),
          "客户端渲染、格式或交互出现异常"),
+        ("context_routing", lambda: (
+            signals.get("rag_requested") is True and signals.get("rag_executed") is False
+         ) or (
+            signals.get("context_fusion_expected") is True
+            and signals.get("context_fusion_executed") is False
+         ), "请求的知识库或附件上下文没有进入统一执行链"),
         ("retrieval_recall", lambda: reason in {"missing_citation", "retrieval_irrelevant"}
          and signals.get("retrieval_hit") in {False, "false", "0"},
          "候选召回阶段未发现目标证据"),
