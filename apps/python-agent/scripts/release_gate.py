@@ -18,6 +18,7 @@ REPO_ROOT = APP_ROOT.parents[1]
 BASELINE_PATH = APP_ROOT / "config" / "release_baseline.json"
 AGENT_EVAL_ROOT = REPO_ROOT / "benchmarks" / "agent-eval"
 VUE_ROOT = APP_ROOT / "frontend" / "vue-tools"
+VUE_BUILD_ROOT = APP_ROOT / "frontend" / "assets" / "vue-tools"
 
 
 def _run(name: str, command: List[str], cwd: Path) -> str:
@@ -30,6 +31,19 @@ def _run(name: str, command: List[str], cwd: Path) -> str:
     if completed.returncode:
         raise RuntimeError(f"{name} failed with exit code {completed.returncode}")
     return completed.stdout
+
+
+def _assert_clean_path(name: str, path: Path) -> None:
+    relative_path = path.relative_to(REPO_ROOT).as_posix()
+    output = _run(
+        name,
+        ["git", "status", "--short", "--untracked-files=all", "--", relative_path],
+        REPO_ROOT,
+    )
+    if output.strip():
+        raise RuntimeError(
+            f"{name} failed: regenerate and commit {relative_path} from its Vue source"
+        )
 
 
 def _probe_llm_provider(base_url: str) -> None:
@@ -103,13 +117,17 @@ def main() -> int:
         matched = re.search(r"(\d+) passed", unit_output)
         if not matched or int(matched.group(1)) < minimum_tests:
             raise RuntimeError(f"unit test count is below frozen minimum {minimum_tests}")
-        _run(
-            "agent-eval-tests",
-            [python, "-m", "pytest", "tests", "-q"],
-            AGENT_EVAL_ROOT,
-        )
+        if AGENT_EVAL_ROOT.is_dir():
+            _run(
+                "agent-eval-tests",
+                [python, "-m", "pytest", "tests", "-q"],
+                AGENT_EVAL_ROOT,
+            )
+        else:
+            print("[release-gate] agent-eval-tests (local benchmark workspace not present)")
         _run("vue-tests", ["npm", "test"], VUE_ROOT)
         _run("vue-build", ["npm", "run", "build"], VUE_ROOT)
+        _assert_clean_path("vue-build-freshness", VUE_BUILD_ROOT)
         _run("release-baseline", [python, "scripts/verify_release_baseline.py"], APP_ROOT)
         _run("working-tree-whitespace", ["git", "diff", "--check"], REPO_ROOT)
         _run(

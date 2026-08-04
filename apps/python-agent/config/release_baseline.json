@@ -9,6 +9,7 @@
     "require_release_acceptance": true
   },
   "rag_benchmark": {
+    "storage": "local-only",
     "scope": "retrieval-only",
     "experiment": "v2.19-metadata-final-score",
     "documents": 1500,
@@ -16,6 +17,12 @@
     "queries": 150,
     "reviewed_queries": 49,
     "artifact": "benchmarks/rag-benchmark/results/experiments/v2-19-metadata-final-score/retrieval_bge_candidate_grid_formal.json",
+    "artifact_sha256": "585704d065144b76e745a901713a18741631de2f3161fbd6fbab80c6104b8122",
+    "data_sha256": {
+      "documents": "81eb4945d393a39c26a31f49a5eb9fa724ec4b8da486529c3cd655eaa96afbe8",
+      "chunks": "03308dfe202e5ef8e69b3ac405163fe7d28e5ae21b693a78787d27d1bc432865",
+      "queries": "0c3bf29cda6a4eab56e40abcdae825e3111d79bfe0016b2b51de67c02b21df4e"
+    },
     "metrics": {
       "ndcg@10": 0.7246,
       "recall@10": 0.648,

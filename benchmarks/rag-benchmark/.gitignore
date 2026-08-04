@@ -1,9 +1,0 @@
-.DS_Store
-__pycache__/
-*.pyc
-.pytest_cache/
-.cache/
-.venv/
-data/indexes/*.faiss
-data/indexes/*.pkl
-data/indexes/*.npy

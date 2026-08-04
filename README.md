@@ -150,6 +150,13 @@ TAVILY_API_KEY=your-key
 
 # 本地向量模型
 AGI_EMBEDDING_MODEL_PATH=/absolute/path/to/bge-m3
+
+# 为本地基础设施生成各自独立的随机凭据；Compose 不提供公开默认密码
+AGI_AUTH_SECRET=<random-secret-at-least-32-bytes>
+AGI_PG_PASSWORD=<random-password>
+AGI_NEO4J_PASSWORD=<random-password>
+AGI_MINIO_ACCESS_KEY=<random-access-key>
+AGI_MINIO_SECRET_KEY=<random-secret-key>
 ```
 
 ### 3. 启动基础设施
@@ -212,8 +219,9 @@ cd apps/python-agent
 .venv/bin/python scripts/release_gate.py --base-url http://127.0.0.1:8080
 ```
 
-离线门禁固定覆盖 Python 单测、Agent Eval、Vue 测试与生产构建、RAG 冻结基线和
-Git 空白错误检查；GitHub Actions 调用同一脚本，避免本地与 CI 标准漂移。
+离线门禁固定覆盖 Python 单测、Vue 测试与生产构建、构建产物同步检查和发布 Manifest。
+本机存在被 Git 忽略的 `benchmarks/` 工作区时，还会运行 Agent Eval 并校验 RAG 数据及
+结果哈希；GitHub Actions 调用同一脚本，避免本地与 CI 标准漂移。
 
 ### 6. 全容器启动
 
@@ -358,7 +366,7 @@ SSE 事件主要包括：`start`、`stage`、`route`、`memory`、`graph_ready`�
 │   │   └── handler/             # FastAPI 路由和 SSE 协议
 │   ├── scripts/                 # 导入、smoke、发布门禁
 │   └── docker-compose.yml       # 本地基础设施与应用容器
-└── benchmarks/                  # RAG 与 Agent 测试资产
+└── benchmarks/                  # 本地 RAG 与 Agent 评测工作区（Git 忽略）
 ```
 
 ## 数据与持久化
