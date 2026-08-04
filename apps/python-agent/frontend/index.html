@@ -2188,8 +2188,15 @@ body {
             <button class="auth-btn" type="button" onclick="logoutUser()">退出</button>
           </div>
           <div class="auth-status" id="authStatus">免登录：独立临时会话</div>
-          <div class="account-label">当前身份</div>
-          <input class="user-input" id="userIdInput" value="anonymous" maxlength="64" readonly aria-readonly="true">
+          <div class="account-label">会话范围</div>
+          <div class="account-identity" id="accountIdentity">
+            <span class="account-identity-mark" aria-hidden="true"></span>
+            <span class="account-identity-copy">
+              <strong id="accountIdentityLabel">匿名会话</strong>
+              <small id="accountIdentityNote">仅保留在当前浏览器</small>
+            </span>
+          </div>
+          <input id="userIdInput" value="anonymous" maxlength="64" readonly type="hidden" aria-hidden="true">
         </form>
       </div>
     </div>
@@ -2201,6 +2208,11 @@ body {
       <div class="welcome-emoji" id="welcomeIconRoot" aria-hidden="true"></div>
       <div class="welcome-title">你好，有什么我能帮你的？</div>
       <div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div>
+      <div class="welcome-meta" aria-label="工作台能力">
+        <span><i class="welcome-meta-dot" aria-hidden="true"></i>技术知识库</span>
+        <span><i class="welcome-meta-dot" aria-hidden="true"></i>联网增强</span>
+        <span><i class="welcome-meta-dot" aria-hidden="true"></i>图片解析</span>
+      </div>
     </div>
   </div>
 
@@ -2463,7 +2475,14 @@ function ensureAuthenticated(action = '执行该操作') {
 function renderAuthStatus(message = '') {
   const el = document.getElementById('authStatus');
   if (!el) return;
-  el.textContent = message || (authToken ? `已登录：${authUsername || currentUserId}` : `免登录：${currentUserId}`);
+  const loggedIn = Boolean(authToken);
+  el.textContent = message || (loggedIn ? `已登录：${authUsername || '当前账号'}` : '免登录：独立临时会话');
+  const identityLabel = document.getElementById('accountIdentityLabel');
+  const identityNote = document.getElementById('accountIdentityNote');
+  const identity = document.getElementById('accountIdentity');
+  if (identityLabel) identityLabel.textContent = loggedIn ? (authUsername || '当前账号') : '匿名会话';
+  if (identityNote) identityNote.textContent = loggedIn ? '账号数据可跨会话访问' : '仅保留在当前浏览器';
+  if (identity) identity.classList.toggle('is-authenticated', loggedIn);
   const btn = document.getElementById('accountBtn');
   if (btn) btn.textContent = authToken ? (authUsername || '已登录') : '免登录';
 }
@@ -4081,7 +4100,7 @@ function updateModeHint() {
 // ══════════════════════════════════════════
 function clearMessages() {
   const el = document.getElementById('messages');
-  el.innerHTML = '<div class="welcome" id="welcome"><div class="welcome-emoji" id="welcomeIconRoot" aria-hidden="true"></div><div class="welcome-title">你好，有什么我能帮你的？</div><div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div></div>';
+  el.innerHTML = '<div class="welcome" id="welcome"><div class="welcome-emoji" id="welcomeIconRoot" aria-hidden="true"></div><div class="welcome-title">你好，有什么我能帮你的？</div><div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div><div class="welcome-meta" aria-label="工作台能力"><span><i class="welcome-meta-dot" aria-hidden="true"></i>技术知识库</span><span><i class="welcome-meta-dot" aria-hidden="true"></i>联网增强</span><span><i class="welcome-meta-dot" aria-hidden="true"></i>图片解析</span></div></div>';
   window.dispatchEvent(new CustomEvent('agi:welcome-reset'));
 }
 

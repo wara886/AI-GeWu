@@ -793,3 +793,151 @@ select:focus-visible {
     animation-iteration-count: 1 !important;
   }
 }
+
+/* Workbench refinement: keep internal identity values out of the visible UI. */
+.account-panel {
+  width: 320px;
+  gap: 10px;
+  padding: 14px;
+  border-color: color-mix(in srgb, var(--primary) 18%, var(--border));
+  box-shadow: 0 14px 34px var(--shadow);
+}
+
+.account-label {
+  letter-spacing: 0;
+  color: var(--text2);
+  font-size: 11px;
+}
+
+.account-identity {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 46px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--primary) 15%, var(--border));
+  border-radius: var(--ui-radius-md);
+  background: color-mix(in srgb, var(--primary-l) 38%, var(--surface));
+}
+
+.account-identity-mark {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--amber) 14%, transparent);
+}
+
+.account-identity.is-authenticated {
+  border-color: color-mix(in srgb, var(--green) 25%, var(--border));
+  background: color-mix(in srgb, var(--green-l) 42%, var(--surface));
+}
+
+.account-identity.is-authenticated .account-identity-mark {
+  background: var(--green);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 14%, transparent);
+}
+
+.account-identity-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.account-identity-copy strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-identity-copy small {
+  color: var(--text2);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.controls-bar {
+  background: color-mix(in srgb, var(--card) 92%, var(--primary-l));
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.controls-modes::before {
+  content: "模式";
+  margin-right: 2px;
+  color: var(--text3);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.controls-context {
+  padding-left: 2px;
+}
+
+.welcome {
+  position: relative;
+}
+
+.welcome::before {
+  content: "";
+  width: 42px;
+  height: 3px;
+  margin-bottom: 22px;
+  border-radius: 2px;
+  background: var(--primary);
+  opacity: .78;
+}
+
+.welcome-emoji {
+  border-color: color-mix(in srgb, var(--primary) 28%, var(--border));
+  background: color-mix(in srgb, var(--primary-l) 66%, var(--surface));
+  color: var(--primary);
+}
+
+.welcome-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 18px;
+  margin-top: 22px;
+  color: var(--text2);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.welcome-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.welcome-meta-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+.input-area {
+  box-shadow: 0 -1px 0 color-mix(in srgb, var(--primary) 9%, transparent);
+}
+
+@media (max-width: 760px) {
+  .controls-modes::before {
+    margin-right: 3px;
+  }
+
+  .welcome::before {
+    margin-bottom: 18px;
+  }
+
+  .welcome-meta {
+    gap: 8px 12px;
+    margin-top: 18px;
+  }
+}
