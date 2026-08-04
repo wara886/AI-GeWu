@@ -364,6 +364,71 @@ def _response_to_dict(resp: Response) -> Dict[str, Any]:
     return ChatService.response_to_dict(resp)
 
 
+def _capability_diagnostics(command: ChatCommand, data: Dict[str, Any]) -> Dict[str, Any]:
+    mode = str(data.get("mode") or "chat")
+    rag_diagnostics = data.get("rag_diagnostics") if isinstance(data.get("rag_diagnostics"), dict) else {}
+    tool_call = data.get("tool_call") if isinstance(data.get("tool_call"), dict) else {}
+    attachment_count = len(command.multimodal_context or [])
+
+    requested = []
+    if attachment_count:
+        requested.append("attachments")
+    if command.use_rag:
+        requested.append("knowledge_base")
+    if command.use_web:
+        requested.append("web")
+
+    rag_executed = bool(command.use_rag and (mode in {"rag", "hybrid"} or rag_diagnostics))
+    web_executed = bool(command.use_web and (
+        mode in {"web", "hybrid"} or str(tool_call.get("tool_name") or "") == "search_web"
+    ))
+    context_fusion_expected = bool(attachment_count and not command.selected_tools)
+    context_fusion_executed = bool(context_fusion_expected and mode in {
+        "chat", "rag", "web", "hybrid", "learning_plan",
+    })
+
+    executed = []
+    if context_fusion_executed:
+        executed.append("attachments")
+    if rag_executed:
+        executed.append("knowledge_base")
+    if web_executed:
+        executed.append("web")
+
+    knowledge_available = rag_diagnostics.get("knowledge_result_available")
+    if knowledge_available is None:
+        knowledge_available = bool(rag_executed and data.get("search_results"))
+    web_available = rag_diagnostics.get("web_result_available")
+    if web_available is None:
+        web_available = bool(web_executed and tool_call.get("success"))
+    evidence_available = {
+        "attachments": bool(attachment_count and context_fusion_executed),
+        "knowledge_base": bool(knowledge_available),
+        "web": bool(web_available),
+    }
+    degraded = [route for route in requested if route not in executed or not evidence_available.get(route, False)]
+    return {
+        "requested_routes": requested,
+        "executed_routes": executed,
+        "degraded_routes": degraded,
+        "attachment_context_count": attachment_count,
+        "rag_requested": bool(command.use_rag),
+        "rag_executed": rag_executed,
+        "web_requested": bool(command.use_web),
+        "web_executed": web_executed,
+        "context_fusion_expected": context_fusion_expected,
+        "context_fusion_executed": context_fusion_executed,
+        "evidence_available": evidence_available,
+    }
+
+
+def _finalize_chat_payload(data: Dict[str, Any], command: ChatCommand, trace_id: str) -> Dict[str, Any]:
+    payload = dict(data or {})
+    payload["trace_id"] = str(trace_id or "")
+    payload["capability_diagnostics"] = _capability_diagnostics(command, payload)
+    return payload
+
+
 def _sse_event(event: str, data: Dict[str, Any]) -> str:
     payload = json.dumps(data, ensure_ascii=False)
     return f"event: {event}\ndata: {payload}\n\n"
@@ -1313,12 +1378,15 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     @app.post("/api/chat")
     async def chat(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
         try:
+            trace_id = current_request_id()
             user_id = _user_id_from_auth(authorization, req.user_id)
             _check_token_quota(user_id)
+            command = _chat_command(req, user_id)
             background = await _maybe_submit_background_chat(req, user_id)
             if background is not None:
-                return background
-            return await asyncio.to_thread(chat_service.process, _chat_command(req, user_id))
+                return _finalize_chat_payload(background, command, trace_id)
+            data = await asyncio.to_thread(chat_service.process, command)
+            return _finalize_chat_payload(data, command, trace_id)
         except HTTPException:
             raise
         except Exception as e:
@@ -1350,16 +1418,23 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
 
     @app.post("/api/chat/stream")
     async def chat_stream(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
+        trace_id = current_request_id()
         user_id = _user_id_from_auth(authorization, req.user_id)
         _check_token_quota(user_id)
         stream_task_id = f"task_{uuid.uuid4().hex}"
+        command = _chat_command(req, user_id, stream_task_id)
 
         async def event_generator():
             started = time.monotonic()
-            yield _sse_event("start", {"message": req.message, "task_id": stream_task_id})
+            yield _sse_event("start", {
+                "message": req.message,
+                "task_id": stream_task_id,
+                "trace_id": trace_id,
+            })
             yield _sse_event("stage", {"stage": "received", "message": "已收到请求"})
             background = await _maybe_submit_background_chat(req, user_id)
             if background is not None:
+                background = _finalize_chat_payload(background, command, trace_id)
                 yield _sse_event("stage", {"stage": "queued", "message": background["answer"]})
                 yield _sse_event("final", background)
                 yield _sse_event("done", background)
@@ -1374,7 +1449,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             task = asyncio.create_task(
                 asyncio.to_thread(
                     chat_service.process_stream,
-                    _chat_command(req, user_id, stream_task_id),
+                    command,
                     on_token,
                 )
             )
@@ -1415,7 +1490,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             # ChatService owns response serialization and usage recording for
             # both sync and streaming routes.  Keeping one result contract here
             # avoids a transport-only flag leaking back into the application boundary.
-            data = result
+            data = _finalize_chat_payload(result, command, trace_id)
             if req.use_rag and data.get("rag_diagnostics"):
                 yield _sse_event("stage", {
                     "stage": "diagnostics",
@@ -1922,6 +1997,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def multimodal_analyze(
         file: UploadFile = File(...),
         prompt: str = Form(default=""),
+        context_prompt: str = Form(default=""),
         language: str = Form(default="auto"),
         use_web: bool = Form(default=False),
         session_id: str = Form(default="default", max_length=128),
@@ -1949,11 +2025,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             result["scope"] = normalized_scope
             normalized_session_id = agent._normalize_session_id(session_id)
             result["session_id"] = normalized_session_id
+            result["trace_id"] = current_request_id()
             _persist_attachment_contexts(
                 result,
                 user_id=user_id,
                 session_id=normalized_session_id,
-                prompt=prompt,
+                prompt=context_prompt or prompt,
                 scope=normalized_scope,
             )
             if hasattr(inf, "record_usage_event"):
@@ -1984,6 +2061,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
     async def multimodal_analyze_batch(
         files: List[UploadFile] = File(...),
         prompt: str = Form(default=""),
+        context_prompt: str = Form(default=""),
         language: str = Form(default="auto"),
         use_web: bool = Form(default=False),
         session_id: str = Form(default="default", max_length=128),
@@ -2022,11 +2100,12 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             result["scope"] = normalized_scope
             normalized_session_id = agent._normalize_session_id(session_id)
             result["session_id"] = normalized_session_id
+            result["trace_id"] = current_request_id()
             _persist_attachment_contexts(
                 result,
                 user_id=user_id,
                 session_id=normalized_session_id,
-                prompt=prompt,
+                prompt=context_prompt or prompt,
                 scope=normalized_scope,
             )
             if hasattr(inf, "record_usage_event"):

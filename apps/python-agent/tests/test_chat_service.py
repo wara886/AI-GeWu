@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 
 from internal.agent.agent import ReActStep, Response
-from internal.handler.handler import _response_to_dict
+from internal.handler.handler import _capability_diagnostics, _response_to_dict
 from internal.services import ChatCommand, ChatService
 
 
@@ -119,3 +119,26 @@ def test_chat_command_repairs_legacy_document_kind_and_deduplicates_context():
     assert [item["artifact_id"] for item in options.multimodal_context] == ["a-1", "a-2"]
     assert options.multimodal_context[0]["kind"] == "document"
     assert options.multimodal_context[0]["answer"] == "新解析"
+
+
+def test_capability_diagnostics_compare_requested_and_executed_routes():
+    command = ChatCommand(
+        message="比较两份简历",
+        use_rag=True,
+        use_web=True,
+        multimodal_context=[{"kind": "image", "filename": "candidate.png", "answer": "候选人经历"}],
+    )
+    diagnostics = _capability_diagnostics(command, {
+        "mode": "hybrid",
+        "rag_diagnostics": {
+            "knowledge_result_available": True,
+            "web_result_available": False,
+        },
+        "tool_call": {"tool_name": "search_web", "success": False},
+    })
+
+    assert diagnostics["requested_routes"] == ["attachments", "knowledge_base", "web"]
+    assert diagnostics["executed_routes"] == ["attachments", "knowledge_base", "web"]
+    assert diagnostics["degraded_routes"] == ["web"]
+    assert diagnostics["context_fusion_expected"] is True
+    assert diagnostics["context_fusion_executed"] is True
