@@ -4,6 +4,7 @@ import { ArrowUp, Paperclip, Square, X } from '@lucide/vue'
 import { attachmentError as validateAttachment, DOCUMENT_ACCEPT, imageFromClipboard } from '../attachments'
 import { bridge } from '../api'
 import { useChatStore } from '../stores/chat'
+import { QUICK_PROMPTS } from '../shortcutActions'
 
 const DRAFT_KEY = 'agi_chat_draft'
 const store = useChatStore()
@@ -16,6 +17,7 @@ const attachmentError = ref('')
 const attachmentScope = ref('session')
 const previewAttachment = ref(null)
 const previewOpen = ref(false)
+const activeShortcutLabel = ref('')
 
 const hasAttachments = computed(() => attachments.value.length > 0)
 function attachmentKind(item) {
@@ -26,15 +28,10 @@ function attachmentKind(item) {
 }
 const attachmentAccept = `image/jpeg,image/png,image/gif,image/webp,image/bmp,audio/mpeg,audio/wav,video/mp4,video/quicktime,video/webm,video/x-m4v,${DOCUMENT_ACCEPT}`
 
-const prompts = [
-  ['你是谁', '你是谁？'],
-  ['现在几点', '现在几点？'],
-  ['杭州天气', '杭州天气怎么样？'],
-  ['记住偏好', '我喜欢周杰伦的音乐'],
-  ['音乐推荐', '给我推荐一首歌'],
-]
+const prompts = QUICK_PROMPTS
 
 const modeLabel = computed(() => {
+  if (activeShortcutLabel.value) return `快捷 · ${activeShortcutLabel.value}`
   if (store.selectedTools.length) return `工具 · ${store.selectedTools.length}`
   if (store.useRag && store.useWeb) return '知识库 + 联网'
   if (store.useRag) return '知识库'
@@ -45,6 +42,7 @@ const modeLabel = computed(() => {
 watch(draft, value => {
   if (value) localStorage.setItem(DRAFT_KEY, value)
   else localStorage.removeItem(DRAFT_KEY)
+  window.AGIChatDraft = value
   nextTick(resize)
 })
 
@@ -56,23 +54,45 @@ function resize() {
   input.value.style.height = `${Math.min(input.value.scrollHeight, 140)}px`
 }
 
-async function submit(value = draft.value) {
+async function submit(value = draft.value, options = {}) {
   const message = String(value || '').trim()
   if ((!message && !hasAttachments.value) || store.running) return
   const selected = attachments.value.map(item => item.file)
   attachmentError.value = ''
+  draft.value = ''
+  if (input.value) {
+    input.value.value = ''
+    input.value.style.height = 'auto'
+  }
   if (selected.length) {
     const completed = bridge().submitAttachments
       ? await bridge().submitAttachments(selected, message, attachmentScope.value)
       : await bridge().submitAttachment?.(selected[0], message, attachmentScope.value)
     if (completed !== false) {
-      draft.value = ''
       clearAttachments()
+    } else {
+      draft.value = message
     }
     return
   }
+  await bridge().submitMessage?.(message, options)
+}
+
+async function submitQuickPrompt(prompt) {
+  activeShortcutLabel.value = prompt.routeLabel || prompt.label
+  try {
+    await submit(prompt.message, prompt.options)
+  } finally {
+    activeShortcutLabel.value = ''
+  }
+}
+
+function clearDraft() {
   draft.value = ''
-  await bridge().submitMessage?.(message)
+  if (input.value) {
+    input.value.value = ''
+    input.value.style.height = 'auto'
+  }
 }
 
 function selectAttachment(event) {
@@ -171,12 +191,15 @@ onMounted(() => {
   store.setMode(bridge().getChatMode?.())
   store.setRunning(Boolean(bridge().getLoading?.()))
   window.addEventListener('agi:loading-changed', syncLoading)
+  window.addEventListener('agi:clear-draft', clearDraft)
   window.addEventListener('keydown', handleGlobalKey)
+  window.AGIChatDraft = draft.value
   nextTick(resize)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('agi:loading-changed', syncLoading)
+  window.removeEventListener('agi:clear-draft', clearDraft)
   window.removeEventListener('keydown', handleGlobalKey)
   document.body.classList.remove('attachment-preview-open')
   clearAttachments()
@@ -246,9 +269,9 @@ onBeforeUnmount(() => {
     </div>
     <div class="vue-input-footer">
       <div class="input-hint">
-        <button v-for="prompt in prompts" :key="prompt[0]" class="hint-chip" type="button" :disabled="store.running" @click="submit(prompt[1])">{{ prompt[0] }}</button>
+        <button v-for="prompt in prompts" :key="prompt.label" class="hint-chip" type="button" :disabled="store.running" @click="submitQuickPrompt(prompt)">{{ prompt.label }}</button>
       </div>
-      <span class="vue-input-mode" :class="{ active: store.useRag || store.useWeb || store.selectedTools.length }">{{ modeLabel }}</span>
+      <span class="vue-input-mode" :class="{ active: activeShortcutLabel || store.useRag || store.useWeb || store.selectedTools.length }">{{ modeLabel }}</span>
     </div>
   </div>
 

@@ -2438,6 +2438,17 @@ function normalizeUserId(value) {
   return String(value || ANONYMOUS_USER_ID).trim().replace(/[^A-Za-z0-9_.@-]/g, '_').slice(0, 64) || ANONYMOUS_USER_ID;
 }
 
+function clearChatDraft() {
+  const input = document.getElementById('input');
+  if (input) {
+    input.value = '';
+    autoResize(input);
+  }
+  window.AGIChatDraft = '';
+  localStorage.removeItem('agi_chat_draft');
+  window.dispatchEvent(new CustomEvent('agi:clear-draft'));
+}
+
 function setUserId(value) {
   const nextUserId = authToken ? normalizeUserId(value) : ANONYMOUS_USER_ID;
   if (nextUserId !== currentUserId) {
@@ -2446,6 +2457,7 @@ function setUserId(value) {
     sessions = readSessionsForUser(currentUserId);
     currentId = null;
     clearMessages();
+    clearChatDraft();
     renderSessions();
   } else {
     currentUserId = nextUserId;
@@ -2626,6 +2638,7 @@ function newSession() {
   saveSessions();
   renderSessions();
   clearMessages();
+  clearChatDraft();
 }
 
 function switchSession(id) {
@@ -2634,6 +2647,7 @@ function switchSession(id) {
   const sess = sessions.find(s => s.id === id);
   if (!sess) return;
   clearMessages();
+  clearChatDraft();
   sess.messages.forEach(m => appendBubble(m.role, m.html, true));
   syncServerAttachmentContexts(id);
   restoreActivePaperDigestTasks();
@@ -3233,7 +3247,8 @@ async function replaySnapshot(taskId) {
 async function resumeSnapshot(taskId) {
   if (!taskId || isLoading || isFileMode) return;
   const input = document.getElementById('input');
-  const instruction = input.value.trim() || '从中断处继续，并给出当前可完成的结果。';
+  const instruction = String(window.AGIChatDraft || input?.value || '').trim() || '从中断处继续，并给出当前可完成的结果。';
+  clearChatDraft();
   setLoadingState(true);
   try {
     const body = {
@@ -5436,16 +5451,18 @@ function stopChat() {
   setLoadingState(false);
 }
 
-async function send() {
+async function send(overrides = {}) {
   const input = document.getElementById('input');
   const msg = input.value.trim();
   if (!msg || isLoading) return;
   input.value = ''; autoResize(input);
   await sendChatMessage(msg, {
-    use_rag: ragOn,
-    use_web: webOn,
-    selected_tools: selectedTools,
-    explicit: ragOn || webOn || selectedTools.length > 0
+    use_rag: typeof overrides.use_rag === 'boolean' ? overrides.use_rag : ragOn,
+    use_web: typeof overrides.use_web === 'boolean' ? overrides.use_web : webOn,
+    selected_tools: Array.isArray(overrides.selected_tools) ? overrides.selected_tools : selectedTools,
+    explicit: typeof overrides.explicit === 'boolean'
+      ? overrides.explicit
+      : ragOn || webOn || selectedTools.length > 0
   }, true);
 }
 
@@ -5669,9 +5686,20 @@ async function downloadMultimodalArtifact(artifactId) {
   }
 }
 
-function qs(msg) {
-  document.getElementById('input').value = msg;
-  send();
+function shortcutOverrides(msg) {
+  const text = String(msg || '');
+  if (text.includes('现在几点')) return { use_rag: false, use_web: false, selected_tools: ['get_time'], explicit: true };
+  if (text.includes('天气')) return { use_rag: false, use_web: false, selected_tools: ['get_weather'], explicit: true };
+  return { use_rag: false, use_web: false, selected_tools: [], explicit: false };
+}
+
+function qs(msg, overrides = shortcutOverrides(msg)) {
+  if (document.body.classList.contains('vue-chat-input-ready') && window.AGISaberBridge?.submitMessage) {
+    return window.AGISaberBridge.submitMessage(msg, overrides);
+  }
+  const input = document.getElementById('input');
+  input.value = msg;
+  send(overrides);
 }
 
 function handleKey(e) {
@@ -5718,12 +5746,18 @@ window.AGISaberBridge = {
     updateModeHint();
     return [...selectedRagDocumentIds];
   },
-  submitMessage: message => sendChatMessage(String(message || '').trim(), {
-    use_rag: ragOn,
-    use_web: webOn,
-    selected_tools: [...selectedTools],
-    explicit: ragOn || webOn || selectedTools.length > 0
-  }, true),
+  submitMessage: (message, overrides = {}) => {
+    const text = String(message || '').trim();
+    const activeRag = typeof overrides.use_rag === 'boolean' ? overrides.use_rag : ragOn;
+    const activeWeb = typeof overrides.use_web === 'boolean' ? overrides.use_web : webOn;
+    const activeTools = Array.isArray(overrides.selected_tools) ? [...overrides.selected_tools] : [...selectedTools];
+    return sendChatMessage(text, {
+      use_rag: activeRag,
+      use_web: activeWeb,
+      selected_tools: activeTools,
+      explicit: typeof overrides.explicit === 'boolean' ? overrides.explicit : activeRag || activeWeb || activeTools.length > 0
+    }, true);
+  },
   submitAttachment: (file, prompt, scope) => sendMultimodalAttachment(file, prompt, scope),
   submitAttachments: (files, prompt, scope) => sendMultimodalAttachments(files, prompt, scope),
   stopMessage: () => stopChat(),
