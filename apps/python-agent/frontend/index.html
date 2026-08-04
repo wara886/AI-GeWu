@@ -2188,8 +2188,15 @@ body {
             <button class="auth-btn" type="button" onclick="logoutUser()">退出</button>
           </div>
           <div class="auth-status" id="authStatus">免登录：独立临时会话</div>
-          <div class="account-label">当前身份</div>
-          <input class="user-input" id="userIdInput" value="anonymous" maxlength="64" readonly aria-readonly="true">
+          <div class="account-label">会话范围</div>
+          <div class="account-identity" id="accountIdentity">
+            <span class="account-identity-mark" aria-hidden="true"></span>
+            <span class="account-identity-copy">
+              <strong id="accountIdentityLabel">匿名会话</strong>
+              <small id="accountIdentityNote">仅保留在当前浏览器</small>
+            </span>
+          </div>
+          <input id="userIdInput" value="anonymous" maxlength="64" readonly type="hidden" aria-hidden="true">
         </form>
       </div>
     </div>
@@ -2201,6 +2208,11 @@ body {
       <div class="welcome-emoji" id="welcomeIconRoot" aria-hidden="true"></div>
       <div class="welcome-title">你好，有什么我能帮你的？</div>
       <div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div>
+      <div class="welcome-meta" aria-label="工作台能力">
+        <span><i class="welcome-meta-dot" aria-hidden="true"></i>技术知识库</span>
+        <span><i class="welcome-meta-dot" aria-hidden="true"></i>联网增强</span>
+        <span><i class="welcome-meta-dot" aria-hidden="true"></i>图片解析</span>
+      </div>
     </div>
   </div>
 
@@ -2426,6 +2438,17 @@ function normalizeUserId(value) {
   return String(value || ANONYMOUS_USER_ID).trim().replace(/[^A-Za-z0-9_.@-]/g, '_').slice(0, 64) || ANONYMOUS_USER_ID;
 }
 
+function clearChatDraft() {
+  const input = document.getElementById('input');
+  if (input) {
+    input.value = '';
+    autoResize(input);
+  }
+  window.AGIChatDraft = '';
+  localStorage.removeItem('agi_chat_draft');
+  window.dispatchEvent(new CustomEvent('agi:clear-draft'));
+}
+
 function setUserId(value) {
   const nextUserId = authToken ? normalizeUserId(value) : ANONYMOUS_USER_ID;
   if (nextUserId !== currentUserId) {
@@ -2434,6 +2457,7 @@ function setUserId(value) {
     sessions = readSessionsForUser(currentUserId);
     currentId = null;
     clearMessages();
+    clearChatDraft();
     renderSessions();
   } else {
     currentUserId = nextUserId;
@@ -2463,7 +2487,14 @@ function ensureAuthenticated(action = '执行该操作') {
 function renderAuthStatus(message = '') {
   const el = document.getElementById('authStatus');
   if (!el) return;
-  el.textContent = message || (authToken ? `已登录：${authUsername || currentUserId}` : `免登录：${currentUserId}`);
+  const loggedIn = Boolean(authToken);
+  el.textContent = message || (loggedIn ? `已登录：${authUsername || '当前账号'}` : '免登录：独立临时会话');
+  const identityLabel = document.getElementById('accountIdentityLabel');
+  const identityNote = document.getElementById('accountIdentityNote');
+  const identity = document.getElementById('accountIdentity');
+  if (identityLabel) identityLabel.textContent = loggedIn ? (authUsername || '当前账号') : '匿名会话';
+  if (identityNote) identityNote.textContent = loggedIn ? '账号数据可跨会话访问' : '仅保留在当前浏览器';
+  if (identity) identity.classList.toggle('is-authenticated', loggedIn);
   const btn = document.getElementById('accountBtn');
   if (btn) btn.textContent = authToken ? (authUsername || '已登录') : '免登录';
 }
@@ -2607,6 +2638,7 @@ function newSession() {
   saveSessions();
   renderSessions();
   clearMessages();
+  clearChatDraft();
 }
 
 function switchSession(id) {
@@ -2615,6 +2647,7 @@ function switchSession(id) {
   const sess = sessions.find(s => s.id === id);
   if (!sess) return;
   clearMessages();
+  clearChatDraft();
   sess.messages.forEach(m => appendBubble(m.role, m.html, true));
   syncServerAttachmentContexts(id);
   restoreActivePaperDigestTasks();
@@ -3214,7 +3247,8 @@ async function replaySnapshot(taskId) {
 async function resumeSnapshot(taskId) {
   if (!taskId || isLoading || isFileMode) return;
   const input = document.getElementById('input');
-  const instruction = input.value.trim() || '从中断处继续，并给出当前可完成的结果。';
+  const instruction = String(window.AGIChatDraft || input?.value || '').trim() || '从中断处继续，并给出当前可完成的结果。';
+  clearChatDraft();
   setLoadingState(true);
   try {
     const body = {
@@ -4081,7 +4115,7 @@ function updateModeHint() {
 // ══════════════════════════════════════════
 function clearMessages() {
   const el = document.getElementById('messages');
-  el.innerHTML = '<div class="welcome" id="welcome"><div class="welcome-emoji" id="welcomeIconRoot" aria-hidden="true"></div><div class="welcome-title">你好，有什么我能帮你的？</div><div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div></div>';
+  el.innerHTML = '<div class="welcome" id="welcome"><div class="welcome-emoji" id="welcomeIconRoot" aria-hidden="true"></div><div class="welcome-title">你好，有什么我能帮你的？</div><div class="welcome-desc">开启知识库会优先检索内置技术文档和你的上传文件；选择工具后，我会调用工具完成明确任务。</div><div class="welcome-meta" aria-label="工作台能力"><span><i class="welcome-meta-dot" aria-hidden="true"></i>技术知识库</span><span><i class="welcome-meta-dot" aria-hidden="true"></i>联网增强</span><span><i class="welcome-meta-dot" aria-hidden="true"></i>图片解析</span></div></div>';
   window.dispatchEvent(new CustomEvent('agi:welcome-reset'));
 }
 
@@ -5417,16 +5451,18 @@ function stopChat() {
   setLoadingState(false);
 }
 
-async function send() {
+async function send(overrides = {}) {
   const input = document.getElementById('input');
   const msg = input.value.trim();
   if (!msg || isLoading) return;
   input.value = ''; autoResize(input);
   await sendChatMessage(msg, {
-    use_rag: ragOn,
-    use_web: webOn,
-    selected_tools: selectedTools,
-    explicit: ragOn || webOn || selectedTools.length > 0
+    use_rag: typeof overrides.use_rag === 'boolean' ? overrides.use_rag : ragOn,
+    use_web: typeof overrides.use_web === 'boolean' ? overrides.use_web : webOn,
+    selected_tools: Array.isArray(overrides.selected_tools) ? overrides.selected_tools : selectedTools,
+    explicit: typeof overrides.explicit === 'boolean'
+      ? overrides.explicit
+      : ragOn || webOn || selectedTools.length > 0
   }, true);
 }
 
@@ -5650,9 +5686,20 @@ async function downloadMultimodalArtifact(artifactId) {
   }
 }
 
-function qs(msg) {
-  document.getElementById('input').value = msg;
-  send();
+function shortcutOverrides(msg) {
+  const text = String(msg || '');
+  if (text.includes('现在几点')) return { use_rag: false, use_web: false, selected_tools: ['get_time'], explicit: true };
+  if (text.includes('天气')) return { use_rag: false, use_web: false, selected_tools: ['get_weather'], explicit: true };
+  return { use_rag: false, use_web: false, selected_tools: [], explicit: false };
+}
+
+function qs(msg, overrides = shortcutOverrides(msg)) {
+  if (document.body.classList.contains('vue-chat-input-ready') && window.AGISaberBridge?.submitMessage) {
+    return window.AGISaberBridge.submitMessage(msg, overrides);
+  }
+  const input = document.getElementById('input');
+  input.value = msg;
+  send(overrides);
 }
 
 function handleKey(e) {
@@ -5699,12 +5746,18 @@ window.AGISaberBridge = {
     updateModeHint();
     return [...selectedRagDocumentIds];
   },
-  submitMessage: message => sendChatMessage(String(message || '').trim(), {
-    use_rag: ragOn,
-    use_web: webOn,
-    selected_tools: [...selectedTools],
-    explicit: ragOn || webOn || selectedTools.length > 0
-  }, true),
+  submitMessage: (message, overrides = {}) => {
+    const text = String(message || '').trim();
+    const activeRag = typeof overrides.use_rag === 'boolean' ? overrides.use_rag : ragOn;
+    const activeWeb = typeof overrides.use_web === 'boolean' ? overrides.use_web : webOn;
+    const activeTools = Array.isArray(overrides.selected_tools) ? [...overrides.selected_tools] : [...selectedTools];
+    return sendChatMessage(text, {
+      use_rag: activeRag,
+      use_web: activeWeb,
+      selected_tools: activeTools,
+      explicit: typeof overrides.explicit === 'boolean' ? overrides.explicit : activeRag || activeWeb || activeTools.length > 0
+    }, true);
+  },
   submitAttachment: (file, prompt, scope) => sendMultimodalAttachment(file, prompt, scope),
   submitAttachments: (files, prompt, scope) => sendMultimodalAttachments(files, prompt, scope),
   stopMessage: () => stopChat(),
