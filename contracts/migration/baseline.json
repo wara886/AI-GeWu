@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "baseline": {
+    "commit": "7fc8d3556d0371b9b382d2d1f578e41afabd9e66",
+    "tag": "gewu-python-baseline-20260810",
+    "tag_type": "annotated",
+    "tree": "502ccce7da4fc028b120d1f05525ac3a5b60d76a"
+  },
+  "contract_commits": {
+    "m0_contract_freeze": "ed50804",
+    "checkpoint_default_normalization": "2fb931d",
+    "m1_java_proxy": "f426a01"
+  },
+  "baseline_release_gate": {
+    "status": "passed",
+    "verified_on": "2026-08-10"
+  },
+  "current_release_gate": {
+    "status": "passed",
+    "python_tests": 971,
+    "agent_eval_tests": 246,
+    "java_tests": 17,
+    "vue_tests": 15,
+    "verified_on": "2026-08-10"
+  },
+  "single_writer_through_m1": "python-runtime"
+}

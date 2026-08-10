@@ -1,0 +1,6 @@
+failure_scope,detection,action,existing_run_owner,data_action,verification
+java_entry,java health or proxy parity failure,GEWU_ENTRY_MODE=python_direct,python,none,new requests reach python
+java_runtime,java-owned task failure,GEWU_SIMPLE_TASK_MODE=disabled,java,no owner rewrite,no new simple_analysis accepted
+python_ai,internal AI unavailable,pause AI scheduling,java,checkpoint interrupted,only safe-to-retry is replayed
+schema_migration,schema validation failure,stop startup and forward-fix,unchanged,restore verified backup only when required,checksum and schema validation pass
+shadow,any side effect or comparator mismatch,disable shadow,python,discard shadow output,production state unchanged

@@ -17,7 +17,11 @@ class HealthControllerTests {
     @Test
     void reportsUnavailablePythonRuntimeWithoutClaimingJavaIsDead() {
         HealthController controller = new HealthController(
-                WebClient.builder(), new PythonRuntimeProperties(URI.create("http://127.0.0.1:0")));
+                WebClient.builder().build(),
+                new PythonRuntimeProperties(
+                        URI.create("http://127.0.0.1:0"),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1)));
 
         ResponseEntity<String> readiness = controller.readyz().block(Duration.ofSeconds(2));
         ResponseEntity<Object> health = controller.health().block(Duration.ofSeconds(2));

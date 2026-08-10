@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -81,6 +83,8 @@ class ProxyContractTests {
         assertThat(result.status().value()).isEqualTo(207);
         assertThat(result.headers().getFirst("X-Upstream-Header")).isEqualTo("preserved");
         assertThat(result.headers().get(HttpHeaders.SET_COOKIE)).containsExactly("runtime=python; Path=/");
+        assertThat(result.headers().getFirst("X-Request-ID")).isEqualTo("request-fixture");
+        assertThat(result.headers().getFirst("X-Trace-ID")).isNotBlank();
         assertThat(result.body()).isEqualTo("{\"proxied\":true}");
 
         RequestSnapshot received = UPSTREAM.lastRequest();
@@ -92,6 +96,7 @@ class ProxyContractTests {
         assertThat(received.header("X-Anonymous-Session")).isEqualTo("anonymous-session-fixture");
         assertThat(received.header(HttpHeaders.COOKIE)).isEqualTo("session=fixture");
         assertThat(received.header("X-Request-ID")).isEqualTo("request-fixture");
+        assertThat(received.header("X-Trace-ID")).isNotBlank();
     }
 
     @Test
@@ -128,6 +133,35 @@ class ProxyContractTests {
         assertThat(headers.get().getFirst("X-Accel-Buffering")).isEqualTo("no");
         assertThat(UPSTREAM.lastRequest().header("X-Anonymous-Session"))
                 .isEqualTo("anonymous-stream-fixture");
+    }
+
+    @Test
+    void preservesAllFourFrozenSseV1FixturesByteForByte() throws Exception {
+        Path fixtureRoot = Path.of("..", "..", "contracts", "sse", "v1");
+        for (String name : List.of(
+                "chat-success.sse",
+                "chat-error.sse",
+                "chat-cancel.sse",
+                "chat-background.sse")) {
+            byte[] expected = Files.readAllBytes(fixtureRoot.resolve(name));
+            UPSTREAM.prepareSseFixture(expected);
+
+            byte[] actual = client.post()
+                    .uri("/api/chat/stream")
+                    .header("X-Anonymous-Session", "anonymous-sse-parity")
+                    .bodyValue("{}")
+                    .exchangeToMono(response -> {
+                        assertThat(response.statusCode().value()).isEqualTo(200);
+                        assertThat(response.headers().contentType().orElseThrow().toString())
+                                .startsWith("text/event-stream");
+                        assertThat(response.headers().header("X-Task-ID"))
+                                .containsExactly("fixture-task");
+                        return response.bodyToMono(byte[].class);
+                    })
+                    .block(Duration.ofSeconds(5));
+
+            assertThat(actual).isEqualTo(expected);
+        }
     }
 
     @Test
@@ -191,6 +225,7 @@ class ProxyContractTests {
         private final ExecutorService executor;
         private final AtomicReference<RequestSnapshot> lastRequest = new AtomicReference<>();
         private final AtomicReference<StreamControl> streamControl = new AtomicReference<>();
+        private final AtomicReference<byte[]> sseFixture = new AtomicReference<>();
         private final AtomicInteger requestCount = new AtomicInteger();
         private final AtomicInteger readinessStatus = new AtomicInteger(200);
         private final AtomicReference<String> readinessBody = new AtomicReference<>("ready");
@@ -221,6 +256,7 @@ class ProxyContractTests {
         void reset() {
             lastRequest.set(null);
             streamControl.set(null);
+            sseFixture.set(null);
             requestCount.set(0);
             readiness(200, "ready");
         }
@@ -234,6 +270,11 @@ class ProxyContractTests {
             StreamControl control = new StreamControl(new CountDownLatch(1), new CountDownLatch(1));
             streamControl.set(control);
             return control;
+        }
+
+        void prepareSseFixture(byte[] fixture) {
+            streamControl.set(null);
+            sseFixture.set(fixture.clone());
         }
 
         RequestSnapshot lastRequest() {
@@ -277,6 +318,16 @@ class ProxyContractTests {
         }
 
         private void stream(HttpExchange exchange) throws IOException {
+            byte[] fixture = sseFixture.getAndSet(null);
+            if (fixture != null) {
+                exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+                exchange.getResponseHeaders().add("Cache-Control", "no-cache");
+                exchange.getResponseHeaders().add("X-Accel-Buffering", "no");
+                exchange.getResponseHeaders().add("X-Task-ID", "fixture-task");
+                exchange.sendResponseHeaders(200, fixture.length);
+                exchange.getResponseBody().write(fixture);
+                return;
+            }
             StreamControl control = streamControl.get();
             if (control == null) {
                 throw new IllegalStateException("stream control was not prepared");

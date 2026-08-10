@@ -1,0 +1,8 @@
+resource,m0_writer,m1_writer,m2_java_owned_writer,m2_python_owned_writer,guard
+agent_runs,python,python,java,python,owner_id+runtime_owner+lease+row_version
+agent_run_events,python,python,java,python,run owner guard+ordered sequence
+agent_checkpoints,python,python,java-v2,python-v1,run owner guard+checkpoint_version
+canonical_memory,python,python,python,python,owner_id
+rag_indexes,python,python,python,python,owner_id
+ai_inference,python,python,python,python,internal signed identity
+sse_transport,python,java-relay,java-native,java-relay,no runtime write in relay

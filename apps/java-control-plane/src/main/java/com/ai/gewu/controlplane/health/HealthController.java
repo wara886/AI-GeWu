@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.ai.gewu.controlplane.config.PythonRuntimeProperties;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,8 +20,10 @@ public class HealthController {
     private final WebClient webClient;
     private final PythonRuntimeProperties properties;
 
-    public HealthController(WebClient.Builder builder, PythonRuntimeProperties properties) {
-        this.webClient = builder.build();
+    public HealthController(
+            @Qualifier("pythonRuntimeWebClient") WebClient webClient,
+            PythonRuntimeProperties properties) {
+        this.webClient = webClient;
         this.properties = properties;
     }
 

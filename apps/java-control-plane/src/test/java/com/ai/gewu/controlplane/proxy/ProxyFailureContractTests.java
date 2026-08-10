@@ -22,7 +22,11 @@ class ProxyFailureContractTests {
     @Test
     void mapsConnectionFailureToUnknownOutcomeGatewayError() {
         PythonRuntimeProxy proxy = new PythonRuntimeProxy(
-                WebClient.builder(), new PythonRuntimeProperties(URI.create("http://127.0.0.1:0")));
+                WebClient.builder().build(),
+                new PythonRuntimeProperties(
+                        URI.create("http://127.0.0.1:0"),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(1)));
         AtomicReference<WebClientRequestException> failure = new AtomicReference<>();
 
         proxy.forward(

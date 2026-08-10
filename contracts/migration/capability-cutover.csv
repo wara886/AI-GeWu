@@ -1,0 +1,6 @@
+capability,current_owner,m1_strategy,m2_strategy,cutover_gate,rollback
+health,python,JAVA_NATIVE,JAVA_NATIVE,native liveness and delegated readiness,route health to python
+existing_api,python,JAVA_PROXY_PYTHON,JAVA_PROXY_PYTHON,http and sse parity,GEWU_ENTRY_MODE=python_direct
+existing_agent_runs,python,JAVA_PROXY_PYTHON,JAVA_PROXY_PYTHON,single writer verified,continue with python
+simple_analysis,none,disabled,deterministic_shadow,shadow gate passed,GEWU_SIMPLE_TASK_MODE=disabled
+rag_memory_multimodal,python,JAVA_PROXY_PYTHON,JAVA_PROXY_PYTHON,out of first-month scope,continue with python
