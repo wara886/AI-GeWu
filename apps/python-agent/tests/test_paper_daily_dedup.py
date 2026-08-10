@@ -87,11 +87,17 @@ class PaperDailyDedupTests(unittest.TestCase):
                 output_root=str(Path(tmp) / "papers"),
                 enable_scheduler=False,
             )
-            runner._heartbeat = MagicMock()
+            second_heartbeat = threading.Event()
+
+            def record_heartbeat(_task_id):
+                if runner._heartbeat.call_count >= 2:
+                    second_heartbeat.set()
+
+            runner._heartbeat = MagicMock(side_effect=record_heartbeat)
 
             result = runner._call_with_heartbeat(
                 "analysis-task",
-                lambda: (time.sleep(0.35), "analyzed")[1],
+                lambda: (self.assertTrue(second_heartbeat.wait(1.0)), "analyzed")[1],
                 heartbeat_interval=0.1,
             )
 
