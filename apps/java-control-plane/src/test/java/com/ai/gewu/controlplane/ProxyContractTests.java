@@ -99,6 +99,35 @@ class ProxyContractTests {
         assertThat(received.header("X-Trace-ID")).isNotBlank();
     }
 
+	@Test
+	void hardRollbackDisablesJavaRunsWithoutBreakingThePythonProxy() {
+		ClientResult disabled = client.post()
+				.uri("/api/v2/agent-runs/simple-analysis/stream")
+				.header("Idempotency-Key", "rollback-check-key")
+				.header("X-Anonymous-Session", "rollback-anonymous-session")
+				.header(HttpHeaders.CONTENT_TYPE, "application/json")
+				.bodyValue("{\"input\":\"rollback\"}")
+				.exchangeToMono(response -> response.bodyToMono(String.class)
+						.map(body -> new ClientResult(
+								response.statusCode(), response.headers().asHttpHeaders(), body)))
+				.block(Duration.ofSeconds(5));
+
+		assertThat(disabled).isNotNull();
+		assertThat(disabled.status().value()).isEqualTo(503);
+		assertThat(UPSTREAM.requestCount()).isZero();
+
+		ClientResult proxied = client.patch()
+				.uri("/api/proxy-contract")
+				.bodyValue("{}")
+				.exchangeToMono(response -> response.bodyToMono(String.class)
+						.map(body -> new ClientResult(
+								response.statusCode(), response.headers().asHttpHeaders(), body)))
+				.block(Duration.ofSeconds(5));
+		assertThat(proxied).isNotNull();
+		assertThat(proxied.status().value()).isEqualTo(207);
+		assertThat(proxied.body()).isEqualTo("{\"proxied\":true}");
+	}
+
     @Test
     void streamsFirstSseBlockBeforeUpstreamCompletes() {
         StreamControl stream = UPSTREAM.prepareStream();

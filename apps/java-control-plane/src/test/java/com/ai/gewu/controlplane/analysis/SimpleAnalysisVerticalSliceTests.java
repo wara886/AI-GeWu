@@ -3,6 +3,7 @@ package com.ai.gewu.controlplane.analysis;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -20,10 +21,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.ai.gewu.controlplane.database.JavaRuntimeRepository;
+import com.ai.gewu.controlplane.runtime.RuntimeStatus;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -50,11 +54,14 @@ class SimpleAnalysisVerticalSliceTests {
 		registry.add("gewu.runtime.simple-analysis.enabled", () -> "true");
 		registry.add("gewu.runtime.simple-analysis.internal-token", () -> INTERNAL_TOKEN);
 		registry.add("gewu.runtime.simple-analysis.max-attempts", () -> "2");
+		registry.add("gewu.runtime.simple-analysis.canary-percent", () -> "100");
 		registry.add("gewu.python.base-url", PYTHON_AI::baseUrl);
 	}
 
 	@LocalServerPort
 	private int port;
+	@Autowired
+	private JavaRuntimeRepository repository;
 	private final HttpClient client = HttpClient.newBuilder()
 			.connectTimeout(Duration.ofSeconds(3))
 			.build();
@@ -127,6 +134,87 @@ class SimpleAnalysisVerticalSliceTests {
 		assertThat(get("/readyz", SESSION).statusCode()).isEqualTo(200);
 	}
 
+	@Test
+	void cancellationIsOwnerScopedIdempotentAndFencesTheRunningWorker() throws Exception {
+		HttpResponse<InputStream> stream = postStreaming("slice-key-cancel", "slow cancellation");
+		String runId = stream.headers().firstValue("X-Task-ID").orElseThrow();
+
+		assertThat(postAction(runId, "cancel", "different-anonymous-session").statusCode())
+				.isEqualTo(404);
+		HttpResponse<String> cancelled = postAction(runId, "cancel", SESSION);
+		assertThat(cancelled.statusCode()).isEqualTo(200);
+		assertThat(cancelled.body()).contains("\"status\":\"cancelled\"");
+		assertThat(postAction(runId, "cancel", SESSION).body())
+				.contains("\"already_cancelled\":true");
+		stream.body().close();
+
+		Thread.sleep(700);
+		assertThat(queryString("SELECT status FROM agent_runs WHERE run_id = '" + runId + "'"))
+				.isEqualTo("cancelled");
+		assertThat(queryLong("SELECT COUNT(*) FROM agent_run_events WHERE run_id = '" + runId
+				+ "' AND event = 'run_cancelled'"))
+				.isEqualTo(1);
+		assertThat(queryLong("SELECT COUNT(*) FROM agent_run_events WHERE run_id = '" + runId
+				+ "' AND event = 'done'"))
+				.isZero();
+		assertThat(queryString("SELECT status FROM idempotency_records WHERE run_id = '" + runId + "'"))
+				.isEqualTo("cancelled");
+	}
+
+	@Test
+	void recoveryReclaimsOnlyCreatedRunsAndNeverReplaysExpiredRunningAi() throws Exception {
+		String owner = expectedAnonymousOwner();
+		int callsBefore = PYTHON_AI.calls();
+		repository.createIdempotentRun(
+				owner,
+				SimpleAnalysisRunService.SCOPE,
+				"recovery-created-key",
+				"created-hash",
+				"recovery-created-run",
+				"{\"input\":\"recover safely\"}",
+				"crashed-worker",
+				Duration.ofMillis(1));
+		Thread.sleep(10);
+
+		HttpResponse<String> reclaimed = postAction("recovery-created-run", "recover", SESSION);
+		assertThat(reclaimed.statusCode()).isEqualTo(202);
+		awaitStatus("recovery-created-run", "completed");
+		assertThat(PYTHON_AI.calls() - callsBefore).isEqualTo(1);
+
+		repository.createIdempotentRun(
+				owner,
+				SimpleAnalysisRunService.SCOPE,
+				"recovery-running-key",
+				"running-hash",
+				"recovery-running-run",
+				"{\"input\":\"must not replay\"}",
+				"unknown-worker",
+				Duration.ofMinutes(1));
+		repository.transitionStatus(
+				"recovery-running-run",
+				owner,
+				"unknown-worker",
+				0,
+				RuntimeStatus.CREATED,
+				RuntimeStatus.RUNNING);
+		assertThat(postAction("recovery-running-run", "recover", SESSION).statusCode())
+				.isEqualTo(409);
+		assertThat(PYTHON_AI.calls() - callsBefore).isEqualTo(1);
+		execute("UPDATE agent_runs SET lease_expires_at = NOW() - INTERVAL '1 second' "
+				+ "WHERE run_id = 'recovery-running-run'");
+
+		HttpResponse<String> interrupted = postAction("recovery-running-run", "recover", SESSION);
+		assertThat(interrupted.statusCode()).isEqualTo(200);
+		assertThat(interrupted.body()).contains("reconciliation_required");
+		assertThat(queryString(
+				"SELECT status FROM agent_runs WHERE run_id = 'recovery-running-run'"))
+				.isEqualTo("interrupted");
+		assertThat(queryLong("SELECT COUNT(*) FROM agent_run_events "
+				+ "WHERE run_id = 'recovery-running-run' AND event = 'reconciliation_required'"))
+				.isEqualTo(1);
+		assertThat(PYTHON_AI.calls() - callsBefore).isEqualTo(1);
+	}
+
 	private HttpResponse<String> post(String idempotencyKey, String input) throws Exception {
 		String body = objectMapper.writeValueAsString(java.util.Map.of("input", input));
 		HttpRequest request = HttpRequest.newBuilder()
@@ -137,6 +225,32 @@ class SimpleAnalysisVerticalSliceTests {
 				.header("X-Anonymous-Session", SESSION)
 				.header("Idempotency-Key", idempotencyKey)
 				.POST(HttpRequest.BodyPublishers.ofString(body))
+				.build();
+		return client.send(request, HttpResponse.BodyHandlers.ofString());
+	}
+
+	private HttpResponse<InputStream> postStreaming(String idempotencyKey, String input)
+			throws Exception {
+		String body = objectMapper.writeValueAsString(java.util.Map.of("input", input));
+		HttpRequest request = HttpRequest.newBuilder()
+				.uri(URI.create(baseUrl() + "/api/v2/agent-runs/simple-analysis/stream"))
+				.timeout(Duration.ofSeconds(10))
+				.header("Content-Type", "application/json")
+				.header("Accept", "text/event-stream")
+				.header("X-Anonymous-Session", SESSION)
+				.header("Idempotency-Key", idempotencyKey)
+				.POST(HttpRequest.BodyPublishers.ofString(body))
+				.build();
+		return client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+	}
+
+	private HttpResponse<String> postAction(String runId, String action, String session)
+			throws Exception {
+		HttpRequest request = HttpRequest.newBuilder()
+				.uri(URI.create(baseUrl() + "/api/v2/agent-runs/" + runId + "/" + action))
+				.timeout(Duration.ofSeconds(5))
+				.header("X-Anonymous-Session", session)
+				.POST(HttpRequest.BodyPublishers.noBody())
 				.build();
 		return client.send(request, HttpResponse.BodyHandlers.ofString());
 	}
@@ -193,6 +307,44 @@ class SimpleAnalysisVerticalSliceTests {
 		return "anon_" + hash.substring(0, 32);
 	}
 
+	private void awaitStatus(String runId, String expected) throws Exception {
+		for (int attempt = 0; attempt < 100; attempt++) {
+			if (expected.equals(queryString("SELECT status FROM agent_runs WHERE run_id = '" + runId + "'"))) {
+				return;
+			}
+			Thread.sleep(20);
+		}
+		throw new AssertionError("run did not reach status " + expected);
+	}
+
+	private String queryString(String sql) throws Exception {
+		try (Connection connection = DriverManager.getConnection(
+				POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+				Statement statement = connection.createStatement();
+				ResultSet result = statement.executeQuery(sql)) {
+			result.next();
+			return result.getString(1);
+		}
+	}
+
+	private long queryLong(String sql) throws Exception {
+		try (Connection connection = DriverManager.getConnection(
+				POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+				Statement statement = connection.createStatement();
+				ResultSet result = statement.executeQuery(sql)) {
+			result.next();
+			return result.getLong(1);
+		}
+	}
+
+	private void execute(String sql) throws Exception {
+		try (Connection connection = DriverManager.getConnection(
+				POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+				Statement statement = connection.createStatement()) {
+			statement.execute(sql);
+		}
+	}
+
 	private static PostgreSQLContainer<?> startPostgres() {
 		PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:15");
 		postgres.start();
@@ -236,6 +388,13 @@ class SimpleAnalysisVerticalSliceTests {
 			calls.incrementAndGet();
 			String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
 			String response;
+			if (request.contains("slow cancellation")) {
+				try {
+					Thread.sleep(500);
+				} catch (InterruptedException exception) {
+					Thread.currentThread().interrupt();
+				}
+			}
 			if (request.contains("unknown outcome")) {
 				response = result(false, "", "read_timeout", "UNKNOWN", "RECONCILE_REQUIRED");
 			} else if (request.contains("retry once") && request.contains("\"attempt\":1")) {

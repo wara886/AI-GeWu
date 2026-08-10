@@ -23,7 +23,9 @@ class HealthControllerTests {
 				true,
 				"readiness-internal-secret-at-least-32-bytes",
 				2,
-				Duration.ofMinutes(5));
+				Duration.ofMinutes(5),
+				100,
+				"");
 
 		assertThat(new JavaDatabaseReadiness(database, simpleAnalysis).ready()).isFalse();
 	}

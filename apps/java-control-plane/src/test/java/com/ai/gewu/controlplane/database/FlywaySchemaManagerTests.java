@@ -28,6 +28,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 
 import com.ai.gewu.controlplane.database.JavaRuntimeRepository.EventWrite;
 import com.ai.gewu.controlplane.database.JavaRuntimeRepository.IdempotencyResult;
+import com.ai.gewu.controlplane.database.JavaRuntimeRepository.PendingEvent;
 import com.ai.gewu.controlplane.runtime.RuntimeStatus;
 
 class FlywaySchemaManagerTests {
@@ -227,6 +228,54 @@ class FlywaySchemaManagerTests {
 				.isEqualTo(IdempotencyResult.CREATED);
 		assertThat(queryLong("SELECT COUNT(*) FROM idempotency_records WHERE idempotency_key = 'key-1'"))
 				.isEqualTo(2);
+	}
+
+	@Test
+	void terminalWriteRollsBackRunCheckpointEventAndIdempotencyTogether() throws Exception {
+		DatabaseProperties properties = properties(DatabaseProperties.Action.MIGRATE, false);
+		new FlywaySchemaManager(properties).run(null);
+		JavaRuntimeRepository repository = new JavaRuntimeRepository(properties);
+		repository.createIdempotentRun(
+				"owner-a",
+				"simple_analysis",
+				"atomic-key",
+				"request-hash",
+				"atomic-run",
+				"{\"input\":\"atomic\"}",
+				"worker-a",
+				Duration.ofMinutes(1));
+		long runningVersion = repository.transitionStatus(
+				"atomic-run",
+				"owner-a",
+				"worker-a",
+				0,
+				RuntimeStatus.CREATED,
+				RuntimeStatus.RUNNING);
+
+		assertThatThrownBy(() -> repository.finalizeRun(
+				"atomic-run",
+				"owner-a",
+				"worker-a",
+				runningVersion,
+				"simple_analysis",
+				"wrong-key",
+				RuntimeStatus.COMPLETED,
+				"graph-runtime-v2",
+				"{}",
+				List.of(new PendingEvent("done", "{}")),
+				"{}"))
+				.isInstanceOf(RuntimeWriteRejectedException.class);
+
+		assertThat(queryString("SELECT status FROM agent_runs WHERE run_id = 'atomic-run'"))
+				.isEqualTo("running");
+		assertThat(queryLong("SELECT last_event_seq FROM agent_runs WHERE run_id = 'atomic-run'"))
+				.isZero();
+		assertThat(queryLong("SELECT COUNT(*) FROM agent_run_events WHERE run_id = 'atomic-run'"))
+				.isZero();
+		assertThat(queryLong("SELECT COUNT(*) FROM agent_checkpoints WHERE run_id = 'atomic-run'"))
+				.isZero();
+		assertThat(queryString("SELECT status FROM idempotency_records WHERE run_id = 'atomic-run'"))
+				.isEqualTo("reserved");
 	}
 
 	private EventWrite appendWithOptimisticRetry(JavaRuntimeRepository repository, int eventIndex)

@@ -6,7 +6,10 @@ import java.util.Map;
 
 import com.ai.gewu.controlplane.analysis.SimpleAnalysisRunService.IdempotencyConflictException;
 import com.ai.gewu.controlplane.analysis.SimpleAnalysisRunService.PreparedRun;
+import com.ai.gewu.controlplane.analysis.SimpleAnalysisRunService.SimpleAnalysisCanaryRejectedException;
 import com.ai.gewu.controlplane.analysis.SimpleAnalysisRunService.SimpleAnalysisDisabledException;
+import com.ai.gewu.controlplane.database.JavaRuntimeRepository.CancelResult;
+import com.ai.gewu.controlplane.database.JavaRuntimeRepository.RecoveryResult;
 import com.ai.gewu.controlplane.security.OwnerContextResolver;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -56,6 +59,10 @@ public class SimpleAnalysisController {
 				.map(prepared -> response(prepared, service.stream(prepared)))
 				.onErrorMap(SimpleAnalysisDisabledException.class, ignored ->
 						new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "simple analysis is disabled"))
+				.onErrorMap(SimpleAnalysisCanaryRejectedException.class, ignored ->
+						new ResponseStatusException(
+								HttpStatus.SERVICE_UNAVAILABLE,
+								"owner is not admitted to the Java canary"))
 				.onErrorMap(IdempotencyConflictException.class, conflict ->
 						new ResponseStatusException(
 								HttpStatus.CONFLICT,
@@ -103,6 +110,67 @@ public class SimpleAnalysisController {
 				.defaultIfEmpty(ResponseEntity.<Object>notFound().build())
 				.onErrorMap(SimpleAnalysisDisabledException.class, ignored ->
 						new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "simple analysis is disabled"));
+	}
+
+	@PostMapping("/api/v2/agent-runs/{runId}/cancel")
+	public Mono<ResponseEntity<Object>> cancel(
+			@PathVariable String runId, ServerWebExchange exchange) {
+		return authenticatedOwner(exchange)
+				.flatMap(authenticated -> Mono.fromCallable(() -> {
+					var owner = ownerResolver.resolve(exchange, authenticated);
+					return service.cancel(runId, owner.ownerId());
+				}).subscribeOn(Schedulers.boundedElastic()))
+				.map(decision -> {
+					if (decision.result() == CancelResult.NOT_FOUND) {
+						return ResponseEntity.<Object>notFound().build();
+					}
+					if (decision.result() == CancelResult.TERMINAL_CONFLICT) {
+						return ResponseEntity.status(HttpStatus.CONFLICT).body((Object) Map.of(
+								"run_id", runId,
+								"status", decision.run().status().value(),
+								"error", "terminal_run_cannot_be_cancelled"));
+					}
+					return ResponseEntity.ok((Object) Map.of(
+							"run_id", runId,
+							"status", "cancelled",
+							"already_cancelled", decision.result() == CancelResult.ALREADY_CANCELLED));
+				})
+				.onErrorMap(SimpleAnalysisDisabledException.class, ignored ->
+						new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "simple analysis is disabled"));
+	}
+
+	@PostMapping("/api/v2/agent-runs/{runId}/recover")
+	public Mono<ResponseEntity<Object>> recover(
+			@PathVariable String runId, ServerWebExchange exchange) {
+		return authenticatedOwner(exchange)
+				.flatMap(authenticated -> Mono.fromCallable(() -> {
+					var owner = ownerResolver.resolve(exchange, authenticated);
+					return service.recover(runId, owner.ownerId());
+				}).subscribeOn(Schedulers.boundedElastic()))
+				.map(decision -> recoveryResponse(runId, decision.result(), decision.run()))
+				.onErrorMap(SimpleAnalysisDisabledException.class, ignored ->
+						new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "simple analysis is disabled"));
+	}
+
+	private ResponseEntity<Object> recoveryResponse(
+			String runId,
+			RecoveryResult result,
+			com.ai.gewu.controlplane.database.JavaRuntimeRepository.JavaRun run) {
+		return switch (result) {
+			case NOT_FOUND -> ResponseEntity.notFound().build();
+			case ACTIVE_LEASE -> ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
+					"run_id", runId, "status", run.status().value(), "error", "lease_is_active"));
+			case UNSUPPORTED_STATE -> ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
+					"run_id", runId, "status", run.status().value(), "error", "unsupported_state"));
+			case RECLAIMED_CREATED -> ResponseEntity.accepted().body(Map.of(
+					"run_id", runId, "status", "created", "recovery", "started"));
+			case INTERRUPTED_UNKNOWN, RECONCILIATION_REQUIRED -> ResponseEntity.ok(Map.of(
+					"run_id", runId,
+					"status", "interrupted",
+					"recovery", "reconciliation_required"));
+			case TERMINAL -> ResponseEntity.ok(Map.of(
+					"run_id", runId, "status", run.status().value(), "recovery", "not_required"));
+		};
 	}
 
 	private ResponseEntity<Flux<ServerSentEvent<String>>> response(

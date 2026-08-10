@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,6 +16,7 @@ import com.ai.gewu.controlplane.database.JavaRuntimeRepository;
 import com.ai.gewu.controlplane.database.JavaRuntimeRepository.EventWrite;
 import com.ai.gewu.controlplane.database.JavaRuntimeRepository.IdempotencyResult;
 import com.ai.gewu.controlplane.database.JavaRuntimeRepository.JavaRun;
+import com.ai.gewu.controlplane.database.JavaRuntimeRepository.PendingEvent;
 import com.ai.gewu.controlplane.runtime.AiProvider;
 import com.ai.gewu.controlplane.runtime.RuntimeStatus;
 import com.ai.gewu.controlplane.runtime.ShadowCheckpointCodec;
@@ -58,6 +60,9 @@ public class SimpleAnalysisRunService {
 
 	public PreparedRun prepare(String ownerId, String input, String idempotencyKey) throws SQLException {
 		ensureEnabled();
+		if (!properties.admits(ownerId)) {
+			throw new SimpleAnalysisCanaryRejectedException();
+		}
 		String normalizedKey = idempotencyKey == null ? "" : idempotencyKey.trim();
 		if (!normalizedKey.matches("^[A-Za-z0-9._:-]{8,128}$")) {
 			throw new IllegalArgumentException("Idempotency-Key must contain 8-128 safe characters");
@@ -142,47 +147,42 @@ public class SimpleAnalysisRunService {
 					ShadowOptions.fresh(properties.maxAttempts()),
 					event -> rowVersion[0] = persistRuntimeEvent(prepared, rowVersion[0], event, emit));
 
-			if (!result.output().isBlank()) {
-				rowVersion[0] = persist(
-						prepared, rowVersion[0], "response", Map.of("output", result.output()), emit);
-			}
 			String checkpointJson = checkpointCodec.canonicalJson(
 					result.status(),
 					result.nodeStatuses(),
 					result.attempts(),
 					result.normalizedInput(),
 					result.output());
-			rowVersion[0] = repository.saveCheckpoint(
-					prepared.run().runId(),
-					prepared.ownerId(),
-					prepared.leaseOwner(),
-					rowVersion[0],
-					ShadowCheckpointCodec.VERSION,
-					checkpointJson);
 			Map<String, Object> terminal = new LinkedHashMap<>();
 			terminal.put("status", result.status().value());
 			terminal.put("checkpoint_hash", result.checkpointHash());
 			terminal.put("provider_calls", result.providerCalls());
-			rowVersion[0] = persist(prepared, rowVersion[0], "done", terminal, emit);
-			rowVersion[0] = repository.transitionStatus(
+			List<PendingEvent> terminalEvents = new ArrayList<>();
+			if (!result.output().isBlank()) {
+				terminalEvents.add(new PendingEvent(
+						"response", eventPayload(prepared, Map.of("output", result.output()))));
+			}
+			terminalEvents.add(new PendingEvent("done", eventPayload(prepared, terminal)));
+			String idempotencyResponse = canonicalJson(Map.of(
+					"status", result.status().value(),
+					"output", result.output(),
+					"checkpoint_hash", result.checkpointHash(),
+					"provider_calls", result.providerCalls()));
+			var terminalWrite = repository.finalizeRun(
 					prepared.run().runId(),
 					prepared.ownerId(),
 					prepared.leaseOwner(),
 					rowVersion[0],
-					RuntimeStatus.RUNNING,
-					result.status());
-			databaseStatus[0] = result.status();
-			repository.completeIdempotency(
-					prepared.ownerId(),
 					SCOPE,
 					prepared.idempotencyKey(),
-					prepared.run().runId(),
 					result.status(),
-					canonicalJson(Map.of(
-							"status", result.status().value(),
-							"output", result.output(),
-							"checkpoint_hash", result.checkpointHash(),
-							"provider_calls", result.providerCalls())));
+					ShadowCheckpointCodec.VERSION,
+					checkpointJson,
+					terminalEvents,
+					idempotencyResponse);
+			rowVersion[0] = terminalWrite.rowVersion();
+			databaseStatus[0] = result.status();
+			emitCommitted(terminalWrite.events(), emit);
 			complete.run();
 		} catch (Exception exception) {
 			handleExecutionFailure(prepared, rowVersion, databaseStatus, exception, emit, complete);
@@ -209,10 +209,7 @@ public class SimpleAnalysisRunService {
 			Map<String, ?> payload,
 			java.util.function.Consumer<RunStreamEvent> emit) {
 		try {
-			Map<String, Object> envelope = new LinkedHashMap<>();
-			envelope.put("run_id", prepared.run().runId());
-			envelope.putAll(payload);
-			String payloadJson = canonicalJson(envelope);
+			String payloadJson = eventPayload(prepared, payload);
 			EventWrite write = repository.appendEvent(
 					prepared.run().runId(),
 					prepared.ownerId(),
@@ -227,6 +224,21 @@ public class SimpleAnalysisRunService {
 		}
 	}
 
+	private String eventPayload(PreparedRun prepared, Map<String, ?> payload) {
+		Map<String, Object> envelope = new LinkedHashMap<>();
+		envelope.put("run_id", prepared.run().runId());
+		envelope.putAll(payload);
+		return canonicalJson(envelope);
+	}
+
+	private void emitCommitted(
+			List<JavaRuntimeRepository.RunEvent> events,
+			java.util.function.Consumer<RunStreamEvent> emit) {
+		for (var event : events) {
+			emit.accept(new RunStreamEvent(event.sequence(), event.event(), event.payloadJson()));
+		}
+	}
+
 	private void handleExecutionFailure(
 			PreparedRun prepared,
 			long[] rowVersion,
@@ -236,31 +248,64 @@ public class SimpleAnalysisRunService {
 			Runnable complete) {
 		try {
 			if (databaseStatus[0] == RuntimeStatus.RUNNING) {
-				rowVersion[0] = persist(
-						prepared,
-						rowVersion[0],
-						"error",
-						Map.of("code", "java_runtime_failure"),
-						emit);
-				rowVersion[0] = repository.transitionStatus(
+				String errorPayload = eventPayload(
+						prepared, Map.of("code", "java_runtime_failure"));
+				var terminalWrite = repository.finalizeRun(
 						prepared.run().runId(),
 						prepared.ownerId(),
 						prepared.leaseOwner(),
 						rowVersion[0],
-						RuntimeStatus.RUNNING,
-						RuntimeStatus.FAILED);
-				repository.completeIdempotency(
-						prepared.ownerId(),
 						SCOPE,
 						prepared.idempotencyKey(),
-						prepared.run().runId(),
 						RuntimeStatus.FAILED,
+						"",
+						"",
+						List.of(new PendingEvent("error", errorPayload)),
 						canonicalJson(Map.of("status", "failed", "error", "java_runtime_failure")));
+				rowVersion[0] = terminalWrite.rowVersion();
+				databaseStatus[0] = RuntimeStatus.FAILED;
+				emitCommitted(terminalWrite.events(), emit);
 			}
 		} catch (Exception suppressed) {
 			exception.addSuppressed(suppressed);
 		}
 		complete.run();
+	}
+
+	public JavaRuntimeRepository.CancelDecision cancel(String runId, String ownerId)
+			throws SQLException {
+		ensureEnabled();
+		return repository.cancelRun(
+				runId,
+				ownerId,
+				SCOPE,
+				canonicalJson(Map.of("run_id", runId, "status", "cancelled")),
+				canonicalJson(Map.of("status", "cancelled")));
+	}
+
+	public JavaRuntimeRepository.RecoveryDecision recover(String runId, String ownerId)
+			throws SQLException {
+		ensureEnabled();
+		String leaseOwner = "java_recovery_" + UUID.randomUUID().toString().replace("-", "");
+		var decision = repository.recoverExpiredRun(
+				runId,
+				ownerId,
+				SCOPE,
+				leaseOwner,
+				properties.leaseDuration(),
+				canonicalJson(Map.of(
+						"run_id", runId,
+						"code", "lease_expired_outcome_unknown")),
+				canonicalJson(Map.of(
+						"status", "interrupted",
+						"error", "lease_expired_outcome_unknown")));
+		if (decision.result() == JavaRuntimeRepository.RecoveryResult.RECLAIMED_CREATED) {
+			PreparedRun prepared = new PreparedRun(
+					decision.run(), ownerId, decision.input(), "", decision.leaseOwner(), false);
+			Schedulers.boundedElastic().schedule(
+					() -> execute(prepared, ignored -> { }, () -> { }));
+		}
+		return decision;
 	}
 
 	private void ensureEnabled() {
@@ -299,6 +344,9 @@ public class SimpleAnalysisRunService {
 	}
 
 	public static final class SimpleAnalysisDisabledException extends RuntimeException {
+	}
+
+	public static final class SimpleAnalysisCanaryRejectedException extends RuntimeException {
 	}
 
 	public static final class IdempotencyConflictException extends RuntimeException {
