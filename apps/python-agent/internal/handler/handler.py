@@ -35,6 +35,7 @@ from internal.handler.health_router import (
     readiness_health as _readiness_health,
     required_dependencies as _required_dependencies,
 )
+from internal.handler.internal_ai_router import create_internal_ai_router
 from internal.handler.tool_router import (
     MCPRegisterRequest,
     MCPTestRequest,
@@ -1102,6 +1103,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
         return await observe_http_request(request, call_next, logger)
 
     app.include_router(create_health_router(inf, cfg))
+    app.include_router(create_internal_ai_router(agent.llm, cfg))
 
     def _user_id_from_auth(
         authorization: Optional[str],

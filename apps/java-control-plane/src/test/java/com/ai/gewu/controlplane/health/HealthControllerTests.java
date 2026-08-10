@@ -7,12 +7,26 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
+import com.ai.gewu.controlplane.analysis.SimpleAnalysisProperties;
 import com.ai.gewu.controlplane.config.PythonRuntimeProperties;
+import com.ai.gewu.controlplane.database.DatabaseProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.reactive.function.client.WebClient;
 
 class HealthControllerTests {
+
+	@Test
+	void javaRuntimeReadinessFailsClosedWhenItsDatabaseIsDisabled() {
+		DatabaseProperties database = new DatabaseProperties();
+		SimpleAnalysisProperties simpleAnalysis = new SimpleAnalysisProperties(
+				true,
+				"readiness-internal-secret-at-least-32-bytes",
+				2,
+				Duration.ofMinutes(5));
+
+		assertThat(new JavaDatabaseReadiness(database, simpleAnalysis).ready()).isFalse();
+	}
 
     @Test
     void reportsUnavailablePythonRuntimeWithoutClaimingJavaIsDead() {

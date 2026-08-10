@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.ai.gewu.controlplane.config.PythonRuntimeProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -13,18 +14,27 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 @RestController
 public class HealthController {
 
     private final WebClient webClient;
     private final PythonRuntimeProperties properties;
+    private final JavaDatabaseReadiness javaDatabaseReadiness;
 
+    @Autowired
     public HealthController(
             @Qualifier("pythonRuntimeWebClient") WebClient webClient,
-            PythonRuntimeProperties properties) {
+            PythonRuntimeProperties properties,
+            JavaDatabaseReadiness javaDatabaseReadiness) {
         this.webClient = webClient;
         this.properties = properties;
+        this.javaDatabaseReadiness = javaDatabaseReadiness;
+    }
+
+    HealthController(WebClient webClient, PythonRuntimeProperties properties) {
+        this(webClient, properties, JavaDatabaseReadiness.disabled());
     }
 
     @GetMapping(value = "/healthz", produces = MediaType.TEXT_PLAIN_VALUE)
@@ -34,7 +44,13 @@ public class HealthController {
 
     @GetMapping(value = "/readyz", produces = MediaType.TEXT_PLAIN_VALUE)
     public Mono<ResponseEntity<String>> readyz() {
-        return textHealth("/readyz")
+        return Mono.fromCallable(javaDatabaseReadiness::ready)
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(ready -> ready
+                        ? textHealth("/readyz")
+                        : Mono.just(ResponseEntity.status(503)
+                                .contentType(MediaType.TEXT_PLAIN)
+                                .body("not ready: java-runtime-database")))
                 .onErrorResume(WebClientRequestException.class, ignored -> Mono.just(
                         ResponseEntity.status(503)
                                 .contentType(MediaType.TEXT_PLAIN)

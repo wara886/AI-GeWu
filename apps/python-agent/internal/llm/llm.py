@@ -112,6 +112,18 @@ class Client:
             logger.error("LLM API 调用失败: %s", e)
             return MODEL_UNAVAILABLE_MESSAGE
 
+    def chat_strict(self, messages: List[Message], system_prompt: str = "") -> str:
+        """Call the text provider without converting transport failures into user text."""
+        system_prompt, messages, budget = self._prepare_text_request(system_prompt, messages)
+        if not self.cfg.is_real_llm():
+            answer = self._mock(messages)
+            self._record_api_usage(None, messages, system_prompt, answer, context_budget=budget)
+            return answer
+        self._raise_if_provider_blocked()
+        if self._codex_cli is not None:
+            return self._call_codex_cli(system_prompt, messages, context_budget=budget)
+        return self._call_chat(system_prompt, messages, context_budget=budget)
+
     def chat_json(
         self,
         messages: List[Message],

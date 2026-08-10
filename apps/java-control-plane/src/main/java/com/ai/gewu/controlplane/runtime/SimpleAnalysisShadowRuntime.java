@@ -29,7 +29,15 @@ public class SimpleAnalysisShadowRuntime {
     }
 
     public ShadowResult execute(
-            String input, RecordedAiProvider provider, ShadowOptions options) {
+            String input, AiProvider provider, ShadowOptions options) {
+        return execute(input, provider, options, RuntimeEventObserver.NOOP);
+    }
+
+    public ShadowResult execute(
+            String input,
+            AiProvider provider,
+            ShadowOptions options,
+            RuntimeEventObserver observer) {
         Map<String, NodeStatus> nodes = initialNodeStatuses();
         Map<String, Integer> attempts = new LinkedHashMap<>();
         List<String> executed = new ArrayList<>();
@@ -41,7 +49,7 @@ public class SimpleAnalysisShadowRuntime {
         if (options.cancelBeforeStart()) {
             status = stateMachine.transition(status, RuntimeStatus.CANCELLED);
             nodes.replaceAll((ignored, nodeStatus) -> NodeStatus.CANCELLED);
-            events.add("run_cancelled");
+            record(events, observer, "run_cancelled");
             return result(status, nodes, attempts, executed, events, provider, normalized, output);
         }
 
@@ -54,27 +62,27 @@ public class SimpleAnalysisShadowRuntime {
                 nodes.put(GENERATE, NodeStatus.RUNNING);
                 attempts.put(GENERATE, 1);
                 nodes.put(GENERATE, NodeStatus.PENDING);
-                events.add("running_node_reset_after_not_started");
+                record(events, observer, "running_node_reset_after_not_started");
             } else if (options.resumeMode() == ResumeMode.DONE_SKIP) {
                 nodes.put(GENERATE, NodeStatus.DONE);
                 attempts.put(GENERATE, 1);
                 output = "recorded analysis";
             }
             status = stateMachine.transition(status, RuntimeStatus.RUNNING);
-            events.add("run_resumed");
+            record(events, observer, "run_resumed");
         } else {
             status = stateMachine.transition(status, RuntimeStatus.RUNNING);
-            events.add("run_started");
+            record(events, observer, "run_started");
         }
 
         for (String nodeId : order) {
             if (nodes.get(nodeId) == NodeStatus.DONE) {
-                events.add("node_skipped_done:" + nodeId);
+                record(events, observer, "node_skipped_done:" + nodeId);
                 continue;
             }
             nodes.put(nodeId, NodeStatus.RUNNING);
             executed.add(nodeId);
-            events.add("node_started:" + nodeId);
+            record(events, observer, "node_started:" + nodeId);
 
             if (VALIDATE.equals(nodeId)) {
                 attempts.merge(nodeId, 1, Integer::sum);
@@ -82,11 +90,11 @@ public class SimpleAnalysisShadowRuntime {
                 if (normalized.isBlank()) {
                     nodes.put(nodeId, NodeStatus.FAILED);
                     status = stateMachine.transition(status, RuntimeStatus.FAILED);
-                    events.add("node_failed:empty_input");
+                    record(events, observer, "node_failed:empty_input");
                     return result(status, nodes, attempts, executed, events, provider, normalized, output);
                 }
                 nodes.put(nodeId, NodeStatus.DONE);
-                events.add("node_finished:" + nodeId);
+                record(events, observer, "node_finished:" + nodeId);
                 continue;
             }
 
@@ -98,29 +106,29 @@ public class SimpleAnalysisShadowRuntime {
                     if (aiResult.success()) {
                         output = aiResult.data();
                         nodes.put(nodeId, NodeStatus.DONE);
-                        events.add("node_finished:" + nodeId);
+                        record(events, observer, "node_finished:" + nodeId);
                         break;
                     }
                     if (aiResult.executionOutcome() == ExecutionOutcome.UNKNOWN) {
                         nodes.put(nodeId, NodeStatus.FAILED);
                         status = stateMachine.transition(status, RuntimeStatus.INTERRUPTED);
-                        events.add("reconciliation_required:" + aiResult.errorCode());
+                        record(events, observer, "reconciliation_required:" + aiResult.errorCode());
                         return result(status, nodes, attempts, executed, events, provider, normalized, output);
                     }
                     if (aiResult.retryDisposition() == RetryDisposition.SAFE_TO_RETRY
                             && attempt < options.maxAttempts()) {
-                        events.add("retry_scheduled:" + attempt);
+                        record(events, observer, "retry_scheduled:" + attempt);
                         continue;
                     }
                     nodes.put(nodeId, NodeStatus.FAILED);
                     status = stateMachine.transition(status, RuntimeStatus.FAILED);
-                    events.add("node_failed:" + aiResult.errorCode());
+                    record(events, observer, "node_failed:" + aiResult.errorCode());
                     return result(status, nodes, attempts, executed, events, provider, normalized, output);
                 }
                 if (nodes.get(nodeId) != NodeStatus.DONE) {
                     nodes.put(nodeId, NodeStatus.FAILED);
                     status = stateMachine.transition(status, RuntimeStatus.FAILED);
-                    events.add("node_failed:attempts_exhausted");
+                    record(events, observer, "node_failed:attempts_exhausted");
                     return result(status, nodes, attempts, executed, events, provider, normalized, output);
                 }
                 continue;
@@ -128,11 +136,11 @@ public class SimpleAnalysisShadowRuntime {
 
             attempts.merge(nodeId, 1, Integer::sum);
             nodes.put(nodeId, NodeStatus.DONE);
-            events.add("node_finished:" + nodeId);
+            record(events, observer, "node_finished:" + nodeId);
         }
 
         status = stateMachine.transition(status, RuntimeStatus.COMPLETED);
-        events.add("run_completed");
+        record(events, observer, "run_completed");
         return result(status, nodes, attempts, executed, events, provider, normalized, output);
     }
 
@@ -142,7 +150,7 @@ public class SimpleAnalysisShadowRuntime {
             Map<String, Integer> attempts,
             List<String> executed,
             List<String> events,
-            RecordedAiProvider provider,
+            AiProvider provider,
             String normalized,
             String output) {
         String hash = checkpointCodec.hash(status, nodes, attempts, normalized, output);
@@ -165,6 +173,12 @@ public class SimpleAnalysisShadowRuntime {
         nodes.put(GENERATE, NodeStatus.PENDING);
         nodes.put(FINALIZE, NodeStatus.PENDING);
         return nodes;
+    }
+
+    private static void record(
+            List<String> events, RuntimeEventObserver observer, String event) {
+        events.add(event);
+        observer.onEvent(event);
     }
 
     private static String normalize(String input) {

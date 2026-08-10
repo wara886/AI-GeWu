@@ -9,6 +9,8 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.springframework.stereotype.Repository;
 
@@ -33,6 +35,79 @@ public class JavaRuntimeRepository {
 			String snapshotJson,
 			String leaseOwner,
 			Duration leaseDuration) throws SQLException {
+		try (Connection connection = connection()) {
+			return insertRun(connection, runId, ownerId, snapshotJson, leaseOwner, leaseDuration);
+		}
+	}
+
+	public IdempotentRunDecision createIdempotentRun(
+			String ownerId,
+			String scope,
+			String idempotencyKey,
+			String requestHash,
+			String runId,
+			String snapshotJson,
+			String leaseOwner,
+			Duration leaseDuration) throws SQLException {
+		String insertIdempotency = """
+				INSERT INTO idempotency_records (
+				    owner_id, scope, idempotency_key, request_hash, run_id, status
+				) VALUES (?, ?, ?, ?, ?, 'reserved')
+				ON CONFLICT (owner_id, scope, idempotency_key) DO NOTHING
+				""";
+		String selectIdempotency = """
+				SELECT request_hash, run_id
+				FROM idempotency_records
+				WHERE owner_id = ? AND scope = ? AND idempotency_key = ?
+				""";
+		try (Connection connection = connection()) {
+			connection.setAutoCommit(false);
+			try {
+				boolean created;
+				try (PreparedStatement insert = connection.prepareStatement(insertIdempotency)) {
+					insert.setString(1, ownerId);
+					insert.setString(2, scope);
+					insert.setString(3, idempotencyKey);
+					insert.setString(4, requestHash);
+					insert.setString(5, runId);
+					created = insert.executeUpdate() == 1;
+				}
+				if (created) {
+					JavaRun run = insertRun(
+							connection, runId, ownerId, snapshotJson, leaseOwner, leaseDuration);
+					connection.commit();
+					return new IdempotentRunDecision(IdempotencyResult.CREATED, runId, run);
+				}
+				try (PreparedStatement select = connection.prepareStatement(selectIdempotency)) {
+					select.setString(1, ownerId);
+					select.setString(2, scope);
+					select.setString(3, idempotencyKey);
+					try (ResultSet result = select.executeQuery()) {
+						if (!result.next()) {
+							throw new SQLException("idempotency record disappeared after conflict");
+						}
+						String existingRunId = result.getString("run_id");
+						IdempotencyResult outcome = requestHash.equals(result.getString("request_hash"))
+								? IdempotencyResult.REPLAY
+								: IdempotencyResult.CONFLICT;
+						connection.commit();
+						return new IdempotentRunDecision(outcome, existingRunId, null);
+					}
+				}
+			} catch (SQLException | RuntimeException exception) {
+				connection.rollback();
+				throw exception;
+			}
+		}
+	}
+
+	private JavaRun insertRun(
+			Connection connection,
+			String runId,
+			String ownerId,
+			String snapshotJson,
+			String leaseOwner,
+			Duration leaseDuration) throws SQLException {
 		String sql = """
 				INSERT INTO agent_runs (
 				    run_id, user_id, status, phase, executor_version, snapshot,
@@ -40,7 +115,7 @@ public class JavaRuntimeRepository {
 				) VALUES (?, ?, 'created', 'planning', ?, ?::jsonb, ?, ?, 'java', ?)
 				RETURNING status, row_version, last_event_seq
 				""";
-		try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+		try (PreparedStatement statement = connection.prepareStatement(sql)) {
 			statement.setString(1, runId);
 			statement.setString(2, ownerId);
 			statement.setString(3, WRITER_VERSION);
@@ -56,6 +131,60 @@ public class JavaRuntimeRepository {
 						RuntimeStatus.fromValue(result.getString("status")),
 						result.getLong("row_version"),
 						result.getLong("last_event_seq"));
+			}
+		}
+	}
+
+	public List<RunEvent> listEvents(String runId, String ownerId, long afterSequence) throws SQLException {
+		String sql = """
+				SELECT event.seq, event.event, event.payload::text
+				FROM agent_run_events AS event
+				JOIN agent_runs AS run ON run.run_id = event.run_id
+				WHERE event.run_id = ?
+				  AND run.user_id = ?
+				  AND run.runtime_owner = 'java'
+				  AND event.seq > ?
+				ORDER BY event.seq
+				LIMIT 1000
+				""";
+		try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+			statement.setString(1, runId);
+			statement.setString(2, ownerId);
+			statement.setLong(3, Math.max(0, afterSequence));
+			try (ResultSet result = statement.executeQuery()) {
+				List<RunEvent> events = new ArrayList<>();
+				while (result.next()) {
+					events.add(new RunEvent(
+							result.getLong("seq"),
+							result.getString("event"),
+							result.getString("payload")));
+				}
+				return List.copyOf(events);
+			}
+		}
+	}
+
+	public void completeIdempotency(
+			String ownerId,
+			String scope,
+			String idempotencyKey,
+			String runId,
+			RuntimeStatus status,
+			String responseJson) throws SQLException {
+		String sql = """
+				UPDATE idempotency_records
+				SET status = ?, response = ?::jsonb, updated_at = NOW()
+				WHERE owner_id = ? AND scope = ? AND idempotency_key = ? AND run_id = ?
+				""";
+		try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+			statement.setString(1, status.value());
+			statement.setString(2, responseJson);
+			statement.setString(3, ownerId);
+			statement.setString(4, scope);
+			statement.setString(5, idempotencyKey);
+			statement.setString(6, runId);
+			if (statement.executeUpdate() != 1) {
+				throw new RuntimeWriteRejectedException("complete idempotency record");
 			}
 		}
 	}
@@ -191,7 +320,12 @@ public class JavaRuntimeRepository {
 		stateMachine.transition(current, target);
 		String sql = """
 				UPDATE agent_runs
-				SET status = ?, row_version = row_version + 1, writer_version = ?, updated_at = NOW()
+				SET status = ?,
+				    row_version = row_version + 1,
+				    writer_version = ?,
+				    lease_owner = CASE WHEN ? THEN '' ELSE lease_owner END,
+				    lease_expires_at = CASE WHEN ? THEN NULL ELSE lease_expires_at END,
+				    updated_at = NOW()
 				WHERE run_id = ?
 				  AND user_id = ?
 				  AND runtime_owner = 'java'
@@ -204,11 +338,14 @@ public class JavaRuntimeRepository {
 		try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
 			statement.setString(1, target.value());
 			statement.setString(2, WRITER_VERSION);
-			statement.setString(3, runId);
-			statement.setString(4, ownerId);
-			statement.setString(5, leaseOwner);
-			statement.setLong(6, expectedRowVersion);
-			statement.setString(7, current.value());
+			boolean releaseLease = target != RuntimeStatus.RUNNING;
+			statement.setBoolean(3, releaseLease);
+			statement.setBoolean(4, releaseLease);
+			statement.setString(5, runId);
+			statement.setString(6, ownerId);
+			statement.setString(7, leaseOwner);
+			statement.setLong(8, expectedRowVersion);
+			statement.setString(9, current.value());
 			try (ResultSet result = statement.executeQuery()) {
 				if (!result.next()) {
 					throw new RuntimeWriteRejectedException("transition status");
@@ -332,6 +469,9 @@ public class JavaRuntimeRepository {
 	public record EventWrite(long sequence, long rowVersion) {
 	}
 
+	public record RunEvent(long sequence, String event, String payloadJson) {
+	}
+
 	public enum IdempotencyResult {
 		CREATED,
 		REPLAY,
@@ -343,5 +483,11 @@ public class JavaRuntimeRepository {
 			String runId,
 			String status,
 			String responseJson) {
+	}
+
+	public record IdempotentRunDecision(
+			IdempotencyResult result,
+			String runId,
+			JavaRun createdRun) {
 	}
 }

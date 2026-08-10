@@ -81,6 +81,28 @@ class SimpleAnalysisShadowContractTests {
         assertThat(hash).isEqualTo(golden.path("sha256").asText());
     }
 
+    @Test
+    void liveObserverReceivesTheExactPersistableRuntimeEventOrder() {
+        List<String> observed = new ArrayList<>();
+
+        ShadowResult result = runtime.execute(
+                "Analyze Agent Runtime",
+                new RecordedAiProvider(List.of(AiExecutionResult.completed("answer"))),
+                ShadowOptions.fresh(1),
+                observed::add);
+
+        assertThat(observed).containsExactlyElementsOf(result.events());
+        assertThat(observed).containsSubsequence(
+                "run_started",
+                "node_started:validate_and_normalize",
+                "node_finished:validate_and_normalize",
+                "node_started:generate_analysis",
+                "node_finished:generate_analysis",
+                "node_started:finalize_result",
+                "node_finished:finalize_result",
+                "run_completed");
+    }
+
     private ShadowResult executeFixture(JsonNode fixture) {
         List<AiExecutionResult> plan = new ArrayList<>();
         for (JsonNode item : fixture.path("provider_plan")) {

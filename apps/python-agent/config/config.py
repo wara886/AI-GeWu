@@ -128,6 +128,7 @@ class APIConfig:
         self.pg_password = ""
         self.pg_database = ""
         self.schema_mode = "bootstrap"
+        self.internal_api_secret = ""
         self.es_addresses: List[str] = []
         self.es_username = ""
         self.es_password = ""
@@ -678,6 +679,11 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
         raise ValueError(
             "GEWU_SCHEMA_MODE must be one of bootstrap, validate, disabled"
         )
+    c.internal_api_secret = os.environ.get(
+        "GEWU_INTERNAL_API_SECRET", c.internal_api_secret
+    ).strip()
+    if c.internal_api_secret and len(c.internal_api_secret.encode("utf-8")) < 32:
+        raise ValueError("GEWU_INTERNAL_API_SECRET must contain at least 32 bytes")
     c.es_addresses = _env_list("AGI_ES_ADDRESSES", c.es_addresses)
     c.es_username = os.environ.get("AGI_ES_USERNAME", c.es_username)
     c.es_password = os.environ.get("AGI_ES_PASSWORD", c.es_password)

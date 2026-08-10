@@ -212,6 +212,15 @@ def test_schema_mode_rejects_unknown_value(monkeypatch):
         default_config()
 
 
+def test_internal_api_secret_requires_32_bytes_when_configured(monkeypatch):
+    monkeypatch.setenv("GEWU_INTERNAL_API_SECRET", "too-short")
+    with pytest.raises(ValueError, match="32 bytes"):
+        default_config()
+
+    monkeypatch.setenv("GEWU_INTERNAL_API_SECRET", "x" * 32)
+    assert default_config().internal_api_secret == "x" * 32
+
+
 def test_infrastructure_schema_mode_selects_only_one_authority(monkeypatch):
     from internal.infra.infra import Infrastructure
 
