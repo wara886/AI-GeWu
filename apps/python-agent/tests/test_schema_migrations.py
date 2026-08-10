@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from internal.infra.migrations import (
@@ -121,3 +123,13 @@ def test_checkpoint_default_migration_repairs_existing_v1_database():
         for statement in executed
     )
     assert connection.applied == {1, 2}
+
+
+def test_checkpoint_default_migration_matches_frozen_sql_contract():
+    repository_root = Path(__file__).resolve().parents[3]
+    contract_sql = repository_root.joinpath(
+        "contracts/database/v2/normalize-checkpoint-default.sql"
+    ).read_text(encoding="utf-8")
+
+    normalize = lambda value: " ".join(value.strip().rstrip(";").split())
+    assert normalize(contract_sql) == normalize(CHECKPOINT_DEFAULT_MIGRATION.statements[0])

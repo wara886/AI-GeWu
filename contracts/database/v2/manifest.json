@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "python_migration_version": 2,
+  "name": "normalize_checkpoint_version_default",
+  "depends_on_migration_version": 1,
+  "changes": [
+    {
+      "table": "agent_checkpoints",
+      "column": "checkpoint_version",
+      "old_default": "runtime-v1",
+      "new_default": "graph-runtime-v1"
+    }
+  ],
+  "data_rewrite": false,
+  "rollback": "ALTER TABLE agent_checkpoints ALTER COLUMN checkpoint_version SET DEFAULT 'runtime-v1'"
+}

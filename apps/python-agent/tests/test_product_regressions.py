@@ -842,16 +842,29 @@ Always reproduce the issue and gather evidence before changing code.
         agent._async_update_memory.assert_not_called()
 
     def test_compound_web_queries_are_collected_concurrently(self):
+        barrier = threading.Barrier(2)
+        active_lock = threading.Lock()
+        active = 0
+        max_active = 0
+
         class SlowExecutor:
             def call_structured(self, _tool_name, args):
-                time.sleep(0.15)
-                return ToolResult(
-                    success=True,
-                    payload=(
-                        f"Tavily 搜索结果：{args['query']}\n\n"
-                        "1. 官方来源\nhttps://example.com/source\n可核验证据"
-                    ),
-                )
+                nonlocal active, max_active
+                with active_lock:
+                    active += 1
+                    max_active = max(max_active, active)
+                try:
+                    barrier.wait(timeout=0.5)
+                    return ToolResult(
+                        success=True,
+                        payload=(
+                            f"Tavily 搜索结果：{args['query']}\n\n"
+                            "1. 官方来源\nhttps://example.com/source\n可核验证据"
+                        ),
+                    )
+                finally:
+                    with active_lock:
+                        active -= 1
 
         agent = UnifiedAgent.__new__(UnifiedAgent)
         agent.tool_executor = SlowExecutor()
@@ -864,9 +877,7 @@ Always reproduce the issue and gather evidence before changing code.
         agent._record_tool_trace = lambda *_args, **_kwargs: None
         agent._current_runtime = lambda: None
 
-        started = time.monotonic()
         evidence, tool_call = agent._collect_web_evidence("周杰伦最新的作品是什么？梅西进世界杯了吗？")
-        elapsed = time.monotonic() - started
 
         self.assertTrue(tool_call["success"])
         self.assertEqual(tool_call["metadata"]["query_count"], "2")
@@ -876,7 +887,7 @@ Always reproduce the issue and gather evidence before changing code.
         self.assertTrue(all(item["success"] for item in diagnostics))
         self.assertIn("周杰伦", evidence)
         self.assertIn("梅西", evidence)
-        self.assertLess(elapsed, 0.24, "两个独立搜索串行执行，导致真实客户端等待约 40 秒")
+        self.assertEqual(max_active, 2, "两个独立搜索没有重叠执行")
 
     def test_compound_web_questions_receive_structured_atomic_intents_without_dropping_parts(self):
         agent = UnifiedAgent.__new__(UnifiedAgent)

@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "audited_at": "2026-08-10",
+  "environment": "local-persistent-postgres-15",
+  "business_rows_inspected": false,
+  "before": {
+    "table_count": 18,
+    "schema_migration_ledger_present": false,
+    "checkpoint_version_default": "runtime-v1"
+  },
+  "applied": [
+    {
+      "version": 1,
+      "name": "bootstrap_existing_schema"
+    },
+    {
+      "version": 2,
+      "name": "normalize_checkpoint_version_default"
+    }
+  ],
+  "after": {
+    "table_count": 23,
+    "schema_migration_ledger_count": 2,
+    "checkpoint_version_default": "graph-runtime-v1",
+    "executor_version_default": "runtime-v1",
+    "agent_run_status_distribution": {},
+    "background_run_status_distribution": {}
+  },
+  "idempotency_reapply": "passed",
+  "result": "passed"
+}
