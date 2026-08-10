@@ -1,11 +1,15 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from config.config import default_config
 from internal.infra.migrations import (
     PostgresSchemaMigrator,
+    PostgresSchemaValidator,
     SchemaMigration,
     SchemaMigrationError,
+    SchemaValidationError,
 )
 from internal.infra.infra import CHECKPOINT_DEFAULT_MIGRATION, CHECKPOINT_VERSION_DEFAULT
 
@@ -133,3 +137,99 @@ def test_checkpoint_default_migration_matches_frozen_sql_contract():
 
     normalize = lambda value: " ".join(value.strip().rstrip(";").split())
     assert normalize(contract_sql) == normalize(CHECKPOINT_DEFAULT_MIGRATION.statements[0])
+
+
+class ValidationCursor:
+    def __init__(self, connection):
+        self.connection = connection
+        self.query_index = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def execute(self, statement, params=None):
+        normalized = " ".join(str(statement).split())
+        self.connection.executed.append((normalized, params))
+        self.query_index += 1
+
+    def fetchall(self):
+        assert self.query_index == 1
+        return [
+            (table, column)
+            for table, columns in PostgresSchemaValidator.REQUIRED_COLUMNS.items()
+            for column in columns
+            if (table, column) not in self.connection.omitted_columns
+        ]
+
+    def fetchone(self):
+        assert self.query_index == 2
+        return (self.connection.checkpoint_default,)
+
+
+class ValidationConnection:
+    def __init__(self, *, omitted_columns=(), checkpoint_default="'graph-runtime-v1'::text"):
+        self.omitted_columns = set(omitted_columns)
+        self.checkpoint_default = checkpoint_default
+        self.executed = []
+
+    def cursor(self):
+        return ValidationCursor(self)
+
+
+def test_schema_validator_is_read_only_and_accepts_flyway_v2_contract():
+    connection = ValidationConnection()
+
+    PostgresSchemaValidator(connection).validate()
+
+    assert len(connection.executed) == 2
+    assert all(statement.startswith("SELECT") for statement, _params in connection.executed)
+
+
+def test_schema_validator_rejects_missing_columns_and_wrong_checkpoint_default():
+    missing = ValidationConnection(omitted_columns={("agent_runs", "runtime_owner")})
+    with pytest.raises(SchemaValidationError, match="runtime_owner"):
+        PostgresSchemaValidator(missing).validate()
+
+    wrong_default = ValidationConnection(checkpoint_default="'legacy'::text")
+    with pytest.raises(SchemaValidationError, match="graph-runtime-v1"):
+        PostgresSchemaValidator(wrong_default).validate()
+
+
+@pytest.mark.parametrize("mode", ("bootstrap", "validate", "disabled"))
+def test_schema_mode_accepts_explicit_supported_values(monkeypatch, mode):
+    monkeypatch.setenv("GEWU_SCHEMA_MODE", mode.upper())
+
+    assert default_config().schema_mode == mode
+
+
+def test_schema_mode_rejects_unknown_value(monkeypatch):
+    monkeypatch.setenv("GEWU_SCHEMA_MODE", "migrate")
+
+    with pytest.raises(ValueError, match="GEWU_SCHEMA_MODE"):
+        default_config()
+
+
+def test_infrastructure_schema_mode_selects_only_one_authority(monkeypatch):
+    from internal.infra.infra import Infrastructure
+
+    infrastructure = Infrastructure.__new__(Infrastructure)
+    infrastructure.cfg = SimpleNamespace(schema_mode="bootstrap")
+    infrastructure._pg = ValidationConnection()
+    bootstrap_calls = []
+    monkeypatch.setattr(infrastructure, "_init_pg_schema", lambda: bootstrap_calls.append(True))
+
+    infrastructure._apply_pg_schema_mode()
+    assert bootstrap_calls == [True]
+    assert infrastructure._pg.executed == []
+
+    infrastructure.cfg.schema_mode = "validate"
+    infrastructure._apply_pg_schema_mode()
+    assert all(statement.startswith("SELECT") for statement, _ in infrastructure._pg.executed)
+
+    before = list(infrastructure._pg.executed)
+    infrastructure.cfg.schema_mode = "disabled"
+    infrastructure._apply_pg_schema_mode()
+    assert infrastructure._pg.executed == before

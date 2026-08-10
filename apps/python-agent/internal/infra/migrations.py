@@ -10,6 +10,10 @@ class SchemaMigrationError(RuntimeError):
     pass
 
 
+class SchemaValidationError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class SchemaMigration:
     version: int
@@ -87,3 +91,78 @@ class PostgresSchemaMigrator:
         if any(not item.statements for item in ordered):
             raise ValueError("schema migrations must contain statements")
         return ordered
+
+
+class PostgresSchemaValidator:
+    """Read-only validation used after Flyway becomes the schema authority."""
+
+    REQUIRED_COLUMNS = {
+        "agent_runs": {
+            "run_id",
+            "user_id",
+            "status",
+            "runtime_owner",
+            "row_version",
+            "writer_version",
+            "last_event_seq",
+            "lease_owner",
+            "lease_expires_at",
+        },
+        "agent_run_events": {"run_id", "seq", "event", "payload"},
+        "agent_checkpoints": {
+            "run_id",
+            "checkpoint_version",
+            "writer_version",
+            "state",
+        },
+        "idempotency_records": {
+            "owner_id",
+            "scope",
+            "idempotency_key",
+            "request_hash",
+            "run_id",
+            "status",
+            "response",
+        },
+    }
+
+    def __init__(self, connection) -> None:
+        self.connection = connection
+
+    def validate(self) -> None:
+        tables = tuple(sorted(self.REQUIRED_COLUMNS))
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT table_name, column_name
+                   FROM information_schema.columns
+                   WHERE table_schema = current_schema()
+                     AND table_name = ANY(%s)
+                   ORDER BY table_name, ordinal_position""",
+                (list(tables),),
+            )
+            rows = cursor.fetchall() or []
+            cursor.execute(
+                """SELECT column_default
+                   FROM information_schema.columns
+                   WHERE table_schema = current_schema()
+                     AND table_name = 'agent_checkpoints'
+                     AND column_name = 'checkpoint_version'"""
+            )
+            default_row = cursor.fetchone()
+
+        actual = {table: set() for table in tables}
+        for table, column in rows:
+            if table in actual:
+                actual[table].add(str(column))
+        missing = {
+            table: sorted(columns - actual[table])
+            for table, columns in self.REQUIRED_COLUMNS.items()
+            if columns - actual[table]
+        }
+        if missing:
+            raise SchemaValidationError(f"PostgreSQL schema missing required columns: {missing}")
+        checkpoint_default = str((default_row or [""])[0] or "")
+        if "graph-runtime-v1" not in checkpoint_default:
+            raise SchemaValidationError(
+                "agent_checkpoints.checkpoint_version default must be graph-runtime-v1"
+            )

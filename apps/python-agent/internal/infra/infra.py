@@ -11,7 +11,11 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from config.config import APIConfig
-from internal.infra.migrations import PostgresSchemaMigrator, SchemaMigration
+from internal.infra.migrations import (
+    PostgresSchemaMigrator,
+    PostgresSchemaValidator,
+    SchemaMigration,
+)
 from internal.security.persistence import (
     sanitize_persisted_json,
     sanitize_persisted_text,
@@ -540,9 +544,9 @@ class Infrastructure:
             self._pg.autocommit = True
             with self._pg.cursor() as cur:
                 cur.execute("SELECT 1")
-            self.ready.postgresql = "connected"
-            self._init_pg_schema()
+            self._apply_pg_schema_mode()
             self._detect_pg_column_types()
+            self.ready.postgresql = "connected"
             logger.info(
                 "✅ PostgreSQL 已连接: host=%s port=%s database=%s user=%s",
                 self.cfg.pg_host,
@@ -552,7 +556,27 @@ class Infrastructure:
             )
         except Exception as e:
             logger.warning("⚠️  PostgreSQL 连接失败: %s", e)
+            connection = self._pg
             self._pg = None
+            if connection is not None:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+
+    def _apply_pg_schema_mode(self):
+        mode = str(getattr(self.cfg, "schema_mode", "bootstrap") or "bootstrap").strip().lower()
+        if mode == "bootstrap":
+            self._init_pg_schema()
+            return
+        if mode == "validate":
+            PostgresSchemaValidator(self._pg).validate()
+            logger.info("✅ PostgreSQL Schema 已通过只读校验")
+            return
+        if mode == "disabled":
+            logger.info("ℹ️  PostgreSQL Schema 管理已禁用")
+            return
+        raise ValueError(f"unsupported PostgreSQL schema mode: {mode}")
 
     def _init_pg_schema(self):
         if not self._pg:
