@@ -30,8 +30,11 @@ public class RequestCorrelationFilter implements WebFilter {
                     headers.set(TRACE_ID, traceId);
                 })
                 .build();
-        exchange.getResponse().getHeaders().set(REQUEST_ID, requestId);
-        exchange.getResponse().getHeaders().set(TRACE_ID, traceId);
+        exchange.getResponse().beforeCommit(() -> {
+            exchange.getResponse().getHeaders().set(REQUEST_ID, requestId);
+            exchange.getResponse().getHeaders().set(TRACE_ID, traceId);
+            return Mono.empty();
+        });
         return chain.filter(exchange.mutate().request(request).build());
     }
 

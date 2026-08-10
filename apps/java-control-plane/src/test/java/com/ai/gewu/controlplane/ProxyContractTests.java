@@ -311,6 +311,8 @@ class ProxyContractTests {
         private void proxyContract(HttpExchange exchange) throws IOException {
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.getResponseHeaders().add("X-Upstream-Header", "preserved");
+            exchange.getResponseHeaders().add("X-Request-ID", "upstream-must-not-replace-entry-id");
+            exchange.getResponseHeaders().add("X-Trace-ID", "upstream-must-not-replace-entry-trace");
             exchange.getResponseHeaders().add("Set-Cookie", "runtime=python; Path=/");
             byte[] body = "{\"proxied\":true}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(207, body.length);
