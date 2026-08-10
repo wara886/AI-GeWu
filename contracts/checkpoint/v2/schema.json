@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-gewu.local/contracts/checkpoint/graph-runtime-v2.schema.json",
+  "title": "GeWu graph-runtime-v2 simple analysis shadow checkpoint",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "attempts",
+    "capability",
+    "checkpoint_version",
+    "node_statuses",
+    "normalized_input",
+    "output",
+    "run_status"
+  ],
+  "properties": {
+    "attempts": {
+      "type": "object",
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    },
+    "capability": {"const": "simple_analysis"},
+    "checkpoint_version": {"const": "graph-runtime-v2"},
+    "node_statuses": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": ["pending", "running", "done", "failed", "cancelled"]
+      }
+    },
+    "normalized_input": {"type": "string"},
+    "output": {"type": "string"},
+    "run_status": {
+      "enum": [
+        "created",
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted",
+        "waiting_for_user"
+      ]
+    }
+  }
+}

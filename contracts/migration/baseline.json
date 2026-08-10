@@ -17,9 +17,9 @@
   },
   "current_release_gate": {
     "status": "passed",
-    "python_tests": 971,
+    "python_tests": 972,
     "agent_eval_tests": 246,
-    "java_tests": 17,
+    "java_tests": 24,
     "vue_tests": 15,
     "verified_on": "2026-08-10"
   },

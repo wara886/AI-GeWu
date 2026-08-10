@@ -1,0 +1,113 @@
+{
+  "capability": "simple_analysis",
+  "cases": [
+    {
+      "expected_provider_calls": 1,
+      "expected_status": "completed",
+      "input": "  Analyze Agent Runtime  ",
+      "max_attempts": 1,
+      "name": "success",
+      "provider_plan": [
+        "completed"
+      ]
+    },
+    {
+      "expected_provider_calls": 2,
+      "expected_status": "completed",
+      "input": "Analyze Agent Runtime",
+      "max_attempts": 2,
+      "name": "safe_retry_success",
+      "provider_plan": [
+        "safe_to_retry",
+        "completed"
+      ]
+    },
+    {
+      "expected_provider_calls": 2,
+      "expected_status": "failed",
+      "input": "Analyze Agent Runtime",
+      "max_attempts": 2,
+      "name": "safe_retry_exhausted",
+      "provider_plan": [
+        "safe_to_retry",
+        "safe_to_retry"
+      ]
+    },
+    {
+      "expected_provider_calls": 1,
+      "expected_status": "failed",
+      "input": "Analyze Agent Runtime",
+      "max_attempts": 2,
+      "name": "non_retryable_failure",
+      "provider_plan": [
+        "failed"
+      ]
+    },
+    {
+      "expected_provider_calls": 1,
+      "expected_status": "interrupted",
+      "input": "Analyze Agent Runtime",
+      "max_attempts": 2,
+      "name": "unknown_outcome",
+      "provider_plan": [
+        "unknown"
+      ]
+    },
+    {
+      "cancel_before_start": true,
+      "expected_provider_calls": 0,
+      "expected_status": "cancelled",
+      "input": "Analyze Agent Runtime",
+      "max_attempts": 1,
+      "name": "cancel_before_start",
+      "provider_plan": []
+    },
+    {
+      "expected_provider_calls": 0,
+      "expected_status": "failed",
+      "input": "   ",
+      "max_attempts": 1,
+      "name": "empty_input",
+      "provider_plan": []
+    },
+    {
+      "expected_provider_calls": 1,
+      "expected_status": "completed",
+      "input": "Analyze Agent Runtime",
+      "max_attempts": 1,
+      "name": "resume_pending",
+      "provider_plan": [
+        "completed"
+      ],
+      "resume_mode": "PENDING"
+    },
+    {
+      "expected_provider_calls": 1,
+      "expected_status": "completed",
+      "input": "Analyze Agent Runtime",
+      "max_attempts": 2,
+      "name": "resume_running_safe",
+      "provider_plan": [
+        "completed"
+      ],
+      "resume_mode": "RUNNING_SAFE"
+    },
+    {
+      "expected_provider_calls": 0,
+      "expected_status": "completed",
+      "input": "Analyze Agent Runtime",
+      "max_attempts": 1,
+      "name": "resume_done_skip",
+      "provider_plan": [],
+      "resume_mode": "DONE_SKIP"
+    }
+  ],
+  "production_side_effects": 0,
+  "provider": "fake_or_recorded_only",
+  "schema_version": 1,
+  "topological_order": [
+    "validate_and_normalize",
+    "generate_analysis",
+    "finalize_result"
+  ]
+}

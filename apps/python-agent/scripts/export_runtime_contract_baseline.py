@@ -16,6 +16,8 @@ REPOSITORY_ROOT = APP_ROOT.parents[1]
 CHECKPOINT_OUTPUT_ROOT = REPOSITORY_ROOT / "contracts" / "checkpoint" / "v1"
 SSE_OUTPUT_ROOT = REPOSITORY_ROOT / "contracts" / "sse" / "v1"
 DATABASE_OUTPUT_ROOT = REPOSITORY_ROOT / "contracts" / "database" / "v1"
+SHADOW_OUTPUT_ROOT = REPOSITORY_ROOT / "contracts" / "shadow" / "v1"
+CHECKPOINT_V2_OUTPUT_ROOT = REPOSITORY_ROOT / "contracts" / "checkpoint" / "v2" / "golden"
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
@@ -320,11 +322,88 @@ def export_database_baseline(output_root: Path = DATABASE_OUTPUT_ROOT) -> dict[s
     return manifest
 
 
+SHADOW_CASES = [
+    {"name": "success", "input": "  Analyze Agent Runtime  ", "provider_plan": ["completed"], "max_attempts": 1, "expected_status": "completed", "expected_provider_calls": 1},
+    {"name": "safe_retry_success", "input": "Analyze Agent Runtime", "provider_plan": ["safe_to_retry", "completed"], "max_attempts": 2, "expected_status": "completed", "expected_provider_calls": 2},
+    {"name": "safe_retry_exhausted", "input": "Analyze Agent Runtime", "provider_plan": ["safe_to_retry", "safe_to_retry"], "max_attempts": 2, "expected_status": "failed", "expected_provider_calls": 2},
+    {"name": "non_retryable_failure", "input": "Analyze Agent Runtime", "provider_plan": ["failed"], "max_attempts": 2, "expected_status": "failed", "expected_provider_calls": 1},
+    {"name": "unknown_outcome", "input": "Analyze Agent Runtime", "provider_plan": ["unknown"], "max_attempts": 2, "expected_status": "interrupted", "expected_provider_calls": 1},
+    {"name": "cancel_before_start", "input": "Analyze Agent Runtime", "provider_plan": [], "cancel_before_start": True, "max_attempts": 1, "expected_status": "cancelled", "expected_provider_calls": 0},
+    {"name": "empty_input", "input": "   ", "provider_plan": [], "max_attempts": 1, "expected_status": "failed", "expected_provider_calls": 0},
+    {"name": "resume_pending", "input": "Analyze Agent Runtime", "provider_plan": ["completed"], "resume_mode": "PENDING", "max_attempts": 1, "expected_status": "completed", "expected_provider_calls": 1},
+    {"name": "resume_running_safe", "input": "Analyze Agent Runtime", "provider_plan": ["completed"], "resume_mode": "RUNNING_SAFE", "max_attempts": 2, "expected_status": "completed", "expected_provider_calls": 1},
+    {"name": "resume_done_skip", "input": "Analyze Agent Runtime", "provider_plan": [], "resume_mode": "DONE_SKIP", "max_attempts": 1, "expected_status": "completed", "expected_provider_calls": 0},
+]
+
+
+def export_shadow_contract(
+    output_root: Path = SHADOW_OUTPUT_ROOT,
+    checkpoint_root: Path = CHECKPOINT_V2_OUTPUT_ROOT,
+) -> dict[str, Any]:
+    graph = TaskGraph([
+        GraphNode("validate_and_normalize", "Validate and normalize", "java.pure"),
+        GraphNode("generate_analysis", "Generate analysis", "python.ai", depends_on=["validate_and_normalize"]),
+        GraphNode("finalize_result", "Finalize result", "java.transactional", depends_on=["generate_analysis"]),
+    ])
+    contract = {
+        "schema_version": 1,
+        "capability": "simple_analysis",
+        "provider": "fake_or_recorded_only",
+        "production_side_effects": 0,
+        "topological_order": [node for level in graph.topological_levels() for node in level],
+        "cases": SHADOW_CASES,
+    }
+    output_root.mkdir(parents=True, exist_ok=True)
+    output_root.joinpath("simple-analysis.json").write_text(
+        json.dumps(contract, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+
+    checkpoint = {
+        "attempts": {
+            "finalize_result": 1,
+            "generate_analysis": 1,
+            "validate_and_normalize": 1,
+        },
+        "capability": "simple_analysis",
+        "checkpoint_version": "graph-runtime-v2",
+        "node_statuses": {
+            "finalize_result": "done",
+            "generate_analysis": "done",
+            "validate_and_normalize": "done",
+        },
+        "normalized_input": "analyze agent runtime",
+        "output": "recorded analysis",
+        "run_status": "completed",
+    }
+    canonical_json = json.dumps(
+        checkpoint,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    golden = {
+        "schema_version": 1,
+        "canonical_json": canonical_json,
+        "sha256": hashlib.sha256(canonical_json.encode("utf-8")).hexdigest(),
+        "value": checkpoint,
+    }
+    checkpoint_root.mkdir(parents=True, exist_ok=True)
+    checkpoint_root.joinpath("simple-analysis.json").write_text(
+        json.dumps(golden, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    return contract
+
+
 if __name__ == "__main__":
     checkpoints = export_checkpoint_fixtures()
     sse = export_sse_fixtures()
     database = export_database_baseline()
+    shadow = export_shadow_contract()
     print(
         "RUNTIME_CONTRACT_BASELINE_OK "
-        f"checkpoints={len(checkpoints)} sse={len(sse)} tables={len(database['tables'])}"
+        f"checkpoints={len(checkpoints)} sse={len(sse)} tables={len(database['tables'])} "
+        f"shadow_cases={len(shadow['cases'])}"
     )

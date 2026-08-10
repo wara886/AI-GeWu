@@ -1,0 +1,22 @@
+{
+  "canonical_json": "{\"attempts\":{\"finalize_result\":1,\"generate_analysis\":1,\"validate_and_normalize\":1},\"capability\":\"simple_analysis\",\"checkpoint_version\":\"graph-runtime-v2\",\"node_statuses\":{\"finalize_result\":\"done\",\"generate_analysis\":\"done\",\"validate_and_normalize\":\"done\"},\"normalized_input\":\"analyze agent runtime\",\"output\":\"recorded analysis\",\"run_status\":\"completed\"}",
+  "schema_version": 1,
+  "sha256": "d633d3cffa8505fbbb97260a8742c3af6bc90bbb55b060dba5ae3f17c3acb440",
+  "value": {
+    "attempts": {
+      "finalize_result": 1,
+      "generate_analysis": 1,
+      "validate_and_normalize": 1
+    },
+    "capability": "simple_analysis",
+    "checkpoint_version": "graph-runtime-v2",
+    "node_statuses": {
+      "finalize_result": "done",
+      "generate_analysis": "done",
+      "validate_and_normalize": "done"
+    },
+    "normalized_input": "analyze agent runtime",
+    "output": "recorded analysis",
+    "run_status": "completed"
+  }
+}

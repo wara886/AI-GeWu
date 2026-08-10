@@ -83,3 +83,22 @@ def test_database_baseline_is_captured_from_python_schema_migrator(tmp_path):
     )
     assert "checkpoint_version TEXT NOT NULL DEFAULT 'graph-runtime-v1'" in ddl
     assert manifest["sha256"] == MODULE.hashlib.sha256(ddl.encode("utf-8")).hexdigest()
+
+
+def test_m2_shadow_contract_is_deterministic_and_has_no_production_side_effects(tmp_path):
+    contract = MODULE.export_shadow_contract(tmp_path / "shadow", tmp_path / "checkpoint")
+    golden = json.loads(
+        (tmp_path / "checkpoint" / "simple-analysis.json").read_text(encoding="utf-8")
+    )
+
+    assert contract["topological_order"] == [
+        "validate_and_normalize",
+        "generate_analysis",
+        "finalize_result",
+    ]
+    assert len(contract["cases"]) == 10
+    assert contract["production_side_effects"] == 0
+    assert golden["value"]["checkpoint_version"] == "graph-runtime-v2"
+    assert golden["sha256"] == MODULE.hashlib.sha256(
+        golden["canonical_json"].encode("utf-8")
+    ).hexdigest()
