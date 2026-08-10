@@ -131,6 +131,7 @@ def test_finalize_reports_partial_compound_route_coverage():
     assert result["actual_routes"] == ["web"]
     assert result["route_comparison"] == "partial"
     assert result["planned_route_coverage"] == 0.5
+    assert result["decision_trace"]["diagnosis"] == "route_disagreement"
 
 
 def test_finalize_hybrid_matches_rag_and_web_plan():

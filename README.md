@@ -146,6 +146,15 @@ DEEPSEEK_API_KEY=
 DEEPSEEK_BASE_URL=https://api.deepseek.com
 DEEPSEEK_MODEL=deepseek-chat
 
+# 仅限宿主机：Provider 账户只允许 Codex 官方客户端时
+AGI_LLM_API_URL=https://provider.example/v1/chat/completions
+AGI_LLM_API_KEY=your-key
+AGI_LLM_MODEL=gpt-5.6-terra
+AGI_LLM_PROVIDER=openai-compatible
+AGI_LLM_TRANSPORT=codex-responses-cli
+AGI_CODEX_CLI_PATH=/Applications/ChatGPT.app/Contents/Resources/codex
+AGI_LLM_REASONING_EFFORT=medium
+
 # 联网增强
 TAVILY_API_KEY=your-key
 
@@ -159,6 +168,11 @@ AGI_NEO4J_PASSWORD=<random-password>
 AGI_MINIO_ACCESS_KEY=<random-access-key>
 AGI_MINIO_SECRET_KEY=<random-secret-key>
 ```
+
+`codex-responses-cli` 会通过官方 Codex Responses 客户端调用模型，适用于仅允许
+Codex 官方客户端的账户。Codex CLI 必须已使用与应用一致的凭据完成认证。该模式依赖
+宿主机上的 Codex 可执行文件，不适用于当前 Docker 应用容器；普通兼容供应商继续使用
+默认的 `chat-completions` transport。
 
 ### 3. 启动基础设施
 

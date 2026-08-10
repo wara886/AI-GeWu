@@ -5,44 +5,18 @@ import time
 from typing import Any, Callable, Dict, Iterable
 
 from internal.agent.compound_intent import plan_intents
-
-
-_MODE_ROUTES = {
-    "chat": ("chat",),
-    "rag": ("rag",),
-    "web": ("web",),
-    "hybrid": ("rag", "web"),
-    "tool": ("tool",),
-    "react": ("tool",),
-    "skill": ("skill",),
-    "subagents": ("subagents",),
-}
-
-_CONTEXT_ROUTE_LOCKS = {
-    "chat",
-    "rag",
-    "web",
-    "tool",
-    "skill",
-    "memory",
-    "multimodal",
-}
-
-_SAFE_INTENT_OVERRIDES = {
-    "chat",
-    "rag",
-    "web",
-    "hybrid",
-    "tool",
-    "skill",
-    "subagents",
-    "learning_plan",
-    "custom",
-}
+from internal.agent.intent_contract import (
+    CONTEXT_ROUTE_LOCKS,
+    MODE_ROUTES,
+    SAFE_INTENT_OVERRIDES,
+    normalize_routes,
+    routes_for_mode,
+)
+from internal.agent.intent_observability import build_decision_trace
 
 
 def _unique(values: Iterable[str]) -> list[str]:
-    return list(dict.fromkeys(str(value or "").strip() for value in values if str(value or "").strip()))
+    return normalize_routes(values)
 
 
 def _query_fingerprint(query: str) -> Dict[str, Any]:
@@ -66,17 +40,17 @@ def _effective_routes(
     rag_loaded = bool(context.get("rag_loaded", True))
     conflicts: list[str] = []
 
-    if route_lock in _CONTEXT_ROUTE_LOCKS:
+    if route_lock in CONTEXT_ROUTE_LOCKS:
         routes = [route_lock]
         source = "deterministic_route_lock"
     elif selected_tools:
         routes = ["web"] if set(selected_tools) == {"search_web"} else ["tool"]
         source = "selected_tools"
-    elif intent_override in _SAFE_INTENT_OVERRIDES and intent_override != "custom":
+    elif intent_override in SAFE_INTENT_OVERRIDES and intent_override != "custom":
         if intent_override == "learning_plan":
             routes = ["rag"] if use_rag and rag_loaded else ["chat"]
         else:
-            routes = list(_MODE_ROUTES.get(intent_override, (intent_override,)))
+            routes = list(MODE_ROUTES.get(intent_override, (intent_override,)))
         source = "intent_override"
     elif use_rag or use_web:
         routes = []
@@ -95,7 +69,7 @@ def _effective_routes(
         source = "text_plan"
 
     constraints = set(global_constraints)
-    if route_lock not in _CONTEXT_ROUTE_LOCKS and {"no_network", "knowledge_only"} & constraints:
+    if route_lock not in CONTEXT_ROUTE_LOCKS and {"no_network", "knowledge_only"} & constraints:
         if "web" in routes:
             routes = [route for route in routes if route != "web"]
             conflicts.append("web_forbidden_by_query")
@@ -139,9 +113,9 @@ def build_intent_shadow(
         "rag_loaded": bool(context.get("rag_loaded", True)),
         "explicit": bool(context.get("explicit", False)),
         "selected_tool_count": len(_unique(context.get("selected_tools") or [])),
-        "intent_override": intent_override if intent_override in _SAFE_INTENT_OVERRIDES else ("other" if intent_override else ""),
+        "intent_override": intent_override if intent_override in SAFE_INTENT_OVERRIDES else ("other" if intent_override else ""),
         "multimodal_context_count": max(0, int(context.get("multimodal_context_count") or 0)),
-        "route_lock": route_lock if route_lock in _CONTEXT_ROUTE_LOCKS else ("other" if route_lock else ""),
+        "route_lock": route_lock if route_lock in CONTEXT_ROUTE_LOCKS else ("other" if route_lock else ""),
     }
     try:
         plan = plan_intents(query)
@@ -207,7 +181,7 @@ def finalize_intent_shadow(shadow: Dict[str, Any], actual_mode: str) -> Dict[str
     if mode == "learning_plan":
         actual_routes = ["rag"] if request_context.get("use_rag") else ["chat"]
     else:
-        actual_routes = list(_MODE_ROUTES.get(mode, (mode,)))
+        actual_routes = routes_for_mode(mode)
     if int(request_context.get("multimodal_context_count") or 0) > 0:
         actual_routes.append("multimodal")
     planned_routes = _unique(result.get("effective_planned_routes") or result.get("planned_routes") or [])
@@ -235,6 +209,7 @@ def finalize_intent_shadow(shadow: Dict[str, Any], actual_mode: str) -> Dict[str
         "route_comparison": comparison,
         "planned_route_coverage": round(route_coverage, 4),
     })
+    result["decision_trace"] = build_decision_trace(result)
     return result
 
 

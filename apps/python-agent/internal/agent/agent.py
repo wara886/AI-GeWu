@@ -813,7 +813,7 @@ class UnifiedAgent:
         runtime = self._start_runtime(query, getattr(opts, "runtime_task_id", ""))
         runtime.parent_task_id = str(getattr(opts, "parent_task_id", "") or "")
         skill_route = self._preferred_skill_route(query)
-        intent_result = self._unknown_explicit_skill_intent(
+        intent_result = self._unknown_selected_tool_intent(opts) or self._unknown_explicit_skill_intent(
             query,
             user_id=user_id,
             skill_route=skill_route,
@@ -1107,6 +1107,11 @@ class UnifiedAgent:
             return {}
         if self._priority_direct_tools(query):
             return {}
+        if self._active_context_resolves_query(
+            query,
+            getattr(opts, "multimodal_context", None) or [],
+        ):
+            return {}
         try:
             local = getattr(self, "_request_local", None)
             user_id = getattr(local, "user_id", "default_user") if local is not None else "default_user"
@@ -1131,6 +1136,67 @@ class UnifiedAgent:
             rag_loaded=bool(getattr(self.rag, "loaded", False)),
         )
         return result.to_dict() if result.need_clarification else {}
+
+    @staticmethod
+    def _query_uses_active_context(query: str) -> bool:
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        return any(marker in compact for marker in (
+            "这张图", "这幅图", "这个图片", "这份文件", "这个文件",
+            "这篇", "这段代码", "这个附件", "它", "上述内容",
+        ))
+
+    @classmethod
+    def _active_context_resolves_query(
+        cls,
+        query: str,
+        contexts: List[Dict[str, Any]],
+    ) -> bool:
+        if not contexts or not cls._query_uses_active_context(query):
+            return False
+        if len(contexts) == 1:
+            return True
+
+        compact = re.sub(r"\s+", "", str(query or "").lower())
+        if any(marker in compact for marker in ("这张图", "这幅图", "这个图片")):
+            image_count = sum(
+                str(item.get("kind") or "").lower() == "image"
+                or str(item.get("mime_type") or item.get("content_type") or "")
+                .lower()
+                .startswith("image/")
+                for item in contexts
+            )
+            return image_count == 1
+        return False
+
+    def _unknown_selected_tool_intent(self, opts: ChatOptions) -> Dict[str, Any]:
+        selected = list(dict.fromkeys(
+            str(item or "").strip()
+            for item in (getattr(opts, "selected_tools", None) or [])
+            if str(item or "").strip()
+        ))
+        if not selected:
+            return {}
+        available = self._available_tool_map()
+        unavailable = [name for name in selected if name not in available]
+        if not unavailable:
+            return {}
+        names = "、".join(f"`{name}`" for name in unavailable)
+        return {
+            "intent": "unsupported",
+            "status": "unsupported",
+            "confidence": 1.0,
+            "need_clarification": True,
+            "reason": "selected_tool_unavailable",
+            "missing_required_fields": [],
+            "candidates": [{
+                "label": "不使用工具，直接回答",
+                "intent": "chat",
+                "description": "移除不可用工具后，由通用模型处理当前问题。",
+                "use_rag": False,
+                "selected_tools": [],
+            }],
+            "message": f"当前会话无法使用已选择的工具：{names}。请取消这些工具，或选择可用工具后重试。",
+        }
 
     def _should_auto_use_rag(self, query: str, opts: ChatOptions) -> bool:
         if bool(getattr(opts, "use_rag", False)) or bool(getattr(opts, "use_web", False)):

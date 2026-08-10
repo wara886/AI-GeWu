@@ -89,6 +89,8 @@ class APIConfig:
         self.llm_api_key = ""
         self.llm_model = ""
         self.llm_provider = ""
+        self.llm_transport = "chat-completions"
+        self.codex_cli_path = "/Applications/ChatGPT.app/Contents/Resources/codex"
         self.temperature = 0.7
         self.llm_timeout_s = 60
         self.llm_reasoning_effort = ""
@@ -588,6 +590,8 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     c.llm_api_key = os.environ.get("AGI_LLM_API_KEY", c.llm_api_key)
     c.llm_model = os.environ.get("AGI_LLM_MODEL", c.llm_model)
     c.llm_provider = os.environ.get("AGI_LLM_PROVIDER", c.llm_provider)
+    c.llm_transport = os.environ.get("AGI_LLM_TRANSPORT", c.llm_transport)
+    c.codex_cli_path = os.environ.get("AGI_CODEX_CLI_PATH", c.codex_cli_path)
     c.llm_timeout_s = _env_int("AGI_LLM_TIMEOUT_S", c.llm_timeout_s)
     c.llm_reasoning_effort = os.environ.get("AGI_LLM_REASONING_EFFORT", c.llm_reasoning_effort)
     c.context_budget_enabled = _env_bool(
@@ -1071,6 +1075,10 @@ def default_config(config_path: Optional[str] = None) -> APIConfig:
     ))
     c.skillhub_data_dir = os.path.abspath(os.path.expanduser(c.skillhub_data_dir or os.path.join(PROJECT_ROOT, "data", "skillhub")))
     c.llm_provider = (c.llm_provider or "").strip()
+    c.llm_transport = (c.llm_transport or "chat-completions").strip().lower()
+    if c.llm_transport not in {"chat-completions", "codex-responses-cli"}:
+        logger.warning("忽略无效 LLM transport AGI_LLM_TRANSPORT=%r", c.llm_transport)
+        c.llm_transport = "chat-completions"
     c.llm_reasoning_effort = (c.llm_reasoning_effort or "").strip().lower()
     if c.llm_reasoning_effort not in {"", "low", "medium", "high"}:
         logger.warning("忽略无效推理强度 AGI_LLM_REASONING_EFFORT=%r", c.llm_reasoning_effort)

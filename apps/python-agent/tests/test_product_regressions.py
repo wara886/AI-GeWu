@@ -165,10 +165,23 @@ class ProductBlackboxRegressionTests(unittest.TestCase):
             answer = Client(cfg).chat_json(
                 [Message(role="user", content="parse")],
                 temperature=0.0,
+                json_schema={
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {},
+                },
             )
 
         self.assertEqual(answer, "{}")
-        self.assertEqual(post.call_args.kwargs["json"]["temperature"], 0.0)
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["temperature"], 0.0)
+        self.assertEqual(payload["response_format"]["type"], "json_schema")
+        self.assertTrue(payload["response_format"]["json_schema"]["strict"])
+        self.assertFalse(
+            payload["response_format"]["json_schema"]["schema"][
+                "additionalProperties"
+            ]
+        )
 
     def test_reasoning_chat_aggregates_stream_to_avoid_non_stream_gateway_timeout(self):
         from internal.llm.llm import Client, Message

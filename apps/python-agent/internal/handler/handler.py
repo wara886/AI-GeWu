@@ -2519,6 +2519,7 @@ def setup_routes(agent: UnifiedAgent, inf: Infrastructure, cfg: APIConfig) -> Fa
             "llm_timeout_s": cfg.llm_timeout_s,
             "embedding": cfg.embedding_model,
             "llm_provider": cfg.llm_provider,
+            "llm_transport": str(getattr(cfg, "llm_transport", "chat-completions") or "chat-completions"),
             "vision": (
                 agent.llm.vision_provider_status()
                 if callable(getattr(agent.llm, "vision_provider_status", None))

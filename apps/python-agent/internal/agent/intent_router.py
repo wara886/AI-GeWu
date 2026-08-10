@@ -29,6 +29,9 @@ class IntentResult:
     confidence: float = 1.0
     need_clarification: bool = False
     reason: str = ""
+    status: str = "resolved"
+    message: str = ""
+    missing_required_fields: List[str] = field(default_factory=list)
     candidates: List[IntentCandidate] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -37,6 +40,9 @@ class IntentResult:
             "confidence": round(float(self.confidence), 3),
             "need_clarification": bool(self.need_clarification),
             "reason": self.reason,
+            "status": self.status,
+            "message": self.message,
+            "missing_required_fields": list(self.missing_required_fields),
             "candidates": [candidate.to_dict() for candidate in self.candidates],
         }
 
@@ -72,7 +78,7 @@ def classify_intent(
         signals.add("learning")
     if _has_knowledge_signal(compact):
         signals.add("knowledge")
-    if _has_action_signal(compact):
+    if _is_underspecified_action_request(compact):
         signals.add("action")
     if _is_product_policy_question(compact):
         return IntentResult(intent="chat", confidence=0.86)
@@ -164,6 +170,23 @@ def _has_knowledge_signal(compact: str) -> bool:
 
 def _has_action_signal(compact: str) -> bool:
     return any(marker in compact for marker in ("帮我处理", "执行", "运行", "调用工具", "自动处理"))
+
+
+def _is_underspecified_action_request(compact: str) -> bool:
+    normalized = re.sub(r"[。！？!?，,；;：:]+$", "", compact)
+    for prefix in ("请", "请你", "麻烦", "麻烦你", "帮我"):
+        if normalized.startswith(prefix):
+            normalized = normalized[len(prefix):]
+            break
+    if normalized in {
+        "处理", "处理一下", "执行", "执行一下", "运行", "运行一下",
+        "调用工具", "自动处理", "运行这段代码", "执行这段代码",
+    }:
+        return True
+    return bool(re.fullmatch(
+        r"(?:处理|执行|运行|分析|删除)(?:它|这个|该项|该文件|这篇|这份|这段代码)",
+        normalized,
+    ))
 
 
 def _has_meta_conflict_signal(compact: str) -> bool:

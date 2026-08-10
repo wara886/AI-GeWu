@@ -12,6 +12,10 @@ from typing import Any, Dict, Iterator, List, Optional
 import requests
 
 from config.config import APIConfig
+from internal.llm.codex_responses_cli import (
+    CODEX_RESPONSES_CLI_TRANSPORT,
+    CodexResponsesCLI,
+)
 from internal.llm.local_embedding import LocalBGEEmbedder
 from internal.llm.provider_router import ProviderRoutingError, VisionProviderRouter
 from internal.promptctx import TokenBudgetManager
@@ -43,6 +47,17 @@ class Client:
         self._provider_blocked_until = 0.0
         self._provider_block_reason = ""
         self._vision_router = VisionProviderRouter.from_config(cfg)
+        self._codex_cli = (
+            CodexResponsesCLI(
+                executable=str(getattr(cfg, "codex_cli_path", "") or ""),
+                model=str(getattr(cfg, "llm_model", "") or ""),
+                api_url=str(getattr(cfg, "llm_api_url", "") or ""),
+                reasoning_effort=str(getattr(cfg, "llm_reasoning_effort", "") or ""),
+                timeout_s=self._timeout,
+            )
+            if self._uses_codex_cli()
+            else None
+        )
         self._vision_route_local = threading.local()
         self._context_budget = TokenBudgetManager(
             model=str(getattr(cfg, "llm_model", "") or ""),
@@ -78,6 +93,8 @@ class Client:
         if self._provider_is_blocked():
             return MODEL_UNAVAILABLE_MESSAGE
         try:
+            if self._codex_cli is not None:
+                return self._call_codex_cli(system_prompt, messages, context_budget=budget)
             # Reasoning gateways may terminate a long non-streaming request
             # before the model produces its first byte (for example HTTP 524).
             # Aggregate SSE internally for ordinary chat while keeping the
@@ -102,6 +119,7 @@ class Client:
         *,
         max_completion_tokens: int = 4096,
         temperature: Optional[float] = None,
+        json_schema: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Request a strict JSON object and surface transport failures to callers."""
         input_budget = max(
@@ -118,10 +136,28 @@ class Client:
             answer = self._mock(messages)
             self._record_api_usage(None, messages, system_prompt, answer, context_budget=budget)
             return answer
+        if self._codex_cli is not None:
+            return self._call_codex_cli(
+                system_prompt,
+                messages,
+                json_schema=json_schema,
+                json_output=True,
+                context_budget=budget,
+            )
+        response_format = {"type": "json_object"}
+        if json_schema:
+            response_format = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "structured_response",
+                    "strict": True,
+                    "schema": json_schema,
+                },
+            }
         return self._call_chat(
             system_prompt,
             messages,
-            response_format={"type": "json_object"},
+            response_format=response_format,
             max_completion_tokens=max(512, int(max_completion_tokens or 4096)),
             disable_thinking=True,
             temperature=temperature,
@@ -140,6 +176,10 @@ class Client:
             yield from _chunk_text(MODEL_UNAVAILABLE_MESSAGE)
             return
         try:
+            if self._codex_cli is not None:
+                answer = self._call_codex_cli(system_prompt, messages, context_budget=budget)
+                yield from _chunk_text(answer)
+                return
             yielded = False
             for chunk in self._call_chat_stream(
                 system_prompt,
@@ -423,6 +463,40 @@ class Client:
         effort = str(getattr(self.cfg, "llm_reasoning_effort", "") or "").strip().lower()
         if effort in {"low", "medium", "high"}:
             payload["reasoning_effort"] = effort
+
+    def _uses_codex_cli(self) -> bool:
+        return (
+            str(getattr(self.cfg, "llm_transport", "chat-completions") or "")
+            .strip()
+            .lower()
+            == CODEX_RESPONSES_CLI_TRANSPORT
+        )
+
+    def _call_codex_cli(
+        self,
+        system_prompt: str,
+        messages: List[Message],
+        *,
+        json_schema: Optional[Dict[str, Any]] = None,
+        json_output: bool = False,
+        context_budget: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        if self._codex_cli is None:
+            raise RuntimeError("Codex Responses CLI transport is not configured")
+        result = self._codex_cli.complete(
+            system_prompt=system_prompt,
+            messages=[{"role": item.role, "content": item.content} for item in messages],
+            json_schema=json_schema,
+            json_output=json_output,
+        )
+        self._record_api_usage(
+            result.usage,
+            messages,
+            system_prompt,
+            result.text,
+            context_budget=context_budget,
+        )
+        return result.text
 
     def _provider_is_blocked(self) -> bool:
         with self._provider_state_lock:
