@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,6 +20,7 @@ BASELINE_PATH = APP_ROOT / "config" / "release_baseline.json"
 AGENT_EVAL_ROOT = REPO_ROOT / "benchmarks" / "agent-eval"
 VUE_ROOT = APP_ROOT / "frontend" / "vue-tools"
 VUE_BUILD_ROOT = APP_ROOT / "frontend" / "assets" / "vue-tools"
+JAVA_CONTROL_PLANE_ROOT = REPO_ROOT / "apps" / "java-control-plane"
 LICENSE_PATH = REPO_ROOT / "LICENSE"
 
 
@@ -98,6 +100,15 @@ def _probe_llm_provider(base_url: str) -> None:
         raise RuntimeError("LLM provider returned an empty preflight answer")
 
 
+def _java_test_command() -> List[str]:
+    command = [str(JAVA_CONTROL_PLANE_ROOT / "mvnw")]
+    settings = os.environ.get("GEWU_MAVEN_SETTINGS", "").strip()
+    if settings:
+        command.extend(["-s", settings])
+    command.append("test")
+    return command
+
+
 def _changed_python_files(base_ref: str) -> List[str]:
     completed = subprocess.run(
         ["git", "diff", "--name-only", "--diff-filter=ACMR", base_ref, "--", "*.py"],
@@ -153,6 +164,8 @@ def main() -> int:
             )
         else:
             print("[release-gate] agent-eval-tests (local benchmark workspace not present)")
+        if JAVA_CONTROL_PLANE_ROOT.is_dir():
+            _run("java-control-plane-tests", _java_test_command(), JAVA_CONTROL_PLANE_ROOT)
         _run("vue-tests", ["npm", "test"], VUE_ROOT)
         _run("vue-build", ["npm", "run", "build"], VUE_ROOT)
         _assert_clean_path("vue-build-freshness", VUE_BUILD_ROOT)
