@@ -1,0 +1,15 @@
+event: start
+data: {"message": "生成研究报告", "task_id": "task_fixture_background", "trace_id": "trace_fixture_background"}
+
+event: stage
+data: {"stage": "received", "message": "已收到请求"}
+
+event: stage
+data: {"stage": "queued", "message": "任务已进入后台队列"}
+
+event: final
+data: {"success": true, "mode": "background", "answer": "任务已进入后台队列", "background_task": {"run_id": "run_fixture_background", "status": "queued"}}
+
+event: done
+data: {"success": true, "mode": "background", "answer": "任务已进入后台队列", "background_task": {"run_id": "run_fixture_background", "status": "queued"}}
+

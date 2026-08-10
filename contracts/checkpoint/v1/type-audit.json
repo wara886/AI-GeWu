@@ -1,0 +1,23 @@
+{
+  "audited_fixture_count": 5,
+  "forbidden_python_runtime_types": [
+    "datetime",
+    "Path",
+    "Enum",
+    "Decimal",
+    "tuple",
+    "set",
+    "custom_object"
+  ],
+  "params_allowed_json_types": [
+    "null",
+    "boolean",
+    "number",
+    "string",
+    "array",
+    "object"
+  ],
+  "result": "passed",
+  "schema_version": 1,
+  "validator": "recursive exact-type allowlist plus json.dumps(allow_nan=False)"
+}

@@ -1,0 +1,61 @@
+{
+  "checkpoint_version": "graph-runtime-v1",
+  "executor_version": "graph-executor-v1",
+  "graph": {
+    "edges": [
+      {
+        "from": "retrieve",
+        "to": "answer"
+      }
+    ],
+    "nodes": [
+      {
+        "attempt_count": 1,
+        "depends_on": [
+          "retrieve"
+        ],
+        "error": "",
+        "executor": "chat",
+        "id": "answer",
+        "idempotency_key": "",
+        "input_hash": "426f092843ed86e6ce0cbe86a2d493c3c2751fe00b1525de026c2c313cae3359",
+        "name": "生成",
+        "params": {},
+        "race_group": "",
+        "receipt": {
+          "kind": "result_sha256",
+          "sha256": "f556acb60b2099a6b856622f4b03f7867a7139c8d25a8f5d8004b7cc597292f4"
+        },
+        "result": "result:retrieve:answer",
+        "retry_count": 0,
+        "side_effecting": false,
+        "status": "done"
+      },
+      {
+        "attempt_count": 1,
+        "depends_on": [],
+        "error": "",
+        "executor": "rag",
+        "id": "retrieve",
+        "idempotency_key": "",
+        "input_hash": "937a1ef3d9909f73d5dcf6a0a04421b70b8fa4b22fefd593836e004eb6d19314",
+        "name": "检索",
+        "params": {
+          "query": "contract fixture"
+        },
+        "race_group": "",
+        "receipt": {
+          "kind": "result_sha256",
+          "sha256": "f2e5130c38213f6e237c8c0323d2a7e677c1efdebb164a717c4fb58b42835fa9"
+        },
+        "result": "result:retrieve",
+        "retry_count": 0,
+        "side_effecting": false,
+        "status": "done"
+      }
+    ]
+  },
+  "graph_fingerprint": "37033e268baaa2bd7c32c69ccc2be4ee63f9a2461defbce3020465c6fee594b9",
+  "replan_used": 0,
+  "type": "graph_runtime"
+}

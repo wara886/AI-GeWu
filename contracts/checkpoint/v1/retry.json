@@ -1,0 +1,32 @@
+{
+  "checkpoint_version": "graph-runtime-v1",
+  "executor_version": "graph-executor-v1",
+  "graph": {
+    "edges": [],
+    "nodes": [
+      {
+        "attempt_count": 2,
+        "depends_on": [],
+        "error": "",
+        "executor": "tool",
+        "id": "retryable",
+        "idempotency_key": "",
+        "input_hash": "22c0d346db1d173c9fc418afb24c8db15e49329b222818d44b0129db6d2bf518",
+        "name": "可重试工具",
+        "params": {},
+        "race_group": "",
+        "receipt": {
+          "kind": "result_sha256",
+          "sha256": "e43ac3e0c3deab474332d1c29e34454db244bc4a3f345dce69c666900e157ea0"
+        },
+        "result": "result:retryable",
+        "retry_count": 1,
+        "side_effecting": false,
+        "status": "done"
+      }
+    ]
+  },
+  "graph_fingerprint": "a70d55cf664f5d198b7d335d23ca8fa5f1a623ddce877bf31e2785bafdbc10f9",
+  "replan_used": 0,
+  "type": "graph_runtime"
+}

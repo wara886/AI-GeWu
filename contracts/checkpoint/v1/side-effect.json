@@ -1,0 +1,34 @@
+{
+  "checkpoint_version": "graph-runtime-v1",
+  "executor_version": "graph-executor-v1",
+  "graph": {
+    "edges": [],
+    "nodes": [
+      {
+        "attempt_count": 1,
+        "depends_on": [],
+        "error": "",
+        "executor": "artifact.publish",
+        "id": "publish",
+        "idempotency_key": "fixture-publish-v1",
+        "input_hash": "0c02e30ab68429a8a4cdff026dc085e7abc8adb8331e5203327b24188cb9f792",
+        "name": "发布产物",
+        "params": {
+          "artifact_id": "fixture-artifact"
+        },
+        "race_group": "",
+        "receipt": {
+          "id": "fixture-receipt-1",
+          "kind": "external_receipt"
+        },
+        "result": "published:fixture-artifact",
+        "retry_count": 0,
+        "side_effecting": true,
+        "status": "done"
+      }
+    ]
+  },
+  "graph_fingerprint": "4c94d91c765082da10ee93c59773615545fed25ccb5cbfbb69b27abf80c6fb35",
+  "replan_used": 0,
+  "type": "graph_runtime"
+}

@@ -1,0 +1,24 @@
+event: start
+data: {"message": "你好", "task_id": "task_fixture_success", "trace_id": "trace_fixture_success"}
+
+event: stage
+data: {"stage": "received", "message": "已收到请求"}
+
+event: route
+data: {"mode": "chat"}
+
+event: token
+data: {"content": "你好"}
+
+event: delta
+data: {"text": "你好"}
+
+event: stage
+data: {"stage": "answer", "message": "正在输出回答..."}
+
+event: final
+data: {"success": true, "mode": "chat", "answer": "你好", "task": {"task_id": "task_fixture_success"}}
+
+event: done
+data: {"success": true, "mode": "chat", "answer": "你好", "task": {"task_id": "task_fixture_success"}}
+

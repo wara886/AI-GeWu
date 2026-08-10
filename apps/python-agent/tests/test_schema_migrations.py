@@ -5,6 +5,7 @@ from internal.infra.migrations import (
     SchemaMigration,
     SchemaMigrationError,
 )
+from internal.infra.infra import CHECKPOINT_DEFAULT_MIGRATION, CHECKPOINT_VERSION_DEFAULT
 
 
 class Cursor:
@@ -101,3 +102,22 @@ def test_migrator_rejects_duplicate_or_empty_migrations_before_execution():
         ))
 
     assert connection.executed == []
+
+
+def test_checkpoint_default_migration_repairs_existing_v1_database():
+    connection = Connection(applied=(1,))
+
+    applied = PostgresSchemaMigrator(connection).apply((
+        migration(1),
+        CHECKPOINT_DEFAULT_MIGRATION,
+    ))
+
+    assert CHECKPOINT_VERSION_DEFAULT == "graph-runtime-v1"
+    assert applied == (2,)
+    executed = [statement for statement, _params in connection.executed]
+    assert any(
+        "ALTER TABLE agent_checkpoints ALTER COLUMN checkpoint_version "
+        "SET DEFAULT 'graph-runtime-v1'" in statement
+        for statement in executed
+    )
+    assert connection.applied == {1, 2}

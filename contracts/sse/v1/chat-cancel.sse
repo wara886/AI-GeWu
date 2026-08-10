@@ -1,0 +1,15 @@
+event: start
+data: {"message": "取消样本", "task_id": "task_fixture_cancel", "trace_id": "trace_fixture_cancel"}
+
+event: stage
+data: {"stage": "received", "message": "已收到请求"}
+
+event: route
+data: {"mode": "chat"}
+
+event: final
+data: {"success": true, "mode": "chat", "answer": "任务已取消", "interrupted": true, "task": {"task_id": "task_fixture_cancel", "status": "cancelled"}}
+
+event: done
+data: {"success": true, "mode": "chat", "answer": "任务已取消", "interrupted": true, "task": {"task_id": "task_fixture_cancel", "status": "cancelled"}}
+

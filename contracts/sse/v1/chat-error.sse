@@ -1,0 +1,12 @@
+event: start
+data: {"message": "触发错误样本", "task_id": "task_fixture_error", "trace_id": "trace_fixture_error"}
+
+event: stage
+data: {"stage": "received", "message": "已收到请求"}
+
+event: error
+data: {"message": "fixture error"}
+
+event: done
+data: {"success": false}
+

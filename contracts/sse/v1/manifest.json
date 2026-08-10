@@ -1,0 +1,61 @@
+{
+  "connection_close": "after_terminal_done_event",
+  "endpoint": "/api/chat/stream",
+  "fixtures": {
+    "chat-background.sse": {
+      "event_sequence": [
+        "start",
+        "stage",
+        "stage",
+        "final",
+        "done"
+      ],
+      "terminal_event": "done"
+    },
+    "chat-cancel.sse": {
+      "event_sequence": [
+        "start",
+        "stage",
+        "route",
+        "final",
+        "done"
+      ],
+      "terminal_event": "done"
+    },
+    "chat-error.sse": {
+      "event_sequence": [
+        "start",
+        "stage",
+        "error",
+        "done"
+      ],
+      "terminal_event": "done"
+    },
+    "chat-success.sse": {
+      "event_sequence": [
+        "start",
+        "stage",
+        "route",
+        "token",
+        "delta",
+        "stage",
+        "final",
+        "done"
+      ],
+      "terminal_event": "done"
+    }
+  },
+  "heartbeat": {
+    "event": "heartbeat",
+    "interval_seconds": 2,
+    "only_while_waiting": true
+  },
+  "media_type": "text/event-stream",
+  "response_headers": {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+    "X-Task-ID": "dynamic task identifier"
+  },
+  "schema_version": 1
+}

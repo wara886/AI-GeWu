@@ -1,0 +1,56 @@
+{
+  "checkpoint_version": "graph-runtime-v1",
+  "executor_version": "graph-executor-v1",
+  "graph": {
+    "edges": [
+      {
+        "from": "primary",
+        "to": "fallback"
+      }
+    ],
+    "nodes": [
+      {
+        "attempt_count": 1,
+        "depends_on": [
+          "primary"
+        ],
+        "error": "",
+        "executor": "backup",
+        "id": "fallback",
+        "idempotency_key": "",
+        "input_hash": "ee23907e612525a9db3afab2805a6c0477829ba2b727ee556781e29f88b941d5",
+        "name": "替代来源",
+        "params": {},
+        "race_group": "",
+        "receipt": {
+          "kind": "result_sha256",
+          "sha256": "ba2b2ff6b2091af7b70719a2286d98d27aec530c9af884bf392f08f73ba860ea"
+        },
+        "result": "result:fallback",
+        "retry_count": 0,
+        "side_effecting": false,
+        "status": "done"
+      },
+      {
+        "attempt_count": 1,
+        "depends_on": [],
+        "error": "primary unavailable",
+        "executor": "source",
+        "id": "primary",
+        "idempotency_key": "",
+        "input_hash": "e6b297487eb0af7ed5072a8970135f8a477c82b8ef598d9a3bdfb95df084b0ee",
+        "name": "主要来源",
+        "params": {},
+        "race_group": "",
+        "receipt": {},
+        "result": "",
+        "retry_count": 0,
+        "side_effecting": false,
+        "status": "failed"
+      }
+    ]
+  },
+  "graph_fingerprint": "f38804fea2871eae39cecaa09b6bbfb445773c56344031e2ad5d1304fd246790",
+  "replan_used": 1,
+  "type": "graph_runtime"
+}

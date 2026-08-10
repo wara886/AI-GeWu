@@ -1,0 +1,49 @@
+{
+  "checkpoint_version": "graph-runtime-v1",
+  "executor_version": "graph-executor-v1",
+  "graph": {
+    "edges": [],
+    "nodes": [
+      {
+        "attempt_count": 1,
+        "depends_on": [],
+        "error": "",
+        "executor": "source-a",
+        "id": "fast",
+        "idempotency_key": "",
+        "input_hash": "1cc8fa754852ccf02c628a8eed24ed111d44bc72d6423d80fd0b965e215b084c",
+        "name": "快速来源",
+        "params": {},
+        "race_group": "recall",
+        "receipt": {
+          "kind": "result_sha256",
+          "sha256": "dd650fe62cb71c6ffb81eccdb2443de254985b5c7e74690b2a6b6475e26f0895"
+        },
+        "result": "winner evidence",
+        "retry_count": 0,
+        "side_effecting": false,
+        "status": "done"
+      },
+      {
+        "attempt_count": 0,
+        "depends_on": [],
+        "error": "",
+        "executor": "source-b",
+        "id": "slow",
+        "idempotency_key": "",
+        "input_hash": "",
+        "name": "慢速来源",
+        "params": {},
+        "race_group": "recall",
+        "receipt": {},
+        "result": "",
+        "retry_count": 0,
+        "side_effecting": false,
+        "status": "skipped"
+      }
+    ]
+  },
+  "graph_fingerprint": "dc0175755712eb0540c2533d792a7150225bfa85d155faf7ea5cda567841de28",
+  "replan_used": 0,
+  "type": "graph_runtime"
+}

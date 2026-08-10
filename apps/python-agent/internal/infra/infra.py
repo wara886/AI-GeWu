@@ -20,6 +20,16 @@ from internal.security.persistence import (
 
 logger = logging.getLogger(__name__)
 
+CHECKPOINT_VERSION_DEFAULT = "graph-runtime-v1"
+CHECKPOINT_DEFAULT_MIGRATION = SchemaMigration(
+    version=2,
+    name="normalize_checkpoint_version_default",
+    statements=(
+        "ALTER TABLE agent_checkpoints ALTER COLUMN checkpoint_version "
+        "SET DEFAULT 'graph-runtime-v1'",
+    ),
+)
+
 _METADATA_PHRASE_RULES = (
     (("csv", "邀请"), ("csv", "invite", "member", "members", "organization")),
     (("成员", "邀请"), ("invite", "member", "members", "organization")),
@@ -589,7 +599,7 @@ class Infrastructure:
             )""",
             """CREATE TABLE IF NOT EXISTS agent_checkpoints (
                 run_id       TEXT PRIMARY KEY REFERENCES agent_runs(run_id) ON DELETE CASCADE,
-                checkpoint_version TEXT NOT NULL DEFAULT 'runtime-v1',
+                checkpoint_version TEXT NOT NULL DEFAULT 'graph-runtime-v1',
                 state        JSONB NOT NULL,
                 created_at   TIMESTAMP DEFAULT NOW()
             )""",
@@ -837,6 +847,7 @@ class Infrastructure:
                 name="bootstrap_existing_schema",
                 statements=tuple(ddls + rag_chunk_alters),
             ),
+            CHECKPOINT_DEFAULT_MIGRATION,
         ))
         logger.info(
             "✅ PostgreSQL Schema 已校验%s",
@@ -1068,7 +1079,7 @@ class Infrastructure:
             return False
         events = snapshot.get("events") if isinstance(snapshot.get("events"), list) else []
         checkpoint = snapshot.get("graph_checkpoint") if isinstance(snapshot.get("graph_checkpoint"), dict) else snapshot
-        checkpoint_version = str(checkpoint.get("checkpoint_version") or "runtime-v1")
+        checkpoint_version = str(checkpoint.get("checkpoint_version") or "graph-runtime-v1")
         try:
             with self._pg.cursor() as cur:
                 cur.execute(
