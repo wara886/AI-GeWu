@@ -9,6 +9,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 import com.ai.gewu.controlplane.database.DatabaseProperties;
@@ -69,7 +70,7 @@ public class SimpleAnalysisRunService {
 		}
 		String runId = "run_" + UUID.randomUUID().toString().replace("-", "");
 		String leaseOwner = "java_" + UUID.randomUUID().toString().replace("-", "");
-		String requestHash = sha256(canonicalJson(Map.of("capability", SCOPE, "input", input)));
+		String requestHash = requestHash(input);
 		String snapshot = canonicalJson(Map.of(
 				"capability", SCOPE,
 				"input", input,
@@ -320,6 +321,13 @@ public class SimpleAnalysisRunService {
 		} catch (Exception exception) {
 			throw new IllegalStateException("cannot serialize simple analysis payload", exception);
 		}
+	}
+
+	private String requestHash(String input) {
+		var request = new TreeMap<String, Object>();
+		request.put("capability", SCOPE);
+		request.put("input", input);
+		return sha256(canonicalJson(request));
 	}
 
 	private String sha256(String value) {

@@ -88,6 +88,9 @@ class SimpleAnalysisVerticalSliceTests {
 		assertThat(first.body()).contains("event:done");
 		assertThat(PYTHON_AI.calls() - callsBefore).isEqualTo(1);
 		assertDatabaseRun(runId, "completed", 1);
+		assertThat(queryString("SELECT request_hash FROM idempotency_records WHERE run_id = '"
+				+ runId + "'"))
+				.isEqualTo("b7f56e55bf7fdb87f076d9356cc2b0f924c39d665d5059d1c0d486ec9f5848b2");
 
 		HttpResponse<String> replay = post("slice-key-success", "Analyze Agent Runtime");
 		assertThat(replay.statusCode()).isEqualTo(200);
