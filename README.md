@@ -6,6 +6,8 @@
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](apps/python-agent/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-SSE-009688?style=flat-square&logo=fastapi&logoColor=white)](apps/python-agent/main.py)
+[![Java](https://img.shields.io/badge/Java-21%2B-ED8B00?style=flat-square&logo=openjdk&logoColor=white)](apps/java-control-plane/)
+[![Spring Boot](https://img.shields.io/badge/Spring_Boot-Control_Plane-6DB33F?style=flat-square&logo=springboot&logoColor=white)](apps/java-control-plane/)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)](apps/python-agent/docker-compose.yml)
 [![GraphRAG](https://img.shields.io/badge/Hybrid_GraphRAG-Milvus_·_ES_·_Neo4j-6253E1?style=flat-square)](#项目亮点)
 [![License](https://img.shields.io/badge/License-Apache--2.0-D22128?style=flat-square)](LICENSE)
@@ -23,8 +25,10 @@
 **可交付产物**整合到统一客户端中：既能基于专有资料给出带来源回答，也能执行联网检索、
 沙箱任务和论文工作流，并通过 trace、snapshot、replay 与 resume 保留长任务状态。
 
-后端位于 `apps/python-agent/`，由 Python、FastAPI 和 SSE 驱动；前端采用原生客户端主链与
-Vue 3 + Pinia 渐进式组件，由同一服务托管。启动后访问 `http://127.0.0.1:8080`。
+Python Runtime 位于 `apps/python-agent/`，负责模型、RAG、工具、Skill 和原有 Agent
+工作流；Java Control Plane 位于 `apps/java-control-plane/`，负责入口代理、认证兼容、
+Java-owned Run 编排及运行状态持久化。前端采用原生客户端主链与 Vue 3 + Pinia 渐进式
+组件，由 Python 服务托管。启动后访问 `http://127.0.0.1:8080`。
 
 ![AI-GeWu 客户端](assets/client-desktop.jpg)
 
@@ -35,6 +39,7 @@ Vue 3 + Pinia 渐进式组件，由同一服务托管。启动后访问 `http://
 | Hybrid GraphRAG | Milvus Dense、Elasticsearch BM25、Neo4j 图召回，经 RRF、metadata 增强与 reranker 融合；无证据时明确回退 |
 | 分层记忆 | 短期会话、滚动摘要、长期语义记忆与用户偏好，按 owner 隔离并支持 TTL、去重和演化 |
 | 可恢复 Agent Runtime | TaskGraph/DAG、受限并行、First-success-wins、trace、snapshot、replay、resume、cancel 与 replan |
+| Java + Python 双栈 | Spring Boot 控制面代理原有 API，并以 Single Writer 边界运行 Java-owned `simple_analysis` canary；Python 保留模型、RAG 与工具能力 |
 | 科研 Skill | 每日筛选非成像光学与 Agent 论文，去重下载、证据核验并生成含图表的 Word 日报 |
 | 多模态与附件 | 图片理解、MP3/WAV 转写、短视频关键帧/音轨分析，以及代码、文本、PDF、Word、PPT、Excel 的轻量解析；多附件按来源隔离后综合 |
 | 安全执行 | Docker 沙箱、网络隔离、只读根文件系统、能力移除、资源限制和 Kafka 审计 |
@@ -74,13 +79,35 @@ Vue 3 + Pinia 渐进式组件，由同一服务托管。启动后访问 `http://
   系统、能力移除、no-new-privileges 和 CPU/内存/PID/超时限制。
 - **基础设施降级**：PostgreSQL、Milvus、Elasticsearch、Kafka、Neo4j 按连接状态
   降级，不会因为单个检索后端失效而让整个服务无法启动。
+- **Java 控制面迁移**：Spring Boot 保持原 JWT 和匿名会话语义，透传 SSE 与关联 ID；
+  新 `simple_analysis` 链路由 Java 独占写入 Run、Event、Checkpoint 和幂等记录，并调用
+  Python 内部 AI 接口完成模型推理。
+
+## Java 迁移进度
+
+| 阶段 | 状态 | 已完成能力 |
+| --- | --- | --- |
+| M0 Baseline | 已完成 | OpenAPI、数据库、SSE、checkpoint 与迁移所有权基线冻结 |
+| M1 Java Proxy | 已完成 | `/api/**` 反向代理、JWT/匿名会话兼容、SSE 流式转发、请求关联 ID |
+| M2-A Shadow | 已完成 | 确定性 Java Graph、状态机、V1 checkpoint 校验与 V2 golden contract |
+| M2-B/C Java-owned Runtime | 已完成 | `simple_analysis` 垂直链路、Flyway V2、Single Writer、SSE、幂等、取消与恢复 |
+| M2-D Operational Gate | 已完成 | 单用户 canary、回滚开关、跨重启幂等、事件序列与 writer 归属验收 |
+| M3 Reliability | 待进行 | Provider 超时/熔断、`OUTCOME_UNKNOWN` 对账、指标与 Trace 关联 |
+
+当前 Java Runtime 只承接显式 canary 用户的 `simple_analysis`，其余既有 Agent 请求仍由
+Python Runtime 处理。该分支是迁移和本地验收状态，不代表已经完成全量流量切换。
 
 ## 架构概览
 
 ```mermaid
 flowchart TB
   User["用户 / 浏览器"] --> Web["单页客户端"]
+  Web --> Java["Spring Boot Control Plane<br/>Proxy + Auth + Correlation"]
   Web --> API["FastAPI<br/>JWT + SSE + 静态前端"]
+  Java -->|"原有 /api/**"| API
+  Java -->|"Java-owned simple_analysis"| JavaRuntime["Java Runtime<br/>State + Events + Checkpoint"]
+  JavaRuntime -->|"内部 AI 调用"| API
+  JavaRuntime --> PG
 
   API --> Agent["UnifiedAgent"]
   Agent --> Router["意图与模式路由"]
@@ -110,7 +137,8 @@ flowchart TB
 | 层 | 技术与职责 |
 | --- | --- |
 | Experience | 原生客户端主链 · Vue 3 · Pinia · Vite · Markdown · KaTeX · Mermaid |
-| Agent Runtime | Python 3.10+ · FastAPI · SSE · TaskGraph/DAG · Multi-Agent |
+| Control Plane | Java 21+ · Spring Boot · WebFlux · Flyway · Actuator · SSE |
+| Agent Runtime | Python 3.10+ · FastAPI · TaskGraph/DAG · Multi-Agent · Java deterministic graph |
 | Retrieval | BGE-M3 · Milvus · Elasticsearch · Neo4j · RRF · Local Reranker |
 | State & Delivery | PostgreSQL · 分层记忆 · Snapshot/Trace · Word/PDF · Kafka Audit |
 | Tools & Security | Tavily · HTTP MCP · SkillHub · Docker Sandbox |
@@ -381,6 +409,8 @@ SSE 事件主要包括：`start`、`stage`、`route`、`memory`、`graph_ready`�
 │   │   └── handler/             # FastAPI 路由和 SSE 协议
 │   ├── scripts/                 # 导入、smoke、发布门禁
 │   └── docker-compose.yml       # 本地基础设施与应用容器
+├── apps/java-control-plane/     # Spring Boot 入口代理与 Java-owned Runtime
+├── contracts/                   # OpenAPI、DB、SSE、checkpoint 与迁移契约
 └── benchmarks/                  # 本地 RAG 与 Agent 评测工作区（Git 忽略）
 ```
 
