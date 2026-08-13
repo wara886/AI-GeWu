@@ -26,6 +26,12 @@
 后端位于 `apps/python-agent/`，由 Python、FastAPI 和 SSE 驱动；前端采用原生客户端主链与
 Vue 3 + Pinia 渐进式组件，由同一服务托管。启动后访问 `http://127.0.0.1:8080`。
 
+## 运行演示
+
+下面展示从工具中心选择内置工具，到提交请求并返回可验证结果的完整链路。
+
+<img src="assets/gewu-demo.gif" alt="GeWu 工具选择、请求执行与结果返回演示" width="100%">
+
 ![AI-GeWu 客户端](assets/client-desktop.jpg)
 
 ## 项目亮点
