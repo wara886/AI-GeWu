@@ -28,9 +28,9 @@ Vue 3 + Pinia 渐进式组件，由同一服务托管。启动后访问 `http://
 
 ## 运行演示
 
-下面展示从工具中心选择内置工具，到提交请求并返回可验证结果的完整链路。
+下面展示开启联网增强、执行实时检索并展开可验证来源的完整链路。
 
-<img src="assets/gewu-demo.gif" alt="GeWu 工具选择、请求执行与结果返回演示" width="100%">
+<img src="assets/gewu-demo.gif" alt="GeWu 联网搜索、执行过程与来源展示演示" width="100%">
 
 ![AI-GeWu 客户端](assets/client-desktop.jpg)
 
